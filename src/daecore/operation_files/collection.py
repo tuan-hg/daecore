@@ -59,7 +59,7 @@ def collect_area(area: WorkArea, *, max_groups: int = 128, max_entries: int = 40
         return (*results, WorkResult(folder.path, 'failed', str(exc)))
     visited = None
     for name in names[:max_groups]:
-        if not budget.spend():
+        if budget.spent():
             results.append(WorkResult(folder.path, 'deferred', 'collection budget exhausted'))
             break
         visited = name
@@ -98,12 +98,10 @@ def _remove_unfinished_bookkeeping(folder: WorkFolder, budget: Budget) -> Iterat
     """Remove what interrupted writes of the folder's own record left. Its writers take the same lock."""
     with os.scandir(folder.path) as children:
         for child in children:
-            if budget.expired():
+            if budget.spent():
                 return
             if not interrupted_write(child.name, folder.bookkeeping):
                 continue
-            if not budget.spend():
-                return
             path = folder.path / child.name
             try:
                 info = single_file(path, 'publication registry temporary', max_bytes=MAX_REGISTRY_BYTES)
@@ -111,6 +109,7 @@ def _remove_unfinished_bookkeeping(folder: WorkFolder, budget: Budget) -> Iterat
             except (OSError, WorkError) as exc:
                 yield WorkResult(path, 'failed', str(exc))
             else:
+                budget.removed(info.st_size)
                 yield WorkResult(path, 'removed', 'interrupted directory registration', info.st_size)
 
 
@@ -173,7 +172,17 @@ def _collect_registered(area: WorkArea, identity: list[int] | None, deadline: fl
         results.append(WorkResult(area.root, 'deferred', 'publication work is active'))
     except (OSError, WorkError) as exc:
         results.append(WorkResult(area.root, 'failed', str(exc)))
+    if any(result.status == 'failed' for result in results) and _changed_hands(area, identity, deadline):
+        results = [result for result in results if result.status != 'failed']
     return tuple(results)
+
+
+def _changed_hands(area: WorkArea, identity: list[int] | None, deadline: float) -> bool:
+    """Whether another process removed or remade the folder during this pass. The next pass judges what is there now."""
+    try:
+        return area.folder.registered(deadline=deadline) != identity
+    except (OSError, WorkError, LockHeldError):
+        return False
 
 
 def preview(home: Path) -> tuple[list[WorkRemoval], list[WorkResult]]:
@@ -212,23 +221,19 @@ def preview_area(area: WorkArea) -> tuple[WorkRemoval, ...]:
 
 
 def _planned(area: WorkArea, path: Path) -> WorkRemoval | None:
-    if STAGED.fullmatch(path.name):
-        if exclusive_lock_held(path):
-            return None
-        try:
-            return _staged_removal(path)
-        except (OSError, WorkError) as exc:
-            raise WorkError(f'publication could not be inspected: {path}: {exc}') from exc
-    if exclusive_lock_held(path / LEASE_LOCK):
-        return None
+    """The removal that a cleanup would make now. None when somebody uses the entry or something depends on it."""
+    staged = STAGED.fullmatch(path.name) is not None
     try:
+        if exclusive_lock_held(path if staged else path / LEASE_LOCK):
+            return None
+        if staged:
+            return _staged_removal(path)
         record = read_record(path, area.home)
+        return _group_removal(path, record) if record['state'] == 'ready' else None
     except FileNotFoundError:
-        # Allocation/deletion residue has no release record to preview.
-        return None
+        return None  # Gone since it was listed, or left by a creation or a removal that stopped halfway.
     except (OSError, WorkError) as exc:
-        raise WorkError(f'work could not be inspected: {path}: {exc}') from exc
-    return _group_removal(path, record) if record['state'] == 'ready' else None
+        raise WorkError(f"{'publication' if staged else 'work'} could not be inspected: {path}: {exc}") from exc
 
 
 def _group_removal(path: Path, record: dict) -> WorkRemoval:

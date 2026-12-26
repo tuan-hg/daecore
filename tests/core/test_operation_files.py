@@ -2,21 +2,27 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from daecore import lock_wait
+from daecore._exclusive_lock import LockHeldError
 from daecore.file_replace import PreimageChanged, replace_file
 from daecore.filesystem_walk import logical_path
-from daecore.operation_files import collection, publication
+from daecore.operation_files import collection, publication, work_area
 from daecore.operation_files.results import WorkError
 from daecore.operation_files.work_area import WorkArea
 from tests._helpers import renames
@@ -102,6 +108,57 @@ def test_small_cleanup_pages_report_progress_for_zero_byte_payloads(tmp_path):
     assert any(item.status == 'deferred' and item.entries_removed for item in progress)
     assert sum(item.bytes_removed for item in progress) == 0
     assert sum(item.entries_removed for item in progress) == 9  # Eight files and their payload directory.
+
+
+def test_the_smallest_pass_still_reaches_a_deep_file(tmp_path):
+    """Only a removal costs an entry. Charging for the folders on the way kept such a file forever."""
+    area = WorkArea(tmp_path)
+    with area.allocate('snapshot', reason='released copy', cleanup_on_exit=False) as group:
+        (group.payload / 'a' / 'b' / 'c').mkdir(parents=True)
+        (group.payload / 'a' / 'b' / 'c' / 'file').write_bytes(b'x')
+    removed = [collection.collect_area(area, max_entries=1)[0].entries_removed for _ in range(5)]
+    assert removed == [1] * 5 and not group.path.exists()
+
+
+def test_a_preview_skips_an_entry_that_is_removed_meanwhile(tmp_path, monkeypatch):
+    """Cleanup of another process is no reason to call this one incomplete."""
+    area = WorkArea(tmp_path)
+    with area.allocate('snapshot', reason='released copy', cleanup_on_exit=False) as group:
+        pass
+    staged = area.root / f'atomic-file-{"a" * 32}.tmp'
+    staged.write_bytes(b'left by a dead process')
+    assert {removal.path for removal in collection.preview(tmp_path)[0]} == {group.path, staged}
+
+    def removed_after_listing(path):
+        shutil.rmtree(path.parent) if path.parent == group.path else path.unlink()
+        return False
+
+    monkeypatch.setattr(collection, 'exclusive_lock_held', removed_after_listing)
+    assert collection.preview(tmp_path) == ([], [])
+
+
+def test_a_folder_that_another_process_makes_anew_meanwhile_is_no_failure(tmp_path, monkeypatch):
+    home, target = tmp_path / 'home', tmp_path / 'exports' / 'x'
+    target.parent.mkdir()
+
+    def outside():
+        return WorkArea.for_publication(home, target, in_destination=True)
+
+    with outside().allocate('export', reason='released copy', cleanup_on_exit=False) as group:
+        pass
+    collect_area = collection.collect_area
+
+    def after_another_process(area, **budget):
+        monkeypatch.setattr(collection, 'collect_area', collect_area)
+        assert outside().collect_released(group.path).status == 'removed'
+        assert not area.root.exists()
+        with outside().allocate('export', state='retained', reason='new work'):
+            pass
+        return collect_area(area, **budget)
+
+    monkeypatch.setattr(collection, 'collect_area', after_another_process)
+    assert collection.collect_external(home) == ()
+    assert [result.status for result in collection.collect_external(home)] == ['retained']
 
 
 def test_collection_defers_within_its_budget_while_allocation_is_owned(tmp_path):
@@ -398,6 +455,63 @@ with area.allocate('snapshot', reason='scratch') as group:
     assert bool(temporaries) is (boundary == 'record-temporary')
     assert {item.status for item in collection.collect_area(area)} == {"removed"}
     assert _payload_groups(area) == []
+
+
+def test_a_folder_without_a_record_or_a_payload_is_not_a_group(tmp_path):
+    """Creation and removal both pass through that state, so a process that died can leave it."""
+    area, name = WorkArea(tmp_path), 'a' * 32
+    with area.allocate('import', work_id=name, state='retained', reason='x', reference='old') as group:
+        pass
+    (group.path / 'control.json').unlink()
+    assert not area.holds(group.path)
+    assert area.retained_references('import', deadline=time.monotonic() + 5) == set()
+    with area.allocate('import', work_id=name, state='retained', reason='again', reference='new'):
+        assert area.holds(group.path)
+    assert area.retained_references('import', deadline=time.monotonic() + 5) == {'new'}
+
+
+def _area_outside(tmp_path):
+    (tmp_path / 'exports').mkdir(exist_ok=True)
+    return WorkArea.for_publication(tmp_path / 'home', tmp_path / 'exports' / 'x', in_destination=True)
+
+
+@pytest.mark.parametrize('place', [WorkArea, _area_outside])
+def test_a_creation_that_fails_leaves_no_folder(tmp_path, monkeypatch, place):
+    area, name = place(tmp_path), 'a' * 32
+    with monkeypatch.context() as full:
+        full.setattr(work_area, 'write_record', lambda *_: (_ for _ in ()).throw(WorkError('no space left')))
+        with pytest.raises(WorkError, match='no space left'), area.allocate('import', work_id=name, reason='x'):
+            pytest.fail('a group without a record was handed out')
+    if place is WorkArea:
+        assert _payload_groups(area) == []
+    else:
+        assert not area.root.exists() and area.external_areas() == ()
+
+
+def test_a_payload_without_a_record_is_never_replaced(tmp_path):
+    area, name = WorkArea(tmp_path), 'a' * 32
+    with area.allocate('import', work_id=name, state='retained', reason='x') as group:
+        group.payload.write_bytes(b'keep')
+    (group.path / 'control.json').unlink()
+    with pytest.raises(FileExistsError), area.allocate('import', work_id=name, reason='x'):
+        pytest.fail('a payload without an owner was replaced')
+    with pytest.raises(WorkError, match='no retention record'):
+        area.retained_references('import', deadline=time.monotonic() + 5)
+    assert group.payload.read_bytes() == b'keep'
+
+
+def test_opening_waits_for_the_present_owner_and_lets_it_finish(tmp_path, monkeypatch):
+    area = WorkArea(tmp_path)
+    with area.allocate('import', state='retained', reason='x') as group:
+        group.payload.write_bytes(b'x')
+    present = contextlib.ExitStack()
+    present.enter_context(area.open(group.path))
+    with pytest.raises(LockHeldError), area.open(group.path, timeout=0):
+        pytest.fail('two owners hold one group')
+    # The owner's own end needs the allocation lock, so the wait must not keep it.
+    monkeypatch.setattr(lock_wait, 'time', SimpleNamespace(monotonic=time.monotonic, sleep=lambda _seconds: present.close()))
+    with area.open(group.path, timeout=5) as opened:
+        assert opened.payload.read_bytes() == b'x'
 
 
 def test_real_process_death_during_deletion_keeps_the_removal_record(tmp_path):

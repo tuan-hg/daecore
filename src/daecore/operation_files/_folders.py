@@ -29,6 +29,7 @@ from ._layout import (
     WORK_FOLDER,
     external_folder_name,
     external_lock_name,
+    interrupted_write,
 )
 from ._records import read_cursor
 from ._registry import MAX_EXTERNAL_FOLDERS, read_registry, require_owner, write_registry
@@ -211,7 +212,8 @@ class ExternalFolder(WorkFolder):
         self.create()
         identity = list(directory_identity(self.path))
         if expected is None:
-            if next(self.path.iterdir(), None) is not None:
+            # Work comes after the owner's record, so a folder with only an interrupted write of it is as good as empty.
+            if any(not interrupted_write(child.name, OWNER) for child in self.path.iterdir()):
                 # A lost entry is restored only from the owner's record, never from a generated folder name.
                 require_owner(self.path, self.home)
         elif expected != identity:

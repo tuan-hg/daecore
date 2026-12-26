@@ -20,7 +20,6 @@ from daecore.daemon.relocation.copy import (
     relocation_work_home,
 )
 from daecore.daemon.relocation.state import relocation_paths_equal
-from daecore.lock_wait import entered_when_free
 from daecore.operation_files.work_area import WorkArea
 from daecore.relay_support.startup_files import SET_ASIDE_MARKER_NAME
 
@@ -98,7 +97,7 @@ def _left_behind(folder: Path) -> tuple[tuple[str, ...], bool]:
 def _waiting(journal: str) -> str | None:
     area, path = WorkArea(relocation_work_home()), relocation_record_path(journal)
     try:
-        with entered_when_free(lambda: area.open(path, timeout=0), seconds=RECORD_WAIT_SEC) as group:
+        with area.open(path, timeout=RECORD_WAIT_SEC) as group:
             reason = group.reason
     except (OSError, RuntimeError, ValueError):
         return None

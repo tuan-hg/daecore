@@ -122,7 +122,7 @@ class OfflineMaintenanceFence:
         home = recovery_work_home(manifest.operation_type, manifest.operation_journal_kind, home)
         area = WorkArea.for_publication(home, maintenance_manifest_path())
         path = area.root / f'{MAINTENANCE_RELEASE_KIND}-{manifest.operation_id}'
-        context = (area.open(path, timeout=timeout_sec) if file_probe.path_exists(path, follow_symlinks=False) else area.allocate(
+        context = (area.open(path, timeout=timeout_sec) if area.holds(path) else area.allocate(
             MAINTENANCE_RELEASE_KIND, work_id=manifest.operation_id, state='retained',
             reason='maintenance reserves its recovery-copy cleanup record',
             reference=manifest.operation_journal_id,

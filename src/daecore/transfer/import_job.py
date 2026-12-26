@@ -243,7 +243,7 @@ class _Intake:
     def transaction(self, manifest: ExportManifest, header: bytes) -> Iterator[tuple[Path, Callable[[bytes], object]]]:
         """Store the lines of the file, which all go again when its check fails."""
         payload, digest = import_job_directory(self._area.home, manifest.export_id), hashlib.sha256(header).hexdigest()
-        if file_probe.path_exists(payload.parent) and self._area.retention(payload.parent) != 'ready':
+        if self._area.holds(payload.parent):
             self._published = self._resume(payload, manifest.export_id, digest)
         if self._published is not None:
             yield payload, lambda _line: None

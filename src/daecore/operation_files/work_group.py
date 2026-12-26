@@ -129,6 +129,20 @@ def collect_group(area: WorkArea, path: Path, budget: Budget, *, reference: str 
         return retire(area, path, identity, drained, deadline=budget.deadline)
 
 
+def clear_leftover(area: WorkArea, path: Path) -> None:
+    """Remove this group when nothing needs it: it was released, or its creation or removal stopped halfway.
+
+    The caller holds the allocation lock. The folder around the group stays, even when this was the last one in it.
+    """
+    if not file_probe.path_exists(path):
+        return
+    identity, budget = directory_identity(path), Budget.for_group()
+    with area.folder.lease(path.name):
+        drained = _drain(area, path, budget, None)
+    if drained.status == 'removed':
+        _remove_folder(area, path, identity, deadline=budget.deadline)
+
+
 def _drain(area: WorkArea, path: Path, budget: Budget, reference: str | None) -> WorkResult:
     try:
         record = read_record(path, area.home)
@@ -171,19 +185,24 @@ def _is_unfinished_record(path: Path) -> bool:
     return True
 
 
+def _remove_folder(area: WorkArea, path: Path, identity: tuple[int, int], *, deadline: float) -> None:
+    """Remove the locks and the folder of a group that holds nothing else."""
+    area.folder.check()
+    if directory_identity(path) != identity:
+        raise WorkError('group changed before final removal')
+    if file_probe.path_exists(path / OWNER_LOCK):
+        single_file(path / OWNER_LOCK, 'work owner lock')
+        unlink(path / OWNER_LOCK, deadline=deadline)
+    unlink(path / LEASE_LOCK, deadline=deadline)
+    remove_directory(path, path.lstat(), deadline=deadline)
+
+
 def retire(area: WorkArea, path: Path, identity: tuple[int, int], drained: WorkResult, *, deadline: float) -> WorkResult:
-    """Remove the locks and the folder of a drained group, while the allocation lock keeps every opener out."""
+    """Remove a drained group, while the allocation lock keeps every opener out. The last one takes an outside folder along."""
     if drained.status != 'removed':
         return drained
     try:
-        area.folder.check()
-        if directory_identity(path) != identity:
-            raise WorkError('group changed before final removal')
-        if file_probe.path_exists(path / OWNER_LOCK):
-            single_file(path / OWNER_LOCK, 'work owner lock')
-            unlink(path / OWNER_LOCK, deadline=deadline)
-        unlink(path / LEASE_LOCK, deadline=deadline)
-        remove_directory(path, path.lstat(), deadline=deadline)
+        _remove_folder(area, path, identity, deadline=deadline)
         area.folder.retire(deadline=deadline)
         return drained
     except LockHeldError as exc:
@@ -192,4 +211,4 @@ def retire(area: WorkArea, path: Path, identity: tuple[int, int], drained: WorkR
         return replace(drained, status='failed', reason=str(exc))
 
 
-__all__ = ['WorkGroup', 'collect_group', 'retire']
+__all__ = ['WorkGroup', 'clear_leftover', 'collect_group', 'retire']

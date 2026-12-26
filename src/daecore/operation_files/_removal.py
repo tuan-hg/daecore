@@ -21,7 +21,7 @@ _GROUP_SECONDS = 2.0
 
 @dataclass
 class Budget:
-    """What one pass may still remove, and what it removed."""
+    """What one pass may still remove, and what it removed. Only a removal costs an entry, so the smallest pass gets on."""
 
     entries: int
     deadline: float
@@ -32,14 +32,13 @@ class Budget:
     def for_group(cls, seconds: float = _GROUP_SECONDS) -> Budget:
         return cls(_GROUP_ENTRIES, time.monotonic() + max(0.0, seconds))
 
-    def expired(self) -> bool:
-        return time.monotonic() >= self.deadline
+    def spent(self) -> bool:
+        return self.entries <= 0 or time.monotonic() >= self.deadline
 
-    def spend(self) -> bool:
-        if self.entries <= 0 or self.expired():
-            return False
+    def removed(self, size: int = 0) -> None:
         self.entries -= 1
-        return True
+        self.entries_removed += 1
+        self.bytes_removed += size
 
     def outcomes(self, path: Path) -> Callable[[str, str], WorkResult]:
         """Results for ``path`` that count what is removed from now on."""
@@ -112,6 +111,7 @@ def remove_directory(path: Path, info: os.stat_result, *, deadline: float) -> No
 
 def _remove_leaf(path: Path, info: os.stat_result, budget: Budget) -> None:
     """Remove a file or a link itself. The released group owns the link, never its target."""
+    size = 0
     if linked(info):
         # Windows removes a directory junction with rmdir, which follows nothing and changes no mode.
         if getattr(info, 'st_file_attributes', 0) & 0x10:
@@ -121,10 +121,10 @@ def _remove_leaf(path: Path, info: os.stat_result, budget: Budget) -> None:
     elif stat.S_ISREG(info.st_mode):
         single = info.st_nlink == 1  # Another name of the same file would lose the attribute too.
         _despite_readonly(path.unlink, path, info, readonly=single and not info.st_mode & stat.S_IWRITE, deadline=budget.deadline)
-        budget.bytes_removed += info.st_size
+        size = info.st_size
     else:
         raise WorkError(f'unsupported payload file type: {path}')
-    budget.entries_removed += 1
+    budget.removed(size)
 
 
 class _OpenFolder:
@@ -168,13 +168,11 @@ def remove_payload(path: Path, budget: Budget) -> bool:
     opened: list[_OpenFolder] = []
     try:
         while entry is not None or opened:
+            if budget.spent():
+                return False
             if entry is None:
-                if budget.expired():
-                    return False
                 entry = _next_entry(opened, budget)
                 continue
-            if not budget.spend():
-                return False
             folder, entry = _enter(entry, budget), None
             if folder is not None:
                 opened.append(folder)
@@ -191,6 +189,6 @@ def _next_entry(opened: list[_OpenFolder], budget: Budget) -> Path | None:
     if child is None:
         folder.close()
         remove_directory(folder.path, folder.path.lstat(), deadline=budget.deadline)
-        budget.entries_removed += 1
+        budget.removed()
         opened.pop()
     return child

@@ -104,6 +104,17 @@ with stage_export(Path(sys.argv[1]), b'k' * 32, unlocked_export()):
     assert not payload.exists()
 
 
+def test_a_job_folder_without_a_record_is_no_earlier_import(tmp_path):
+    """A process can die before it wrote the record or after it removed it, and then the same file was refused."""
+    with stage_export(tmp_path, KEY, unlocked_export()):
+        folder = import_job_directory(tmp_path, EXPORT).parent
+    folder.mkdir(mode=0o700)
+    (folder / '.lease.lock').touch()
+    with stage_export(tmp_path, KEY, unlocked_export()) as job:
+        assert job.phase == 'validated'
+    assert not folder.exists()
+
+
 def test_verified_result_requires_its_original_manifest_operation_and_journal(tmp_path):
     with stage_export(tmp_path, KEY, unlocked_export()) as job:
         binding = dict(export_id=EXPORT, manifest_digest=job.manifest_digest)

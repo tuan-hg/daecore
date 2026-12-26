@@ -31,6 +31,7 @@ from daecore.daemon.maintenance.verification import (
 )
 from daecore.lifecycle_gate import read_lifecycle_decision
 from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
+from daecore.operation_files.work_area import WorkArea
 from daecore.operations import context as context_module
 from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
@@ -308,6 +309,31 @@ def test_reopen_needs_no_new_work_allocation_after_mutation(
     assert read_maintenance_manifest() is None and read_maintenance_intent() is None
     assert not read_lifecycle_decision().active
     assert not snapshot.exists()
+
+
+@pytest.mark.parametrize('released', [False, True])
+def test_a_completion_record_that_a_dead_process_left_is_reserved_again(isolated_control, tmp_path, monkeypatch, released):
+    """Recovery reserves the same name again. Without a record, or once released, the folder refused every attempt."""
+    home, config, journal_id, snapshot = _completed_restore_with_snapshot(tmp_path, monkeypatch)
+    begin, left = fence_module.begin_maintenance_manifest, []
+
+    def begin_after_a_dead_process(**options):
+        manifest = begin(**options)
+        with WorkArea(home).allocate('maintenance-release', work_id=manifest.operation_id, reason='died', cleanup_on_exit=False) as group:
+            left.append(group.path)
+        if not released:
+            (group.path / 'control.json').unlink()
+        return manifest
+
+    monkeypatch.setattr(fence_module, 'begin_maintenance_manifest', begin_after_a_dead_process)
+    with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
+        with enter_offline_maintenance(config, operation_context=operation,
+                                       operation_journal_kind='store-restore-v1',
+                                       operation_journal_id=journal_id) as handle:
+            assert WorkArea(home).retention(left[0]) == 'retained'
+            handle.verify_current_and_reopen(evidence={'outcome': 'restored'})
+    assert read_maintenance_manifest() is None and read_maintenance_intent() is None
+    assert not snapshot.exists() and not left[0].exists()
 
 
 def test_completion_capacity_refusal_happens_before_mutation_and_clears_entry(

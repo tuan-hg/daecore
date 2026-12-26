@@ -10,6 +10,7 @@ from pathlib import Path
 
 from daecore import file_probe
 from daecore._exclusive_lock import LockHeldError, exclusive_lock_held
+from daecore.lock_wait import when_free
 
 from ._folders import LONGEST_WAIT_S, ExternalFolder, WorkFolder
 from ._identity import directory_identity
@@ -18,7 +19,7 @@ from ._records import new_record, read_record, write_record
 from ._registry import read_registry
 from ._removal import Budget, outcome_of
 from .results import Retention, WorkError, WorkResult
-from .work_group import WorkGroup, collect_group, retire
+from .work_group import WorkGroup, clear_leftover, collect_group, retire
 
 MAX_GROUPS = 4096
 # Every kind of work this release creates. Work of any other kind was left by a
@@ -105,11 +106,7 @@ class WorkArea:
             with self.folder.allocating(create=True, deadline=_in(timeout)):
                 if sum(1 for _name in islice(self.folder.names(GROUP), MAX_GROUPS)) >= MAX_GROUPS:
                     raise WorkError('work area is full; retained work needs its owner')
-                path.mkdir(mode=0o700)
-                leases.enter_context(self.folder.lock(f'{path.name}/{OWNER_LOCK}'))
-                leases.enter_context(self.folder.lease(path.name, exclusive=exclusive))
-                write_record(path, record)
-                group = WorkGroup(self, path, record)
+                group = self._create(path, record, leases, exclusive=exclusive)
             try:
                 yield group
             finally:
@@ -118,23 +115,53 @@ class WorkArea:
                 else:
                     group.close()
 
+    def _create(self, path: Path, record: dict, leases: contextlib.ExitStack, *, exclusive: bool) -> WorkGroup:
+        """Make a group's folder, locks and record in the place of one that nothing needs. A failure leaves no folder."""
+        with contextlib.suppress(LockHeldError):  # A group in use stays, and refuses the new folder.
+            clear_leftover(self, path)
+        path.mkdir(mode=0o700)
+        try:
+            leases.enter_context(self.folder.lock(f'{path.name}/{OWNER_LOCK}'))
+            leases.enter_context(self.folder.lease(path.name, exclusive=exclusive))
+            write_record(path, record)
+        except BaseException:
+            leases.close()
+            with contextlib.suppress(OSError, WorkError, LockHeldError):
+                clear_leftover(self, path)
+                self.folder.retire(deadline=Budget.for_group().deadline)
+            raise
+        return WorkGroup(self, path, record)
+
+    def holds(self, path: Path) -> bool:
+        """Whether something still needs this group. :meth:`allocate` takes the place of any other."""
+        try:
+            return self.retention(path) != 'ready'
+        except FileNotFoundError:
+            return False
+
     @contextlib.contextmanager
     def open(self, path: Path, *, timeout: float = LONGEST_WAIT_S) -> Iterator[WorkGroup]:
-        """Join an existing group's lifetime before opening any payload file."""
-        path = self._group_path(path)
+        """Join an existing group's lifetime before opening any payload file, once its present owner is done."""
+        path, deadline = self._group_path(path), _in(timeout)
         with contextlib.ExitStack() as leases:
-            with self.folder.allocating(deadline=_in(timeout)):
-                directory_identity(path)
-                leases.enter_context(self.folder.lock(f'{path.name}/{OWNER_LOCK}'))
-                leases.enter_context(self.folder.lease(path.name, exclusive=False))
-                record = read_record(path, self.home)
-                if record['state'] == 'ready':
-                    raise WorkError('released work cannot acquire a new dependency')
-                group = WorkGroup(self, path, record)
+            # Every try lets the allocation lock go again, because the present owner needs it to finish.
+            group = when_free(lambda: self._join(path, leases, deadline), seconds=timeout)
             try:
                 yield group
             finally:
                 self._finish(group, leases)
+
+    def _join(self, path: Path, leases: contextlib.ExitStack, deadline: float) -> WorkGroup:
+        with self.folder.allocating(deadline=deadline), contextlib.ExitStack() as joined:
+            directory_identity(path)
+            joined.enter_context(self.folder.lock(f'{path.name}/{OWNER_LOCK}'))
+            joined.enter_context(self.folder.lease(path.name, exclusive=False))
+            record = read_record(path, self.home)
+            if record['state'] == 'ready':
+                raise WorkError('released work cannot acquire a new dependency')
+            group = WorkGroup(self, path, record)
+            leases.enter_context(joined.pop_all())
+            return group
 
     def _finish(self, group: WorkGroup, leases: contextlib.ExitStack) -> None:
         """End a lease and remove the group if its record releases it and nobody else reads it."""
@@ -252,9 +279,9 @@ class WorkArea:
         try:
             return read_record(path, self.home)
         except FileNotFoundError:
-            if file_probe.path_exists(path):
+            if file_probe.path_exists(path / PAYLOAD):
                 raise WorkError('a work group has no retention record') from None
-            return None
+            return None  # Removed meanwhile, or never finished.
 
     def collect_released(self, path: Path, *, seconds: float = 2.0, reference: str | None = None) -> WorkResult:
         """Remove one group if it is released, and if it has the owner's original ``reference`` when one is given."""

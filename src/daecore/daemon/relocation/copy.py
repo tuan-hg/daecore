@@ -25,7 +25,6 @@ from daecore.daemon.relocation.state import (
 )
 from daecore.file_replace import replace_file, sync_parent
 from daecore.lifecycle_gate import lifecycle_state_dir
-from daecore.lock_wait import entered_when_free
 from daecore.operation_files.work_area import WorkArea
 from daecore.operations.tree_snapshot import (
     TreeSnapshotEntry,
@@ -133,7 +132,7 @@ def _stored_record(source: Path, journal_id: str, *, read_metadata, wait: float)
     path = relocation_record_path(journal_id)
     if not file_probe.path_exists(path, follow_symlinks=False):
         return None
-    with entered_when_free(lambda: area.open(path, timeout=0), seconds=wait) as group:
+    with area.open(path, timeout=wait) as group:
         if group.reference is None or not relocation_paths_equal(group.reference, source):
             raise ValueError('relocation work reference names another source')
         return (read_metadata or read_control_bytes)(group.payload, max_bytes=RELOCATION_METADATA_MAX_BYTES)
@@ -168,7 +167,7 @@ def read_relocation_record(journal_id: str, *, read_metadata=None, wait: float =
     path = relocation_record_path(journal_id)
     if not file_probe.path_exists(path, follow_symlinks=False):
         return None
-    with entered_when_free(lambda: area.open(path, timeout=0), seconds=wait) as group:
+    with area.open(path, timeout=wait) as group:
         source = Path(group.reference)
     return read_source_backup(source, journal_id=journal_id, check_marker=False, read_metadata=read_metadata, wait=wait)
 
