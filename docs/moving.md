@@ -88,9 +88,9 @@ date, in its name. If the code never appeared, nobody can open the file; run the
 - Add your project folders with `daecore add FOLDER`. When a folder matches a project from the file, `add` offers
   the link too.
 - Importing the same file again adds no memories and offers any project links you declined.
-- To undo a mistaken import, restore the backup it took with `daecore memory restore`. Do this soon, because the
-  next automatic backup can replace that one. Restore replaces saved memory as a whole, so changes made after the
-  import are undone too. See [restoring a backup](backup.md#restore-a-backup).
+- To undo a mistaken import, restore the backup it took with `daecore memory restore`. That backup of your
+  latest import stays for seven days. Restore replaces saved memory as a whole, so changes made after the import are
+  undone too. See [restoring a backup](backup.md#restore-a-backup).
 
 If the code is refused or the file comes from a different Daecore version, see
 [troubleshooting](troubleshooting.md#an-export-file-does-not-open).

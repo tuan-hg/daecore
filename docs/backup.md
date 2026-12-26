@@ -43,18 +43,17 @@ Daecore keeps three automatic backups and removes the others:
 - an older one. With regular use it is one to six weeks old.
 
 Until there are older backups, recent ones take those places. Time alone
-removes none. Daecore can keep more than three, for example while an update
-still needs one, or for seven days after an update changed the storage format.
+removes none.
+
+The backup made before your latest import also stays for seven days, so that you
+can undo the import. Daecore can keep others longer too, for example while an
+update still needs one, or for seven days after an update changed the storage
+format.
+
 While Doctor reports an integrity breach, which means that stored memory may be
 damaged, Daecore makes no scheduled backup and removes none.
 [Storage and recovery](architecture/storage.md#publication-and-retention-are-separate)
 has the exact rule.
-
-> [!IMPORTANT]
-> The backup made before an update or an import is one of these three. Six hours
-> later, the next automatic backup can already replace it. To be able to undo an
-> import after that, [make your own backup](#make-a-backup-yourself) before you
-> start it.
 
 ## What a backup holds
 
@@ -125,9 +124,9 @@ stops if it cannot.
    daecore memory restore --dry-run
    ```
 
-   To undo an import, choose the one marked *before a change* from that time. The
-   preview checks the whole backup, shows what it holds and what it would
-   replace, and ends with **Preview only**.
+   To undo an import, choose the one marked *before an import*. The preview
+   checks the whole backup, shows what it holds and what it would replace, and
+   ends with **Preview only**.
 
 2. Restore it. Choose the same backup, read the review and approve. The question
    says "memory and settings", but your `daecore.toml` is not changed.

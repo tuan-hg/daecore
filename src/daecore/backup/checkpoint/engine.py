@@ -18,6 +18,7 @@ from daecore.backup.checkpoint.contracts import (
     MANAGED_CHECKPOINT_DIRNAME,
     MANAGED_MIN_INTERVAL,
     MAX_MANIFEST_BYTES,
+    PRE_CHANGE_TRIGGERS,
     CheckpointError,
     CheckpointInventoryEntry,
     CheckpointResult,
@@ -396,13 +397,13 @@ class CanonicalCheckpointEngine:
             raise CheckpointError(f"checkpoint could not be published: {exc}") from exc
 
     def _verify_stage(self, stage, source, trigger):
-        # Only pre-mutation creation can reuse a source ledger proof.
+        # Only creation before a change can reuse a source ledger proof.
         return _verify_checkpoint(
             stage,
             master_key=self.master_key,
             scratch_root=None,
             creation=CreationEvidence(
-                ledger_proven=trigger is CheckpointTrigger.PRE_MUTATION,
+                ledger_proven=trigger in PRE_CHANGE_TRIGGERS,
                 whole_digests={item.project_id: item.whole_sha256 for item in source.projects},
             ),
         )
@@ -702,6 +703,7 @@ class CanonicalCheckpointEngine:
     def ensure_pre_mutation(
         self,
         *,
+        trigger: CheckpointTrigger = CheckpointTrigger.PRE_MUTATION,
         expires_at: datetime | None = None,
         held_store: StoreRead | None = None,
     ) -> CheckpointResult | None:
@@ -724,7 +726,7 @@ class CanonicalCheckpointEngine:
                 )
                 self.managed_root.mkdir(parents=True, exist_ok=True)
                 capture = Capture(
-                    now, CheckpointTrigger.PRE_MUTATION, expires_at, source.source_digest
+                    now, trigger, expires_at, source.source_digest
                 )
                 target = self.managed_root / capture.checkpoint_id
                 if file_probe.path_exists(target):

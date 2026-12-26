@@ -17,6 +17,7 @@ from daecore.backup.checkpoint.contracts import (
     MAX_ENVELOPE_BYTES,
     MAX_MANIFEST_BYTES,
     CheckpointError,
+    CheckpointTrigger,
     UnsupportedCheckpointFormat,
     canonical_json_bytes,
     manifest_authentication,
@@ -124,7 +125,7 @@ def _check_header(manifest: dict[str, Any]) -> None:
     parse_timestamp(manifest["created_at"], field="created_at")
     if manifest["expires_at"] is not None:
         parse_timestamp(manifest["expires_at"], field="expires_at")
-    if manifest["trigger"] not in ("explicit", "managed", "pre-mutation"):
+    if manifest["trigger"] not in [trigger.value for trigger in CheckpointTrigger]:
         raise CheckpointError("checkpoint trigger is unsupported")
     require_digest(manifest["source_digest"], field="source_digest")
     require_digest(manifest['authentication'], field='manifest authentication')

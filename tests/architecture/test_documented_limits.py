@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from daecore.backup.checkpoint.contracts import (
+    IMPORT_UNDO_AGE,
     MANAGED_MIN_INTERVAL,
     MAX_MANAGED_CHECKPOINTS,
     UNRESTORABLE_COPY_AGE,
@@ -51,6 +52,9 @@ def _minutes(interval) -> str:
     ('../backup.md', f'at most every {_spelled(MANAGED_MIN_INTERVAL // timedelta(hours=1))} hours'),
     ('../backup.md', f'Daecore keeps {_spelled(MAX_MANAGED_CHECKPOINTS)} automatic backups'),
     ('../backup.md', f'for {_spelled(UNRESTORABLE_COPY_AGE.days)} days after an update changed the storage format'),
+    ('../backup.md', f'before your latest import also stays for {_spelled(IMPORT_UNDO_AGE.days)} days'),
+    ('../moving.md', f'latest import stays for {_spelled(IMPORT_UNDO_AGE.days)} days'),
+    ('storage.md', f'before the newest import stays for {_spelled(IMPORT_UNDO_AGE.days)} days'),
     ('storage.md', f'share {_spelled(MAX_MANAGED_CHECKPOINTS)} places'),
     ('storage.md', f'The newest of them stays for {_spelled(UNRESTORABLE_COPY_AGE.days)} days'),
     ('README.md', f'stops {FINAL_DETACH_GRACE_SEC:.0f} seconds after its last connection ends'),

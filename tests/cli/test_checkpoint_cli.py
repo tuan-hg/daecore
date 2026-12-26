@@ -415,6 +415,17 @@ def test_restore_without_a_name_lists_kept_checkpoints_and_asks_for_one(monkeypa
     assert "fix: daecore memory restore <name>" in out
 
 
+def test_the_backup_of_an_import_says_so_in_the_list(monkeypatch, tmp_path, capsys):
+    root, (entry, _other) = _kept_checkpoints(tmp_path)
+    name = f"{entry.checkpoint_id.rsplit('-', 1)[0]}-i"
+    imported = replace(entry, checkpoint_id=name, path=root / name)
+    imported.path.mkdir()
+    _engine_stub(monkeypatch, managed_root=root, artifact_census=lambda **_kwargs: _census(root, [imported]))
+
+    assert backup_commands.cmd_restore(_restore_args(tmp_path, path=None, yes=False)) == exit_codes.USAGE
+    assert "before an import" in capsys.readouterr().out
+
+
 def test_restore_without_a_name_restores_the_picked_checkpoint(monkeypatch, tmp_path, capsys):
     from daecore import term
 

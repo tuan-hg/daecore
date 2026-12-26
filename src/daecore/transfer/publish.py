@@ -174,7 +174,11 @@ def _publish_fenced(
     approved_digest: str,
     pairs,
 ) -> VerifiedPublication:
-    from daecore.backup.checkpoint.contracts import CheckpointError, checkpoint_reference
+    from daecore.backup.checkpoint.contracts import (
+        CheckpointError,
+        CheckpointTrigger,
+        checkpoint_reference,
+    )
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.memory.canonical.access_lock import StoreAccessBusyError, store_access
     from daecore.memory.canonical.errors import MemoryStoreLockError
@@ -212,7 +216,7 @@ def _publish_fenced(
             report('Saving a recovery copy', None)
             try:
                 engine = CanonicalCheckpointEngine(home, master_key, on_copy=copied if report is not silent_progress else None)
-                checkpoint = engine.ensure_pre_mutation(held_store=fence.store_read)
+                checkpoint = engine.ensure_pre_mutation(trigger=CheckpointTrigger.PRE_IMPORT, held_store=fence.store_read)
                 if checkpoint is None:
                     raise CheckpointError('no verified recovery copy was created')
             except (CheckpointError, OSError) as exc:

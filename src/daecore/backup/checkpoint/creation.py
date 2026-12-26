@@ -127,6 +127,7 @@ class Capture:
             CheckpointTrigger.EXPLICIT: "e",
             CheckpointTrigger.MANAGED: "m",
             CheckpointTrigger.PRE_MUTATION: "p",
+            CheckpointTrigger.PRE_IMPORT: "i",
         }[self.trigger]
         return f"cp-{compact}-{self.source_digest[:12]}-{suffix}"
 

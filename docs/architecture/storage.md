@@ -305,6 +305,8 @@ month before that week.
   the places of the week and the month. The newest of them stays for seven days
   as the way back from a faulty conversion. Restoring it needs the Daecore
   version that made it.
+- The checkpoint taken before the newest import stays for seven days beside
+  these three, so that the import can be undone.
 - An unreadable old checkpoint is kept and shown without blocking a valid new
   one. An unsafe backup folder, missing key storage or an incomplete inventory
   still blocks a new one.

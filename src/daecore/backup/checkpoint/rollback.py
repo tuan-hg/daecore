@@ -9,7 +9,9 @@ from pathlib import Path
 
 from daecore import file_probe
 from daecore.backup.checkpoint.contracts import (
+    PRE_CHANGE_TRIGGERS,
     CheckpointError,
+    CheckpointTrigger,
     manifest_authentication,
 )
 from daecore.file_read import open_checked_regular
@@ -51,8 +53,9 @@ def restore_pinned_store(home, checkpoint: Path, master_key, manifest_digest: st
     """Caller holds both the home lease and the checkpoint read pin."""
     target = memory_store_location_for_home(home).store_dir / 'store.enc'
     manifest, digest = load_manifest(checkpoint)
-    identity = digest, manifest['checkpoint_id'], manifest['trigger']
-    if identity != (manifest_digest, checkpoint.name, 'pre-mutation'):
+    # An import that 0.3.14 left unfinished pinned the general kind.
+    if (digest, manifest['checkpoint_id']) != (manifest_digest, checkpoint.name) or (
+            CheckpointTrigger(manifest['trigger']) not in PRE_CHANGE_TRIGGERS):
         raise CheckpointError('the pinned recovery checkpoint no longer matches the publication')
     if not hmac.compare_digest(
         manifest['authentication'], manifest_authentication(manifest, master_key)

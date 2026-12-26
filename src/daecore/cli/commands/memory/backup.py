@@ -22,7 +22,7 @@ from daecore.config import load_config
 from daecore.storage.encrypted_snapshot import BackupRestoreError
 
 # Why Daecore kept a checkpoint, from the last part of its name.
-_CHECKPOINT_REASONS = {'m': 'scheduled', 'p': 'before a change'}
+_CHECKPOINT_REASONS = {'m': 'scheduled', 'p': 'before a change', 'i': 'before an import'}
 
 EXCLUDED_SURFACES = (
     'derived search indexes',

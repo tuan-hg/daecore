@@ -923,6 +923,23 @@ def test_a_nested_reader_cannot_upgrade_to_checkpoint_removal(tmp_path):
         assert candidate.exists()
 
 
+@pytest.mark.parametrize('trigger', ['pre-import', 'pre-mutation', 'managed'])
+def test_an_import_is_rolled_back_only_from_a_copy_made_before_a_change(tmp_path, trigger):
+    """An import that 0.3.14 left unfinished has the general kind."""
+    from daecore.backup.checkpoint.contracts import CheckpointError, CheckpointTrigger
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.rollback import restore_pinned_store
+
+    home = tmp_path / 'home'
+    seed_governed_state(home)
+    copy = CanonicalCheckpointEngine(home, MASTER_KEY).ensure_pre_mutation(trigger=CheckpointTrigger(trigger))
+    if trigger == 'managed':
+        with pytest.raises(CheckpointError, match='no longer matches the publication'):
+            restore_pinned_store(home, copy.path, MASTER_KEY, copy.manifest_digest)
+    else:
+        restore_pinned_store(home, copy.path, MASTER_KEY, copy.manifest_digest)
+
+
 def test_rollback_work_pins_the_exact_checkpoint_until_its_release(tmp_path):
     from daecore.backup.checkpoint.contracts import checkpoint_reference
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine

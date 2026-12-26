@@ -4,7 +4,10 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from tests._helpers.checkpoints import seed_governed_state
 from tests._helpers.scanner import only_windows_refuses
+
+MASTER_KEY = b"c" * 32
 
 
 def test_retention_selects_the_newest_the_first_of_the_week_and_an_older_copy() -> None:
@@ -169,13 +172,13 @@ def test_an_inventory_extension_cannot_rescue_an_excluded_checkpoint() -> None:
                     assert not excluded & retained_checkpoint_ids((*known, discovered), now=now)
 
 
-def _entry(name, created_at, *, expires_at=None, restorable=True):
+def _entry(name, created_at, *, expires_at=None, restorable=True, pre_import=False):
     import hashlib
 
     from daecore.backup.checkpoint.contracts import CheckpointInventoryEntry
 
     digest = hashlib.sha256(name.encode()).hexdigest()
-    return CheckpointInventoryEntry(name, None, created_at, digest, digest[::-1], expires_at, restorable)
+    return CheckpointInventoryEntry(name, None, created_at, digest, digest[::-1], expires_at, restorable, pre_import)
 
 
 def test_expiring_copies_never_take_a_durable_place() -> None:
@@ -226,6 +229,46 @@ def test_a_schema_change_keeps_one_unrestorable_copy_for_a_week() -> None:
     assert 'cp-unconverted-newest' in retained_checkpoint_ids(newest, now=now + timedelta(days=30))
 
 
+def test_the_copy_made_before_the_newest_import_stays_for_a_week() -> None:
+    from daecore.backup.checkpoint.contracts import IMPORT_UNDO_AGE, retained_checkpoint_ids
+
+    imported = datetime(2026, 12, 16, 15, tzinfo=UTC)  # a Wednesday, so it opens neither a week nor a month
+    older = (_entry('cp-week', datetime(2026, 12, 14, tzinfo=UTC)), _entry('cp-month', datetime(2026, 11, 2, tzinfo=UTC)))
+    earlier = _entry('cp-earlier-import', imported - timedelta(hours=1), pre_import=True)
+    backup = _entry('cp-import', imported, pre_import=True)
+    for later in (timedelta(hours=6), timedelta(days=4), IMPORT_UNDO_AGE - timedelta(seconds=1)):
+        now = imported + later
+        kept = retained_checkpoint_ids((*older, earlier, backup, _entry('cp-new', now)), now=now)
+        assert 'cp-import' in kept and 'cp-earlier-import' not in kept and len(kept) == 4
+    now = imported + IMPORT_UNDO_AGE
+    assert 'cp-import' not in retained_checkpoint_ids((*older, backup, _entry('cp-new', now)), now=now)
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_a_later_backup_keeps_the_imports_own_copy(tmp_path):
+    from daecore.backup.checkpoint.contracts import IMPORT_UNDO_AGE, CheckpointTrigger
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.backup.checkpoint.manifest import load_manifest
+
+    home, now = tmp_path / 'home', [datetime(2026, 12, 16, tzinfo=UTC)]
+    seed_governed_state(home)
+    engine = CanonicalCheckpointEngine(home, MASTER_KEY, clock=lambda: now[0])
+
+    def capture(trigger=CheckpointTrigger.PRE_MUTATION, after=timedelta(hours=1)):
+        now[0] += after
+        return engine.ensure_pre_mutation(trigger=trigger).path
+
+    capture()
+    before_import, before_update = capture(CheckpointTrigger.PRE_IMPORT), capture()
+    for _ in range(3):
+        capture()
+    assert load_manifest(before_import)[0]['trigger'] == 'pre-import' and before_import.name.endswith('-i')
+    assert before_import.is_dir() and not before_update.exists()
+    assert before_import.name in {entry.checkpoint_id for entry in engine.managed_inventory()}
+    capture(after=IMPORT_UNDO_AGE)
+    assert not before_import.exists()
+
+
 def test_extension_with_expiring_and_unrestorable_copies_rescues_nothing() -> None:
     from itertools import combinations
 
@@ -233,7 +276,7 @@ def test_extension_with_expiring_and_unrestorable_copies_rescues_nothing() -> No
 
     now = datetime(2026, 9, 16, tzinfo=UTC)
     entries = tuple(
-        _entry(f'cp-{index}', now - timedelta(days=age), restorable=index % 3 != 1,
+        _entry(f'cp-{index}', now - timedelta(days=age), restorable=index % 3 != 1, pre_import=index % 3 == 2,
                expires_at=now + timedelta(days=2) if index % 4 == 2 else None)
         for index, age in enumerate((0, 1, 2, 3, 5, 6, 8, 9, 15, 31)))
     for size in range(1, len(entries)):

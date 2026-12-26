@@ -23,6 +23,8 @@ MANAGED_CHECKPOINT_DIRNAME = "checkpoints"
 MAX_MANAGED_CHECKPOINTS = 3
 # How long the newest capture this runtime cannot restore outlives a schema change.
 UNRESTORABLE_COPY_AGE = timedelta(days=7)
+# How long the capture made before the newest import stays, so that the import can still be undone.
+IMPORT_UNDO_AGE = timedelta(days=7)
 MANAGED_MIN_INTERVAL = timedelta(hours=6)
 RECOVERY_PASS_AGE = timedelta(days=30)
 RECOVERY_GRACE_AGE = timedelta(days=37)
@@ -46,6 +48,11 @@ class CheckpointTrigger(str, Enum):
     EXPLICIT = "explicit"
     MANAGED = "managed"
     PRE_MUTATION = "pre-mutation"
+    PRE_IMPORT = "pre-import"
+
+
+# Taken just before Daecore changes the saved memory as a whole.
+PRE_CHANGE_TRIGGERS = frozenset({CheckpointTrigger.PRE_MUTATION, CheckpointTrigger.PRE_IMPORT})
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +134,7 @@ class CheckpointInventoryEntry:
     source_digest: str
     expires_at: datetime | None
     declared_compatible: bool
+    pre_import: bool = False
 
     def __post_init__(self) -> None:
         validate_checkpoint_id(self.checkpoint_id)
@@ -233,8 +241,8 @@ def retained_checkpoint_ids(
     *,
     now: datetime,
 ) -> set[str]:
-    """Select three captures that reach back in widening steps, and one way
-    back across a storage schema change.
+    """Select three captures that reach back in widening steps, the way back
+    from the newest import, and one across a storage schema change.
 
     The newest capture stays. So does the first capture of the latest UTC week,
     and the first one from the latest month before that week. A month is the
@@ -248,7 +256,8 @@ def retained_checkpoint_ids(
     places, so an expiring or unrestorable copy never displaces them. Idle time
     alone never removes a copy. An unrestorable capture can be the newest or
     fill a free place. Beyond that, only the newest such capture stays, for a
-    week, as the way back from a faulty conversion.
+    week, as the way back from a faulty conversion. The capture made before
+    the newest import also stays for a week, whatever else is kept.
 
     Adding a capture never selects one that was excluded without it. Cleanup
     relies on this to remove copies while some directories cannot be read.
@@ -280,12 +289,16 @@ def retained_checkpoint_ids(
     unrestorable = next((item for item in eligible if not item.declared_compatible), None)
     if unrestorable is not None and current - unrestorable.created_at < UNRESTORABLE_COPY_AGE:
         kept.add(unrestorable.checkpoint_id)
+    before_import = next((item for item in eligible if item.pre_import and item.declared_compatible), None)
+    if before_import is not None and current - before_import.created_at < IMPORT_UNDO_AGE:
+        kept.add(before_import.checkpoint_id)
     return kept
 
 
 __all__ = [
     "CHECKPOINT_KIND",
     "CHECKPOINT_SCHEMA_VERSION",
+    "IMPORT_UNDO_AGE",
     "UNRESTORABLE_COPY_AGE",
     "MANAGED_CHECKPOINT_DIRNAME",
     "MANAGED_MIN_INTERVAL",
@@ -294,6 +307,7 @@ __all__ = [
     "MAX_MANIFEST_BYTES",
     "MAX_ENVELOPE_BYTES",
     "MAX_MANAGED_CHECKPOINTS",
+    "PRE_CHANGE_TRIGGERS",
     "RECOVERY_GRACE_AGE",
     "RECOVERY_PASS_AGE",
     "CheckpointError",

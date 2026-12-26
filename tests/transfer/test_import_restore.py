@@ -47,6 +47,7 @@ def test_restore_returns_a_workspace_free_device_to_its_pre_import_population(ho
     with homes.receiving() as config:
         engine = CanonicalCheckpointEngine(homes.destination, homes.destination_master())
         backup, = engine.managed_inventory()
+        assert backup.pre_import
         plan = engine.plan_explicit_restore(backup.path)
         with cli_operation('memory restore'):
             restored = engine.restore_explicit(config, plan)

@@ -203,7 +203,7 @@ def read_managed(root: Path, master_key: bytes | None, *, home: Path | None,
             manifest, digest = load_manifest(candidate)
             if can_authenticate:
                 authenticate_manifest(manifest, master_key)
-            managed = (manifest['trigger'] in {CheckpointTrigger.MANAGED.value, CheckpointTrigger.PRE_MUTATION.value}
+            managed = (manifest['trigger'] != CheckpointTrigger.EXPLICIT.value
                        and candidate.name == manifest['checkpoint_id'])
             project(candidate, manifest=manifest, digest=digest, managed=managed)
             if not managed:
@@ -218,6 +218,7 @@ def read_managed(root: Path, master_key: bytes | None, *, home: Path | None,
                 expires_at=None if manifest['expires_at'] is None else
                 parse_timestamp(manifest['expires_at'], field='expires_at'),
                 declared_compatible=not schema_mismatches(manifest),
+                pre_import=manifest['trigger'] == CheckpointTrigger.PRE_IMPORT.value,
             ))
         except UnsupportedCheckpointFormat as exc:
             outcomes.append(WorkResult(candidate, 'retained', str(exc)))
