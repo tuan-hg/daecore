@@ -52,8 +52,7 @@ def _entry(host: str, path: Path) -> dict:
         except YAMLError as exc:
             raise ValueError('unreadable Hermes settings') from exc
     else:
-        # These files are freshly written. A user-edited JSONC document is
-        # outside this check and belongs in the preservation drill.
+        # Fresh registrations must be JSON. The preservation drill covers user-edited JSONC.
         configuration = json.loads(raw, object_pairs_hook=_unique)
     section = {'codex': 'mcp_servers', 'hermes': 'mcp_servers', 'opencode': 'mcp'}.get(host, 'mcpServers')
     table = configuration.get(section) if isinstance(configuration, dict) else None
@@ -80,7 +79,9 @@ def registration(box: sandbox.Sandbox, host: str) -> tuple[tuple[str, ...], dict
         expected.update(startup_timeout_sec=60, tool_timeout_sec=60,
                         tools={tool: {'approval_mode': 'approve'} for tool in _APPROVALS})
     else:
-        expected['_daecore_owned'] = f'{host}.mcp.daecore@1'
+        # Grok Build keeps Cursor's marker so setup can refresh existing registrations.
+        owner = 'cursor' if host == 'grok' else host
+        expected['_daecore_owned'] = f'{owner}.mcp.daecore@1'
     for path in paths(box)[host]:
         entry = _entry(host, path)
         if entry != expected or (host == 'opencode' and entry['enabled'] is not True):

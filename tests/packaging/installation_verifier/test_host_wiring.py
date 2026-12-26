@@ -2,8 +2,12 @@
 import json
 from types import SimpleNamespace
 
-from installation_verifier import host_wiring, relay_session
+import pytest
+from installation_verifier import host_registrations, host_wiring, relay_session
+from installation_verifier.managed_relay import ManagedRelay
 
+from daecore.setup.plan import build_plan
+from daecore.setup.render import RenderParams
 from tests._helpers.relay_install import ExpectedRelay
 
 
@@ -42,6 +46,28 @@ def test_readback_requires_the_exact_command_and_a_verified_program(tmp_path):
     assert not check(program, flag, folder)
     drive.managed_relay = None
     assert not check(program, flag, folder)
+
+
+def test_grok_registration_requires_the_cursor_ownership_marker(tmp_path, monkeypatch):
+    for name in ('HOME', 'USERPROFILE'):
+        monkeypatch.setenv(name, str(tmp_path))
+    box = SimpleNamespace(profile=tmp_path, seed_daecore_exe=tmp_path / 'cli', port=61234)
+    command = ManagedRelay.command(box)
+    params = RenderParams('test', box.port, 'approve', command[0], json.dumps(command[1:]), str(box.seed_daecore_exe))
+    plans = build_plan(enabled_hosts={'grok': True}, render_params=params)
+    path = tmp_path / '.cursor' / 'mcp.json'
+    path.parent.mkdir()
+    item = next(item for plan in plans for item in plan.items if item.target_path == path)
+    path.write_text(item.merge_plan.payload, encoding='utf-8')
+    assert host_registrations.registration(box, 'grok')[0] == command
+
+    config = json.loads(path.read_text(encoding='utf-8'))
+    entry = config['mcpServers']['daecore']
+    assert entry['_daecore_owned'] == 'cursor.mcp.daecore@1'
+    entry['_daecore_owned'] = 'grok.mcp.daecore@1'
+    path.write_text(json.dumps(config), encoding='utf-8')
+    with pytest.raises(ValueError, match='grok'):
+        host_registrations.registration(box, 'grok')
 
 
 def test_host_demand_uses_the_checked_registration_or_stays_closed(tmp_path, monkeypatch):

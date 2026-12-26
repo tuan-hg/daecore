@@ -127,10 +127,9 @@ the next setup continues from them; cancelling keeps them too.
 | Daecore's data and runtime | Local files in Daecore's folder, normally `~/.daecore` |
 | Agent configuration | Daecore's MCP entries and supported user-level instructions or hooks; other configuration is kept |
 | Existing agent memory | The Claude Code and Codex memory you approve is copied and kept in sync |
-| Workspace documents | None added; existing workspaces are kept and repaired when needed |
+| [Workspace documents](how-daecore-works.md#what-daecore-holds) | None added; existing workspaces are kept and repaired when needed |
 
-Every project shares saved memory and connected agent memory. Only documents
-[belong to a workspace](how-daecore-works.md#what-daecore-holds).
+Saved memories and connected agent memory are shared across your installation; workspaces scope documents, not memory.
 
 To connect one agent explicitly, use its
 [setup command](integrations/README.md#agent-apps).
