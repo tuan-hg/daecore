@@ -115,7 +115,7 @@ def test_a_delivery_ceiling_cannot_leave_the_qualified_policy(limit, fixed):
     (0, 'low_confidence_best_available', None), (1, 'confident', None), (30, 'confident', 'the rest'),
 ])
 def test_a_fixed_count_shows_that_many_and_marks_each_by_the_threshold(limit, qualified, status, omitted):
-    rows = _rows([.9] * qualified + [.1] * (45 - qualified))
+    rows = _rows([.9] * qualified + [.1] * (50 - qualified))
     result = select_prefix(rows, calibration=_calibration(), binding=BINDING, healthy=True, limit=limit, fixed=True)
     assert [item['id'] for item in result.items] == list(range(limit))
     assert [item['selection_confident'] for item in result.items] == [rank < qualified for rank in range(limit)]

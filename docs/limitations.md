@@ -26,7 +26,7 @@ Component scores and provider checks have the limits described on
 
 Search on the CPU can be much slower than on a fast GPU:
 
-- On a slower or busier machine, a search that cannot rerank all 45 candidates
+- On a slower or busier machine, a search that cannot rerank all 50 candidates
   within the default 30-second tool limit reranks only the top 25 of them, or
   keeps the first-stage (fusion) order when even those do not fit; the reply
   says which. Two overlapping searches on the CPU wait for each other.

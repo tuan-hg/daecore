@@ -25,9 +25,10 @@ from daecore.retrieval.selection import ChunkSelection
 # Each lane nominates its best texts for every query form, and only a nominated
 # text can be reranked.
 LANE_DEPTH = 50
-# The most candidates one search reranks. The later seats tend to go to longer
-# texts, so 45 take the reranker less time than the first 50 of the fused order.
-RERANK_MAX = 45
+# The most candidates one search reranks, twice what a slow device gets to. The
+# relevance mappings are bound to it: after a change, refit them or check that
+# their numbers still hold.
+RERANK_MAX = 50
 
 # Delivery follows one global order. A per-channel floor can evict highly
 # ranked evidence for an arbitrarily weaker row merely to guarantee channel
