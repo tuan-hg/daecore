@@ -27,8 +27,9 @@ A file is taken when all of these hold:
   Daecore's own folder and any linked Git worktree inside the workspace;
 - no ignore rule names it or a folder above it: the repository's own ignore
   files, then the installation and workspace patterns;
-- its format is one discovery reads: Markdown, reStructuredText, AsciiDoc,
-  Org, PDF, Word (`.docx`) or PowerPoint (`.pptx`);
+- its format is marked *Automatic* in
+  [Document formats](../reference/document-formats.md#supported-inputs), such as
+  Markdown, PDF, Word and PowerPoint;
 - it is a regular file and not empty.
 
 Discovery treats every eligible folder alike, so a file under a documentation

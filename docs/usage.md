@@ -119,11 +119,9 @@ search directly. `lexical_fallback` means search used words alone. Each
 workspace passage repeats the reply's pipeline in `evidence.retrieval_pipeline`.
 For a ranked memory, that field identifies the memory search as `memory_hybrid`.
 
-Saved memories and connected agent memory are shared across your installation; workspaces scope documents, not memory.
-Query logs are encrypted per entry and kept until deleted, and `forget` does not
-remove them. See [privacy and security](privacy-and-security.md) before
-connecting sensitive sources, and [the settings page](configuring.md#installation-wide-tables)
-to stop future query-log writes.
+Every project shares saved memory and connected agent memory, so read
+[privacy and security](privacy-and-security.md) before you connect sensitive sources.
+Daecore also keeps a [query log](privacy-and-security.md#query-logs) until you delete it.
 
 ## Choose the read that fits the question
 

@@ -17,6 +17,7 @@ from daecore.filesystem_walk import MAX_TRAVERSAL_DIRECTORIES, MAX_TRAVERSAL_FIL
 from daecore.inference.sequence_budget import RETRIEVAL_PASSAGE_TOTAL_TOKENS
 from daecore.memory.forget import FORGET_DELAY
 from daecore.memory.native_providers import NATIVE_MEMORY_PROVIDERS
+from daecore.memory.records.contracts import CORRECTION_REASON_MAX
 from daecore.model_ids import EMBEDDING_DIMENSION
 from daecore.relay_support.windows_images import WINDOWS_CONNECTION
 from daecore.retrieval.channel_fusion import LANE_DEPTH, RERANK_MAX
@@ -38,6 +39,7 @@ from daecore.retrieval.reranking import PARTIAL_RERANK_CANDIDATES
 from daecore.retrieval.searcher import DENSE_RANK_DEPTH
 from daecore.retrieval.sweep import SWEEP_INTERVAL
 from daecore.server.application import MCP_INSTRUCTIONS_MAX_BYTES
+from daecore.server.reads.write_reply import RELATED_MIN_COSINE, RELATED_SECONDS, RELATED_SHOWN
 from daecore.setup.hosts import HOST_INTEGRATIONS
 from daecore.storage.index.hygiene_review import UNIT_FILE_CAP
 from daecore.windows_processes import _WORKERS
@@ -48,7 +50,7 @@ DECODER_MIB = WORKER_BYTES // 2**20
 
 
 def _spelled(number: int) -> str:
-    return {2: 'two', 3: 'three', 6: 'six', 7: 'seven', 10: 'ten'}.get(number, str(number))
+    return {2: 'two', 3: 'three', 6: 'six', 7: 'seven', 8: 'eight', 10: 'ten'}.get(number, str(number))
 
 
 def _minutes(interval) -> str:
@@ -70,6 +72,11 @@ def _minutes(interval) -> str:
     ('storage.md', f'The newest of them stays for {_spelled(UNRESTORABLE_COPY_AGE.days)} days'),
     ('README.md', f'stops {FINAL_DETACH_GRACE_SEC:.0f} seconds after its last connection ends'),
     ('README.md', f'a {DECODER_MIB} MiB memory limit'),
+    ('memory.md', f'{RETRIEVAL_PASSAGE_TOTAL_TOKENS:,} tokens with the default model'),
+    ('memory.md', f'holds at most {CORRECTION_REASON_MAX} characters'),
+    ('memory.md', f'lists up to {_spelled(RELATED_SHOWN)} saved memories that are similar, with a cosine '
+                  f'similarity of at least {RELATED_MIN_COSINE:.2f}'),
+    ('memory.md', f'takes at most {_spelled(int(RELATED_SECONDS))} seconds'),
     ('documents.md', f'A walk accepts at most {MAX_TRAVERSAL_FILES:,} files and {MAX_TRAVERSAL_DIRECTORIES:,} folders'),
     ('documents.md', f'one decoder reads up to {DOCUMENTS_PER_WORKER} PDF'),
     ('documents.md', f'Each request has a {WORKER_SECONDS:.0f}-second deadline, and the decoder has a '

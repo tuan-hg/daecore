@@ -250,3 +250,23 @@ def test_annotations_tell_a_host_which_tools_change_memory():
         assert hints.read_only_hint is (tool.name in reads), tool.name
         if tool.name not in reads:
             assert (hints.destructive_hint, hints.idempotent_hint) == (tool.name in destructive, False), tool.name
+
+
+def test_the_search_page_names_the_filters_each_way_of_searching_has():
+    from daecore.cli.parser.builder import build_parser
+    from daecore.cli.parser.surface import command_routes
+
+    page = (Path(__file__).resolve().parents[2] / 'docs/architecture/search.md').read_text(encoding='utf-8')
+    section = page.partition('\n## Narrow a search\n')[2].partition('\n## ')[0]
+    rows = [[re.findall(r'`([^`]+)`', cell) for cell in line.strip('|').split('|')[1:]]
+            for line in section.splitlines() if line.startswith('| ')][1:]
+    assert len(rows) == 8
+    tools = {tool.name: tool.input_schema['properties'] for tool in _served_tools()}
+    recall, browse = set(tools['recall']), {*tools['browse'], *tools['browse']['query']['properties']['where']['properties']}
+    command = next(route.parser for route in command_routes(build_parser()) if route.path == ('search',)).format_help()
+    for recalled, browsed, searched in rows:
+        assert set(recalled) <= recall and set(browsed) <= browse
+        assert all(re.search(rf'(?<![\w-]){re.escape(option)}(?![\w-])', command) for option in searched)
+        # A filter the page denies recall must be one it does not take.
+        assert recalled or not set(browsed) & recall
+    assert not re.search(r'--(from|to|since|date|recorded)', command)

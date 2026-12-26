@@ -1,420 +1,386 @@
 # How memory works
 
-Daecore keeps saved memory separately from the search entries used to find it.
-The saved record holds the text, its origin and its history; the search entry
-helps retrieve that record alongside documents. This separation matters when a
-save succeeds before search catches up, a correction retires old wording, or an
-imported source disappears. This page follows those transitions. The
-[MCP reference](../reference/mcp-tools.md) describes the tools and their exact
+When an agent saves a memory, Daecore stores it first and then adds it to search. So
+you can open a new memory by its ID before a search finds it. When a memory is
+corrected, the old text leaves search but stays in the history.
+
+This page follows a memory through its life: how it is saved, corrected, returned to
+agents and reviewed. The last section covers the memory that agent apps keep in their
+own files. The [MCP reference](../reference/mcp-tools.md) lists the tools and their
 arguments.
 
 **On this page:** [Save](#save-information-worth-retaining) · [What a save checks](#what-a-save-checks) · [Publication](#commit-the-record-before-publishing-it) · [Corrections](#correct-the-claim-that-is-already-saved) · [Recall returns](#recall-returns) · [Review queues](#review-flagged-memories) · [Agent memory](#keep-agent-memory-connected-to-its-source)
 
 ## Save information worth retaining
 
-`remember` saves information useful in future sessions: facts about people and
-places, preferences, events and plans, decisions and verified findings. The
-agent that reads it later has none of the conversation, and may first see only
-its opening sentence in a list. A good memory:
+Agents save with `remember`. It is meant for what a later session needs: facts about
+people and places, preferences, events and plans, decisions, and findings that were
+checked.
+
+The agent that reads a memory later has none of the conversation, and may first see
+only its opening sentence in a list. A good memory:
 
 - opens with the fact or decision itself, in words someone would search for;
-- holds one fact or decision, usually in three to five sentences, so it can be
-  corrected without retiring unrelated information;
+- holds one fact or decision, usually in three to five sentences, so it can be corrected
+  without retiring unrelated information;
 - says who it concerns, why, and when it applies or stops applying;
-- keeps what someone reported apart from what was independently verified;
-- gives a restriction its reason and scope, so later agents do not apply it too
-  widely.
+- keeps what someone reported apart from what was checked;
+- gives a restriction its reason and scope, so later agents don't apply it too widely.
 
-Consider this hypothetical decision: **“Keep the last successful site build
-until a replacement passes its checks, so a failed build does not remove the
-working site.”** It contains a choice and its reason, so it can stand on its own
-when a future question asks why a failed build left the previous site available.
+For example: **"Keep the last successful site build until a replacement passes its
+checks, so a failed build does not remove the working site."** It holds a choice and its
+reason. When someone later asks why a failed build left the previous site available, it
+answers on its own.
 
-A session transcript, an unfinished proposal or an unrelated collection of facts
-is a poor substitute for that focused record. Memory is not a task log either:
+**What belongs elsewhere:**
 
-- The progress, status and next steps of work in hand stay in its own record,
-  such as version control or a plan document. A defect about to be fixed is
-  saved once, when the fix has been checked.
-- A value another readable source keeps current, such as a version number in
-  code, is better named than copied, because a copy goes stale unnoticed.
-- Work is named by its date and what changed, not by a commit hash, which tells
-  a later reader nothing and does not survive rewritten history.
+- **Progress and next steps** of work in hand stay with that work, such as in version
+  control or a plan. A defect that is about to be fixed is saved once, when the fix has
+  been checked.
+- **A value that another source keeps current,** such as a version number in code: name
+  the source, because a copy goes out of date unnoticed.
+- **Commit hashes:** name work by its date and what changed. A hash tells a later reader
+  nothing and doesn't survive rewritten history.
+- **Whole transcripts and unfinished proposals:** save the decision that came out of
+  them.
 
 ## What a save checks
 
-The write tool validates the body and any citations before saving, and refuses
-rather than silently changing what it was given.
+Daecore checks the text and its citations before it saves. If something is wrong, it
+refuses and says why. It never changes the text by itself.
 
-- **Length.** New text, from `remember` or a correction, must fit one search
-  passage of the embedding model: 1,024 tokens with the default model, counted
-  as the model reads it. Longer text is refused with its token count; split it
-  into one memory per claim, or keep the longer material in a source document.
-  If the model's tokenizer is missing, the save asks you to finish setup or
-  repair the models.
-- **Citations.** A citation of a document, a passage, a source file or an
-  imported memory must quote the words the claim rests on, as
-  [citations preserve what was cited](documents.md#citations-preserve-what-was-cited)
-  explains. A citation of a saved memory may cite it whole.
-- **Attribution.** The record can carry the originating workspace and the known
-  client and model; unknown attribution stays unknown. The workspace is
-  provenance: a decision saved from one workspace is not restricted to it.
+- **Length.** New text, from `remember` or a correction, must fit one search passage of the embedding model: 1,024 tokens
+  with the default model. Longer text is refused with its token count. Split it into one
+  memory per claim, or keep the long material in a document. If the model's tokenizer is
+  missing, the save asks you to finish setup or repair the models.
+- **Citations.** A citation of a document, a passage, a source file or an imported memory
+  must quote the words the claim rests on. See
+  [what a citation preserves](documents.md#citations-preserve-what-was-cited). A saved
+  memory can be cited whole.
+- **Who saved it.** The record can name the workspace, the agent app and the model. What
+  isn't known stays unknown. The workspace says where a memory came from and doesn't
+  limit where it is used.
 
-Exact content determines an owned memory's identity. Newline encoding and a
-leading byte-order mark are normalized for that identity, while case,
-indentation and other spacing remain significant.
+### Saving the same text again
 
-**Repeats and retries.** A new save of the same current content reuses the
-record and records a reaffirmation; it does not create a separate copy for
-another workspace. With the same agent app, arguments and workspace, an
-identical tool call within the one-hour retry window replays its earlier
-committed result without writing again, and sessions of the same agent app,
-such as Claude Code, share that replay scope. If the saved result has since
-changed, the reply says that this retry wrote nothing and shows the current
-state, naming the correction and its reason when a correction caused the
-change. An unavailable result stays redacted. `origin_workspaces` in recall and
-inspection can name several workspaces that saved the same text; that
-attribution is not independent evidence that the claim is true.
+Daecore recognizes a memory by its exact text. Case, indentation and other spacing
+count; line endings and an invisible mark at the start of a file don't.
 
-**Similar memories.** Similarity can suggest nearby memories, but it never
-merges a new body into one of them or rejects it as redundant: a valid, distinct
-body is saved even if similar content exists. After the save commits, the reply
-lists up to three saved memories whose cosine similarity is at least 0.40,
-looked up for at most eight seconds. Each one whose citations recall would flag
-shows its `citation_status`, so a memory whose evidence changed is not taken as
-settled. When the lookup fails or runs out of time, the saved memory stands and
-a notice says so. Treat the suggestions as possible relationships, not a
-correction decision.
+- **The text is already saved.** The save confirms the existing memory and makes no
+  copy, also from another workspace. `origin_workspaces` in recall and inspection can
+  then name several workspaces. That doesn't make the claim more likely to be true.
+- **The same call is sent again within an hour.** With the same agent app, arguments and
+  workspace, it returns the earlier result and writes nothing. All sessions of one app
+  share this. If the memory has changed
+  since, the reply says so, shows how it stands now, and names the correction that
+  changed it. A result that is no longer available stays hidden.
+- **The text belongs to a retired memory.** Unless it repeats a call from that hour, the
+  save is refused with `memory_retired`,
+  which names the memory, its replacement and the correction where it can. Read the
+  replacement, then correct it or undo the correction. Changing a few words to get past
+  the refusal only leaves two memories that disagree.
 
-**Retired wording.** Remembering the exact text of a retired record does not
-revive it. Outside the retry window it is refused with `memory_retired`, naming
-the record, its replacement and the responsible correction where available.
-Inspect the replacement and decide whether to correct it or undo an accident. If
-no current replacement remains, `remember.readopt` can deliberately adopt the
-exact wording again, with the reviewed `retirement_revision` and a new reason.
-Ordinary duplicate saving cannot do this, and changing the wording only to get
-past the refusal does not resolve the conflict.
+If a retired memory has no current replacement, `remember.readopt` can bring back the
+exact text on purpose. It needs the `retirement_revision` that you reviewed and a new
+reason.
+
+### Similar memories
+
+After a save, the reply lists up to three saved memories that are similar, with a cosine
+similarity of at least 0.40. The agent decides whether they repeat or contradict the new
+one. Daecore never merges them, and never refuses a memory because a similar one exists.
+
+A listed memory whose citation is flagged shows its `citation_status`, so that changed
+evidence isn't taken as settled. The lookup takes at most eight seconds. If it fails or
+runs out of time, the new memory stays saved and a notice says what happened.
 
 ## Commit the record before publishing it
+
+A save happens in two steps: the memory is stored, and then search learns about it.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/saving-dark.svg">
   <img src="../../assets/diagrams/saving-light.svg" alt="A save commits the record, its history and its search task together. The reply gives its ID for immediate inspection. The worker updates the index so searches can rank the memory. A failed index update is retried and the save stands. The reply can also list up to 3 indexed memories with cosine similarity of at least 0.40." width="886">
 </picture>
 
-The memory engine makes the stored change under the writer lock. The record, its
-history events, the citations supplied with the save and the durable follow-up
-work are committed together. The exact record is read again inside that
-boundary, so an insert, forget or correction that landed first decides the
-write. If saving fails, the tool reports the failure rather than claiming a
-save. A write waits for a busy store as long as its call allows, and only then
-returns a retryable result.
+**Stored together.** The memory, its history, its citations and the task that adds it to
+search are committed at once. Just before that, Daecore reads the current state again,
+so a save, correction or erasure that landed first decides the outcome. A save
+waits for a busy store as long as its call allows, and then says that you can try again.
+If a save fails, the reply says so.
 
-A successful save does not promise that the record is already in the ranked
-search results. The save queues its search publication, bound to that record and
-content revision. The task is stored with the record, not held in memory, so the
-background worker resumes it after a restart.
+**Added to search.** A background worker takes the task and updates the index. The task
+is stored with the memory, so it survives a restart. The reply can arrive before the
+worker finishes, so to read a new memory at once, give its ID to `inspect`. After that, `recall`
+and `daecore search` can find it.
 
-To read a new save immediately, give its ID to `inspect`. Once the worker
-adds the record to the index, `recall` and `daecore search` can rank it
-alongside other matches. The related memories in a `remember` reply are
-existing indexed memories similar to the new one. They help the agent
-check for overlap. When that check produces a usable vector, Daecore
-can start indexing the save while it finishes preparing the reply.
-The reply can arrive before the worker finishes.
-
-During a full refresh, Daecore can keep adding memories to the index
-you are searching while it builds the replacement. This requires a working
-index with the same embedding settings. Before switching, Daecore checks
-the updated memories against the saved records, including corrections and
-removals. If it cannot account for an index change, it keeps the current
-index. Saves made during the switch stay queued for the selected index.
+**During a full refresh,** Daecore can keep adding memories to the index you search while
+it builds the new one, if the index works and has the same embedding settings. Before it
+switches, it checks the memories in the new index against the saved ones, including
+corrections and removals. If it can't account for a change, it keeps the current index.
+Saves made during the switch wait for the index that is chosen.
 
 ## Follow a publication failure
 
-Suppose the build decision is saved, then the search index cannot accept its
-update. The publication worker keeps the outstanding task instead of undoing
-the saved record or acknowledging work that did not finish. It marks publication
-complete only after the index change succeeds. A later attempt can safely repeat
-the work if the index change completed but its acknowledgement did not.
+If the index can't take an update, the memory is still saved. Suppose the build decision
+is stored and then the index refuses it. The worker keeps the task, and marks it done
+only after the index has changed. If it stops in between, it can safely do the work
+again.
 
-Different failures are retried differently. Waiting for a key, a lock or model
-preparation does not use up the failure budget of work that keeps failing on one
-record, and the queue uses delays and attempt counts rather than a tight retry
-loop. A persistent failure therefore needs diagnosis: "saved" does not promise
-that every later publication attempt will succeed. Use the reported status and
-the [troubleshooting guidance](../troubleshooting.md) instead of saving slightly
-different copies to force them into search.
+Waiting for a key, a lock or a model doesn't count as a failure. Work that keeps failing
+on one memory is tried again after longer pauses and a limited number of times, so it can
+need your help. Follow the reported status and
+[troubleshooting](../troubleshooting.md). Saving the memory again in other words doesn't
+fix the cause.
 
-Readers defend the same boundary. A ranked memory must still match an eligible
-saved record, including its current text, so an older index entry cannot bring
-back a retired memory, an import whose consent was revoked or a changed body. If
-the memory store cannot be read, search can report memory as unavailable while
-still returning usable document evidence; it never treats the index copy alone
-as proof that a memory is still eligible.
+**Search never trusts the index alone.** A memory in the results must match a saved
+record with the same text. So an old index entry can't bring back a retired memory, an
+earlier wording, or an import that you disconnected. If the memory store can't be read,
+search returns documents only and says that memory is unavailable.
 
 ## Correct the claim that is already saved
+
+When a decision changes, the agent corrects the memory instead of saving a second one.
+Otherwise both would look current.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/corrections-dark.svg">
   <img src="../../assets/diagrams/corrections-light.svg" alt="An agent corrects a saved memory with a reason. The replacement becomes the memory recall returns, the earlier version is kept and linked in its history with the reason, and the correction can be undone. A correction can also retire a memory without a replacement or merge several into one." width="542">
 </picture>
 
-If the build policy changes, saving a new, unrelated memory would leave both
-claims looking current. `correct_memory` states the change explicitly:
+`correct_memory` has three operations:
 
 | Operation | What it does |
 |---|---|
-| `replace` | Retires an owned record with a reason and provides its replacement body |
-| `retire` | Retires the record without a replacement |
-| `merge` | Records one combined statement and retires the named inputs together |
+| `replace` | Retires a memory, with a reason, and puts another in its place |
+| `retire` | Retires a memory without a replacement |
+| `merge` | Retires several memories and puts one combined statement in their place |
 
-The replacement is new text or, as `replacement`, a memory that is already
-saved. An agent often saves a new decision before it finds the memory that
-decision overturns. Naming the saved memory links the two, so the older memory's
-history leads to the current one. A retirement records no such link: when its
-reason names a current memory, the reply says how to make that memory the
-replacement instead. New text that an existing memory already holds is refused,
-so an existing memory takes over only when the agent names it.
+A retired memory leaves recall, but its text and history stay readable. That is different
+from [erasing](../erasure.md) it. A reason is required, here and for `readopt`, and holds at
+most 256 characters.
 
-Retirement keeps the earlier text and its correction history for inspection,
-while excluding the record from current recall. It is distinct from permanent
-[erasure](../erasure.md). Correction and adoption reasons are trimmed, then
-refused if empty or longer than 256 characters.
+- **The replacement** is new text or, as `replacement`, a memory that is already saved.
+  Agents often save a new decision before they find the one it overturns. Naming the
+  saved memory links the two, so the history of the old one leads to the current one.
+- **New text that another memory already holds** is refused. The agent must name that
+  memory as the replacement.
+- **Retiring** makes no such link. If the reason names a current memory, the reply says
+  how to make it the replacement.
+- **Merging** is for true duplicates and fragments of one fact. Similar isn't the same:
+  a policy and an exception to it are usually clearer as two memories.
 
-A replacement stays out of ordinary search until the correction commits. The
-engine rechecks every named memory under the writer lock, then commits the
-changed records, the correction events and the search updates they need
-together. A failure before that commit never exposes an unfinished replacement
-as current.
-
-`merge` is for owned records that really are duplicates or fragments of the
-same fact. Similarity hints can help find candidates, but they do not decide
-that a merge is justified: if one memory states a deployment policy and another
-explains an exception to it, keeping the distinction may be more accurate than
-combining them into a broader claim.
+All parts of a correction are saved together. If it fails, nothing changes, and an
+unfinished replacement never shows up in search.
 
 ### Revision tokens
 
-Memory reads return a `memory_revision` token with the text or state they
-observed. Copy it into `correct_memory`, `annotate_memory` or
-`update_citations`:
+A revision token stops an agent from overwriting a change it hasn't seen. Reading a
+memory returns its `memory_revision`. The agent sends that token with `correct_memory`,
+`annotate_memory` or `update_citations`, and Daecore refuses the change if the memory is
+no longer in that state. The agent then reads it again and decides anew.
 
-- Each `correct_memory` target carries its own token, and an existing memory
-  named as the `replacement` carries its token the same way. The
-  writer checks them all before applying any part of the change; a missing or
-  stale token needs another read and a new decision.
-- Notes and citations carry their own revision tokens, which identify the part
-  being edited. A note is current state on its memory: an edit overwrites it, a
-  withdrawal deletes it, and no event records either.
-- A content-based `remember` is a separate assertion and needs no token.
+- In a correction, every target carries its own token, and so does a saved memory named
+  as the `replacement`. All are checked before anything changes.
+- Notes and citations have their own tokens, for the part being edited.
+- `remember` needs no token, because it adds a statement of its own.
 
-Reading and delivery leave tokens valid; authored changes, corrections and undo
-advance them.
+Changes, corrections and undo give a memory a new token. Reading and recall don't.
 
-- **Restore.** Restoring a backup invalidates earlier tokens even if the
-  text is identical. A failed restore that returns the exact prior installation
-  keeps them.
-- **Another device.** A memory added from another device gets a fresh token; an
-  exact match keeps the token it already has on this device.
-- **Retries.** An identical retry keeps its original receipt and reports
-  changed state separately. Outside the one-hour replay window, repeating a
-  citation edit needs the memory's current token; the edit's old citation token
-  still identifies the change already applied, so it is not applied twice.
+| Situation | Token |
+|---|---|
+| A backup was restored | Earlier tokens stop working, even if the text is the same |
+| A restore failed and put everything back | Tokens stay valid |
+| A memory came from another device | It gets a new token, or keeps this device's token if the same memory was already here |
+| The same call is sent again | It returns its original receipt, and reports a changed state separately |
 
-A bare memory id reads the retained instance now; pass `memory_revision` to
-`inspect` to require a state you observed earlier. Tokens protect the reviewed
-state, not the truth of its claims or the currency of outside evidence.
+After the one-hour window for repeated calls, repeating a citation edit needs the
+memory's current token. Daecore still recognizes the edit from its old citation token and
+doesn't apply it twice.
+
+An ID alone reads the memory as it is now. Pass `memory_revision` to `inspect` to require
+the state you saw before. A token proves that nothing changed, not that the claim is
+true.
 
 ### Citations carried by a correction
 
-With `citations` left out, a correction carries over the targets' citations
-that still resolve, keeping their original evidence bindings, so changed support
-still reads `changed` instead of appearing newly verified. A citation bound to
-quoted words carries over only when the new body holds those words exactly once.
+Without `citations`, a correction keeps the citations that still fit. Each keeps its
+original evidence, so support that has changed still reads `changed` and doesn't look
+newly checked. A citation with quoted words carries over only if the new text holds those
+words exactly once.
+
 These are dropped:
 
-- citations to records the correction retires;
-- quoted citations whose words are gone from the new body;
-- stale citations, and citations beyond the remaining capacity.
+- citations of memories that the correction retires;
+- quotes whose words are gone from the new text;
+- stale citations, and any beyond the limit.
 
-The reply lists `citations_carried`, and `citations_dropped` with each one's
-reason. An unreadable citation index produces a retryable failure instead of
-silently dropping support.
+The reply lists `citations_carried` and `citations_dropped`, with a reason for each. If
+the citations can't be read, the correction fails and can be tried again; none are lost
+silently.
 
-Pass a citation list to choose the replacement's support explicitly, or `[]` to
-carry none. An existing memory reused as the replacement keeps its own citations
-and reserves their places before anything is carried over. If its body or a note
-already cites a record the correction retires, the correction is refused with
-that citation's edge, so it can be removed first. Review the support for the new
-claim even when the citations were carried successfully.
+To choose the support yourself, pass a list, or `[]` for none. A saved memory used as the
+replacement keeps its own citations first. If its text or a note cites a memory that the
+correction retires, the correction is refused and names that citation, so you can remove
+it. Even when citations carried over, check that they support the new claim.
 
 ### Undo a correction
 
-`revert_correction` cancels an accidental correction:
+`revert_correction` cancels a correction made by accident. It needs no reason and never
+expires.
 
-- If the correction created its replacement, undo removes that saved instance
-  completely: it cannot be inspected or revived by an older backup or transfer.
-- The originals return to their earlier states, and a minimal undo fact remains.
-- An existing replacement is kept; one that was deliberately made current again
-  returns to its earlier retired state.
-- The cancelled correction's reason, and the citations attached to that reason,
-  are removed from history. Its audit keeps the correction id, the dates and the
-  states restored, so an old reason cannot expose a deleted replacement.
+- The original memories return to their earlier state.
+- A replacement that the correction created is removed completely. No backup or import
+  brings it back.
+- A replacement that already existed stays. If the correction had made it current again,
+  it goes back to being retired.
+- The history keeps that a correction was undone, with its ID, dates and restored states,
+  but not its reason or that reason's citations.
 
-Undo takes no reason and does not expire. The engine refuses an undo that would
-break saved links or citations, delete later authored work, or rely on an
-incomplete dependency check; reading alone never blocks it. The check reads only
-the memories, histories and indexed files that name or cite the replacement,
-which the store's reference index finds. It runs before any write has to wait,
-and again while the undo holds the write lock. Later accidental corrections may
-need to be undone first; genuine later decisions must remain. Recovery applies
-the same checks before publishing restored or transferred memory. An accepted
-undo that was interrupted finishes forward, and ordinary writes wait until
-recovery finishes.
+Daecore refuses an undo that would break saved links or citations, delete later work, or
+rest on an incomplete check. Reading the replacement never blocks it. If later accidental
+corrections build on this one, undo those first. Later real decisions stay.
+
+The check looks only at the memories, histories and indexed files that name or cite the
+replacement. It runs before any write has to wait, and again while the undo holds the
+write lock. An accepted undo that is interrupted is completed later, and other writes
+wait for it. Restored and transferred memory goes through the same checks.
 
 ### Return to an earlier decision
 
-When a genuine decision returns from B to A, make a new correction with its own
-reason and date. Exact wording reuses A's content-derived id and dated context
-while keeping the decisions in between. Revert remains the separate operation for
-cancelling an accident; if a revert was itself a mistake, make a new correction,
-because there is no undo of an undo.
+If you decided A, then B, and now A again, that is a new decision, so make a new
+correction from B to A with its own reason and date. The wording of A becomes current
+again, and the decisions in between stay in the history.
 
-Making A current again needs a correction that targets its still-current
-replacement: the engine will not silently withdraw B when an unrelated C is
-replaced with A. If no current replacement remains, a deliberate
-`remember.readopt` records a new adoption instead. It keeps A's dated notes and
-citations, including support warnings; unchanged evidence can resolve again, but
-that does not verify the citing claim. Readoption is available through `remember`
-in MCP and the core API, not as a command-line save option.
+Undo is only for accidents, and there is no undo of an undo: if an undo was a mistake,
+make a new correction.
+
+- The correction must target B, the current replacement. Replacing an unrelated memory C
+  with A is refused, because Daecore won't withdraw B silently.
+- If no current replacement remains, use `remember.readopt`. It keeps A's notes and
+  citations, with their warnings. It is available through MCP and the core API, and not
+  in the command line.
 
 ### Add a note instead
 
-Use `annotate_memory` to add a condition, qualification or warning to an
-accurate memory.
+If a memory is right but needs a condition or a warning, add a note with
+`annotate_memory`.
 
-- Notes leave the body, search ranking and recall returns unchanged.
-- They can be added to owned or imported memory; a document passage must be
-  corrected at its source.
-- A memory has a bounded number of active notes. Editing or withdrawing a note
-  uses its revision, so another writer's change is not silently overwritten.
-  Citation edits likewise use their own revision token and leave the body
-  unchanged.
-- When you replace or merge a memory, its notes stay with the original
-  wording. You can read them with `inspect`. The correction reply counts them
-  in `notes_left`. If a note matters to the new decision, include that detail
-  in the replacement or add a new note.
+- A note changes neither the text nor its place in search, and it doesn't count as a
+  recall return.
+- Saved and imported memories can have notes. Correct a document at its source.
+- The number of active notes on a memory is limited. Editing a note overwrites it and
+  withdrawing it deletes it, without a record in the history. Both need the note's own
+  token, so nobody overwrites another's change unseen.
+- When a memory is replaced or merged, its notes stay with the old wording, where
+  `inspect` shows them. The reply counts them in `notes_left`. If one still matters, put
+  it into the replacement or add it again.
 
 ## Recall returns
 
-The first page of `inspect` shows three facts for each saved memory:
+Daecore counts how often recall has returned each saved memory, so you can see which ones
+it brings back. The first page of `inspect` shows three facts:
 
 | Field | What it measures |
 |---|---|
-| `last_returned_by_recall` | The latest recorded reply that listed this memory at ranks 1 through 20, or null if none did. |
-| `times_returned_by_recall` | How many such replies listed it. A reply that listed it twice counts once. |
-| `distinct_returns` | How many confident replies listed its exact current wording as a confident result at ranks 1 through 10, at least 24 hours after its previous distinct return. |
+| `last_returned_by_recall` | The latest recorded reply that listed this memory at ranks 1 through 20, or null if none did |
+| `times_returned_by_recall` | How many such replies listed it. A reply that listed it twice counts once |
+| `distinct_returns` | How many confident replies listed its exact current wording as a confident result at ranks 1 through 10, at least 24 hours after its previous distinct return |
 
-A delivered result at ranks 1 through 20 counts, even when its relevance is
-unconfirmed. Command-line search returns at most ten. An
-[optional expansion](../reference/mcp-results.md#recall-pages) counts only
-when Daecore sends the additional results. Offering the page adds nothing.
-Those extra matches are below the confidence threshold, so they never add
-a distinct return. Results after rank 20 and exact reads such as `browse`
-and `inspect` add nothing to these totals.
+**What counts:** a result at ranks 1 through 20 that was delivered, even an unconfirmed
+one. The extra matches of an [optional page](../reference/mcp-results.md#recall-pages)
+count only when Daecore sends them, and never as a distinct return, because they are below
+the confidence threshold. Command-line search returns at most ten.
 
-Daecore records the return after writing the reply. An interrupted recording can
-leave a gap. A delivery tells you what Daecore wrote, not whether the app used
-it.
+**What doesn't:** results after rank 20, and exact reads such as `browse` and `inspect`.
 
-Each saved memory has its own history on this device:
+Daecore records a return after it wrote the reply, so an interruption can leave a gap. The
+numbers say what Daecore sent, not whether the agent used it.
 
-- A correction that creates new wording starts at zero; a correction into an
-  existing memory keeps that memory's returns. Moving memories between devices
-  follows the same rule.
-- A recall leaves the memory's wording, revision and `updated_at` unchanged.
-- Imported agent memory has no recall-return facts.
+- Each device counts for itself.
+- New wording from a correction starts at zero. An existing memory used as the replacement
+  keeps its numbers. Moving memories between devices follows the same rule.
+- A recall changes neither the wording, the revision nor `updated_at`.
+- Imported agent memory has no such numbers.
 
 To list saved memories that recall has never returned, use `browse` with
 `query: {"where": {"times_returned_by_recall": {"max": 0}}}`. Add
-`"include": ["record_facts"]` inside `query` to see the facts on each row.
-With `fetch_stats`, group by `recall_returns_to_client` to count memories per
-asking app; a memory returned to two apps appears in both groups. For
-individual replies, include `delivered_queries` in `inspect` and follow its
-cursor.
+`"include": ["record_facts"]` inside `query` to see the numbers on each row.
+
+To count memories per asking app, group `fetch_stats` by `recall_returns_to_client`. A
+memory returned to two apps appears in both groups. To see single replies, include
+`delivered_queries` in `inspect` and follow its cursor.
 
 ## Review flagged memories
 
-A memory can carry two kinds of flag: a citation whose source changed, moved, is
-gone or cannot be resolved, and a file its text names that has disappeared
-from the workspace. Before relying on a flagged memory, check the source or the
-code. If the evidence contradicts the memory, correct it. If the evidence
-confirms the memory, repair the citation or acknowledge the missing code
-references. Leave the memory unchanged if the check is inconclusive. Follow
-the same steps for any other flagged memory you choose to review.
+Daecore flags a memory when something it rests on has changed. It can't tell whether the
+memory is still right, so an agent or you must check. There are two kinds of flag:
 
-On a review pass, work both queues in order:
+- **A citation** whose source changed, moved, is gone or can't be found.
+- **A file named in the text** that has disappeared from the workspace.
 
-- **Citations.** Saved memories come before imported ones, then the worst flag
-  (gone, changed, unresolved, moved), the latest recall return, the newest
-  memory and the id.
-- **Code references.** The latest recall return, then the most recently missing
-  reference and the id.
+Read the source or the code, then:
 
-In both, memories recall has never returned follow those it has. See
-[review queues](../reference/mcp-results.md#review-queues) for the previews and
-how to reach the last item.
+| What you find | What to do |
+|---|---|
+| The memory is wrong | Correct it |
+| The memory is right | Repair the citation, or acknowledge the missing file |
+| You can't tell | Leave it as it is |
+
+To review everything, work through both lists in their order:
+
+- **Citations:** saved memories before imported ones, then the worst flag (gone, changed,
+  unresolved, moved), the latest recall return, the newest memory and the ID.
+- **Code references:** the latest recall return, then the most recently missing reference
+  and the ID.
+
+In both, memories that recall has never returned come after those it has. See
+[review queues](../reference/mcp-results.md#review-queues) for how to read them to the
+end.
 
 ## Keep agent memory connected to its source
 
-Daecore syncs agent memory from the dedicated memory locations of the supported
-agent apps. This is separate from indexing your workspace documents and from reading
-their instruction files, skills or conversation logs. Synced records keep their
-provider and source identity; they mirror the source's content and have no
-recall-return facts. The [integration guide](../integrations/README.md) lists
-which apps can sync.
+Some agent apps keep their own memory in files. Daecore can sync those files, so that
+every connected agent can find what they say. The files stay in charge: Daecore keeps a
+copy that follows them. The [integration guide](../integrations/README.md) lists which
+apps can sync.
 
-Import reads are bounded and validate the source files. Unsafe or unreadable
-inputs, oversized bodies and invalid text are reported, and a file that changed
-while it was parsed is not accepted as a stable read. Parsing maps the source
-into memory records, which then reach search through the same durable
-publication queue.
+Syncing reads only the app's memory folders. Your project documents are indexed
+separately, and instruction files, skills and conversation logs aren't read here.
 
-Imported dates describe a section's text, not the first time Daecore imported
-its file:
+- **To change a synced memory,** edit the original file and let sync pick it up. You can
+  add a note to the copy, but replacing or merging saved memories doesn't change the
+  file.
+- **When you disconnect a source,** its memories leave search at once, even while old
+  index entries exist.
+- **A file that can't be read safely,** is too large, holds invalid text or changes while
+  it is read is reported and not taken over.
 
-- At the sync that first sees a section's text, the section takes the source
-  file's write time, and later syncs keep that date while the section's bytes
-  stay unchanged, even when another section changes.
-- Changed section text takes the newly observed write time.
-- Recall, browse and date filters use this date as `recorded_at` with
-  `time_basis: "source_written"`; the record's local creation time stays
-  separate.
-- An import without a source write time falls back to its local recorded time
-  and says so; a date in the prose is never used instead.
+### Dates of synced memory
 
-A sync tells absence from a failed scan. An unavailable folder or an unreadable
-route is not enough evidence to withdraw everything that used to be there.
-Positive evidence of removal, or repeated readable absence with the required
-separation, withdraws the matching synced records. A partial scan reconciles
-only the routes it actually covered, and the evidence of absence is saved with
-each scan, so a missing source is never confused with an empty result caused by
-a read failure.
+The date belongs to a section's text, not to the first sync of its file:
 
-A withdrawn record is deleted, as the passages of a deleted file are. Its notes,
-its history and the evidence of its absence go with it, and it leaves search. If
-the same text returns to the same source file, it is imported again as a new
-record without the old notes. A citation another memory made to the deleted
-record stays with that memory and is flagged as unresolved, so the claim can be
-re-cited or corrected.
+- A new section takes the file's write time. It keeps that date until its own text
+  changes, even when another section changes.
+- A changed section takes the new write time.
+- Recall, browse and date filters use this date as `recorded_at`, with
+  `time_basis: "source_written"`. When Daecore made its copy is recorded separately.
+- Without a write time, the memory uses the time it was recorded here and says so. A date
+  written in the text is never used.
 
-Consent is checked again whenever imported evidence is selected, so revoking it
-excludes the source even while older search entries still exist. To change an
-imported claim, edit the original memory file and let sync reconcile it;
-replacing or merging owned memory does not take over that source's content. A
-local note can qualify the imported claim without rewriting it. Removing a
-synced record is a separate operation with its own checks, never an automatic
-result of an agent app that is temporarily unreachable.
+### When a file disappears
+
+A folder that can't be reached isn't a deleted folder. Daecore withdraws a synced memory
+only after clear evidence that its source was removed, or after the folder was readable
+several times, far enough apart, without it. A partial scan decides only about the part it
+read.
+
+A withdrawn memory is deleted with its notes and history. If the same text returns to the
+same file, it is imported as a new memory without the old notes. A saved memory that cited
+it keeps the citation, flagged as unresolved, so that you can cite something else or
+correct the claim.
+
+An agent app that can't be reached for a while never causes this. Removing a synced memory
+yourself is a separate step with its own checks.
 
 [Documentation index](../README.md) · [How search works](search.md)

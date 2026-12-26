@@ -97,13 +97,10 @@ path = "docs/notes"
 files = ["*.md", "!drafts/**"]
 ```
 
-Automatic discovery covers Markdown, text markup (reStructuredText, AsciiDoc
-and Org), PDF, DOCX and PPTX.
-The [format reference](reference/document-formats.md) lists exact
-extensions, extracted content and limits.
-Plain `.txt` files, logs, local HTML (`.html` and `.htm`), CSV, JSON, JSONL and
-NDJSON require explicit source declarations. Declare a file or a selected
-directory, for example:
+Daecore finds Markdown, other text markup, PDF, Word and PowerPoint files by
+itself. Plain text, logs, local HTML and records such as CSV and JSON need a
+declared source. [Document formats](reference/document-formats.md#supported-inputs)
+lists every extension. Declare a file or a selected directory, for example:
 
 ```toml
 [[workspace."ws-example".sources]]

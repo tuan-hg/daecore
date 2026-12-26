@@ -129,7 +129,8 @@ the next setup continues from them; cancelling keeps them too.
 | Existing agent memory | The Claude Code and Codex memory you approve is copied and kept in sync |
 | Workspace documents | None added; existing workspaces are kept and repaired when needed |
 
-Saved memories and connected agent memory are shared across your installation; workspaces scope documents, not memory.
+Every project shares saved memory and connected agent memory. Only documents
+[belong to a workspace](how-daecore-works.md#what-daecore-holds).
 
 To connect one agent explicitly, use its
 [setup command](integrations/README.md#agent-apps).
@@ -207,11 +208,10 @@ daecore add
 > sync, unless you disconnected it or left it unticked in setup. That memory is
 > then shared across the installation like any other.
 
-Markdown, reStructuredText, AsciiDoc, Org, PDF, Word (`.docx`) and PowerPoint
-(`.pptx`) files are found automatically, within the
-[extraction limits](reference/document-formats.md). Plain `.txt` files, logs,
-local HTML and records such as CSV and JSON need a
+Markdown, PDF, Word, PowerPoint and similar files are found automatically. Others,
+such as plain text and CSV, need a
 [declared source](configuring.md#workspace-sources-and-discovery).
+[Document formats](reference/document-formats.md#supported-inputs) lists them all.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/terminal/ingestion-mobile-dark.png">
