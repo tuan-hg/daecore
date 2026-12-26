@@ -68,7 +68,7 @@ and [memory in VS Code](https://code.visualstudio.com/docs/agents/run/memory).
 - **Something else is wrong.** Run `daecore setup --check` in the environment
   that starts Copilot, then review
   `daecore setup --host copilot --refresh-templates`. For a connection that
-  still fails, follow [MCP troubleshooting](../troubleshooting.md#mcp-wiring).
+  still fails, follow [connection troubleshooting](../troubleshooting.md#agent-connection).
 
 ## Remove Daecore from Copilot
 

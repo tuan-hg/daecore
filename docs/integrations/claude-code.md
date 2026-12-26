@@ -54,7 +54,7 @@ That is separate from this connection: setup asks which memory to connect. See
 - **Something else is wrong.** Run `daecore setup --check` in the environment
   that starts Claude Code, then review
   `daecore setup --host claude --refresh-templates`. For a connection that still
-  fails, follow [MCP troubleshooting](../troubleshooting.md#mcp-wiring).
+  fails, follow [connection troubleshooting](../troubleshooting.md#agent-connection).
 
 ## Remove Daecore from Claude Code
 

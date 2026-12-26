@@ -35,23 +35,8 @@ Search on the CPU can be much slower than on a fast GPU:
 - While a GPU's reranker cannot serve, search reranks on the CPU at the CPU's
   speed, or keeps the first-stage (fusion) order when too little time remains.
 
-Some GPUs, often integrated ones, rank passages more slowly than the CPU.
-With automatic acceleration, setup and update choose the GPU only when it
-ranks passages clearly faster. If the comparison is inconclusive, an update
-keeps the current device when it can still verify it. See
-[setup keeps the CPU](troubleshooting.md#setup-keeps-the-cpu-on-a-device-with-a-gpu).
-
-Even on the current version, `daecore update` can download GPU software and
-time an eligible GPU if the check is missing, stale or for a different GPU,
-driver or runtime. Switching devices can require rebuilding the search index.
-An explicit device choice stays in effect.
-
-After an inconclusive check, a Linux graphics stack change or a laptop
-switching between GPUs, run `daecore setup --accelerator auto` to check again.
-If the driver refused the models, automatic checks retry only after a detected
-device, driver or runtime change. To retry sooner, choose the GPU mode by
-name, such as `daecore setup --accelerator vulkan`.
-Status sees a driver update only after Daecore restarts.
+Some GPUs, often integrated ones, rank passages more slowly than the CPU. Setup
+therefore times both and [uses the GPU only when it is clearly faster](troubleshooting.md#setup-keeps-the-cpu-on-a-device-with-a-gpu).
 
 Results can be unconfirmed:
 

@@ -65,7 +65,7 @@ The service connection uses loopback HTTPS with a pinned local identity and
 authenticated requests. This protects that connection; it does not make the
 service a hosted one, or isolate it from programs that can use your account's
 credentials. Do not bypass certificate or identity refusals; see
-[connection troubleshooting](troubleshooting.md#mcp-wiring).
+[connection troubleshooting](troubleshooting.md#agent-connection).
 
 ## Stored data and keys
 

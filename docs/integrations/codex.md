@@ -80,7 +80,7 @@ which memory to connect. See [agent memory sync](../agent-memory.md#agent-memory
 - **Something else is wrong.** Run `daecore setup --check` in the environment
   that starts Codex, then review
   `daecore setup --host codex --refresh-templates`. For a connection that still
-  fails, follow [MCP troubleshooting](../troubleshooting.md#mcp-wiring).
+  fails, follow [connection troubleshooting](../troubleshooting.md#agent-connection).
 
 ## Remove Daecore from Codex
 

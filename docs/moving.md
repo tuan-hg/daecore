@@ -103,9 +103,29 @@ device. An export file and its code can. Export now and then, and keep the file 
 ## Moving Daecore's folder on the same device
 
 `daecore relocate PATH` moves Daecore's folder to another folder on a fixed local drive, for example out of a
-cloud-synced folder. Daecore records the new location, every program and agent app finds it there without a
-restart, and the old folder is removed once nothing uses it. If the move is refused or the service does not start
-afterwards, see [troubleshooting](troubleshooting.md#setup-refuses-a-cloud-synced-or-network-home).
+cloud-synced folder.
+
+1. Preview the move with `daecore relocate PATH --dry-run`.
+2. Run `daecore relocate PATH` and approve it. Daecore stops briefly, moves the folder and starts again there.
+   Every program and agent app finds it without a restart.
+
+On the same drive, Daecore renames the folder. Otherwise it copies it, checks the copy and removes the old folder
+once nothing uses it.
+
+- If there is too little space, the original folder stays as it was.
+- If the move is interrupted before the new location is recorded, the original folder stays in use. After that, the
+  move is completed.
+- Agent app files that you edited by hand to start Daecore from inside its folder are not changed. The result lists
+  them.
+
+The move is refused when:
+
+- `DAECORE_HOME` is set, because it outranks the recorded location. The message says how to clear it.
+- `DAECORE_MODELS_HOME` names a folder inside Daecore's folder.
+- The `daecore` command is older than the runtime. Run `daecore update` first.
+
+If the old folder stays or the service does not start afterwards, see
+[troubleshooting](troubleshooting.md#the-old-folder-stays-or-the-service-stopped-after-a-move).
 
 ## Related pages
 

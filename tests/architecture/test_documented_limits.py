@@ -61,6 +61,7 @@ def _minutes(interval) -> str:
     ('../backup.md', f'for {_spelled(UNRESTORABLE_COPY_AGE.days)} days after an update changed the storage format'),
     ('../backup.md', f'before your latest import also stays for {_spelled(IMPORT_UNDO_AGE.days)} days'),
     ('../moving.md', f'latest import stays for {_spelled(IMPORT_UNDO_AGE.days)} days'),
+    ('../troubleshooting.md', f'only the first {PARTIAL_RERANK_CANDIDATES} of {RERANK_MAX} candidates'),
     ('../questions.md', f'Instructions from the connection | At most {MCP_INSTRUCTIONS_MAX_BYTES:,} bytes'),
     ('../questions.md', f'One `recall` reply | At most {RESPONSE_BUDGET_BYTES:,} bytes'),
     ('../questions.md', f'a wait of {FORGET_DELAY // timedelta(hours=1)} hours in which you can undo'),

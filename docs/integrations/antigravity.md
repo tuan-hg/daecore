@@ -58,7 +58,7 @@ Daecore directly. See [Antigravity's context command](https://www.antigravity.go
 - **Something else is wrong.** Run `daecore setup --check` in the environment
   that starts the CLI, then review
   `daecore setup --host antigravity --refresh-templates`. For a connection that
-  still fails, follow [MCP troubleshooting](../troubleshooting.md#mcp-wiring).
+  still fails, follow [connection troubleshooting](../troubleshooting.md#agent-connection).
 
 ## Remove Daecore from Antigravity
 

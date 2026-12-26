@@ -125,7 +125,7 @@ take Hermes's memory-provider slot, so a provider you already use keeps working.
 - **Something else is wrong.** Run `daecore setup --check` in the environment
   that starts Hermes, then review
   `daecore setup --host hermes --refresh-templates`. For a connection that still
-  fails, follow [MCP troubleshooting](../troubleshooting.md#mcp-wiring).
+  fails, follow [connection troubleshooting](../troubleshooting.md#agent-connection).
 
 ## Remove Daecore from Hermes
 

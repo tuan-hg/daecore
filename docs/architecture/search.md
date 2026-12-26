@@ -115,7 +115,7 @@ subquestions. Each lane passes on its best 50 texts for each form.
 This lane is approximate. A one-bit code is coarser than the vector it stands
 for, so a text whose code falls outside the shortlist is never rescored, and
 later reranking cannot recover a passage that never reaches its candidate pool.
-The codes are kept in a memory cache that shrinks when the computer is short
+The codes are kept in a memory cache that shrinks when the device is short
 of memory. That slows a search; it never changes the result.
 
 **The word lane scores every match exactly.**

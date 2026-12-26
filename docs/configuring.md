@@ -64,8 +64,8 @@ The table lists settings intended for routine use. For a port conflict, use
 For deliberately shared Windows access, see
 [trusted-account diagnostics](troubleshooting.md#doctor-reports-access-by-another-account).
 [Environment variables](reference/environment.md) cover temporary troubleshooting
-and process controls. [Tool timeout diagnosis](troubleshooting.md#tool-call-or-cli-search-hangs-or-times-out)
-explains the fixed execution limits.
+and process controls. For a search or tool call that runs out of time, see
+[timeouts](troubleshooting.md#tool-call-or-cli-search-hangs-or-times-out).
 
 ## Workspace sources and discovery
 

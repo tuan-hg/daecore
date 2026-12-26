@@ -3,7 +3,7 @@
 This page answers common questions about Daecore in a few sentences each and
 links to the pages that say more.
 
-**On this page:** [Your agents](#your-agents) · [Your privacy](#your-privacy) · [Your computer](#your-computer) · [Your data](#your-data)
+**On this page:** [Your agents](#your-agents) · [Your privacy](#your-privacy) · [Your device](#your-device) · [Your data](#your-data)
 
 ## Your agents
 
@@ -16,7 +16,7 @@ server gets the same tools, but
 
 ### Can an agent on a website or in the cloud use it?
 
-Not directly. An agent app starts Daecore's connection program on your computer,
+Not directly. An agent app starts Daecore's connection program on your device,
 and the service that setup installs listens only there. An agent that runs on a
 provider's servers cannot reach it.
 
@@ -25,7 +25,7 @@ provider's servers cannot reach it.
 No. Setup gives each agent [shared instructions](integrations/README.md#shared-instructions),
 and the agent decides when to look something up or save it. Describe your task as
 usual. If an agent skips a search you expected, ask it to call `recall`; if it has
-no such tool, [check the connection](troubleshooting.md#mcp-wiring).
+no such tool, [check the connection](troubleshooting.md#agent-connection).
 
 ### Does it record your conversations?
 
@@ -61,9 +61,9 @@ are, how old they are, and which apps and models saved them.
 
 ## Your privacy
 
-### What leaves your computer?
+### What leaves your device?
 
-Search runs on your computer. Daecore goes online to install, to update, to
+Search runs on your device. Daecore goes online to install, to update, to
 download its models and to check for new releases, and you can
 [turn that check off](privacy-and-security.md#local-processing-and-network-access).
 What an agent finds goes to that agent, so its own settings and its provider's
@@ -73,12 +73,12 @@ policies apply.
 
 No. It also turns off the usage reports of the two libraries that run and download
 its models. It does keep a [query log](privacy-and-security.md#query-logs) on your
-computer: an encrypted record of what your agents searched for, which you can turn
+device: an encrypted record of what your agents searched for, which you can turn
 off.
 
 ### Do you need an API key?
 
-You need no API key, because Daecore runs its own search models on your computer.
+You need no API key, because Daecore runs its own search models on your device.
 Daecore is open source under the Apache 2.0 license, and its two models have
 [their own licenses](../README.md#models). What you pay for your agents is separate,
 and the text they read from Daecore counts toward it.
@@ -104,15 +104,15 @@ account can have one.
 
 ### Can a team share one memory?
 
-No. Daecore works for one person on one computer. It is not a hosted service, and
+No. Daecore works for one person on one device. It is not a hosted service, and
 it has no permissions for several people.
 
-## Your computer
+## Your device
 
 ### What does it run on?
 
 Windows 11 x64, macOS 15 or later on Apple silicon, and Linux x64 with a desktop
-keyring. Intel Macs and ARM computers with Linux
+keyring. Intel Macs and ARM devices with Linux
 [cannot complete setup](limitations.md#tested-systems-and-operating-conditions).
 
 ### Do you need a graphics card?
@@ -179,13 +179,13 @@ or only its words.
 
 ### Is saved memory backed up?
 
-Yes, on this computer. Daecore [makes backups](backup.md) by itself and before
+Yes, on this device. Daecore [makes backups](backup.md) by itself and before
 each update and import. They are lost if the disk is lost, so also keep an export.
 
-### How do you move to a new computer?
+### How do you move to a new device?
 
 `daecore memory export` saves one encrypted file and shows a six-word code. On the
-new computer, `daecore memory import` [adds the memories](moving.md) from that
+new device, `daecore memory import` [adds the memories](moving.md) from that
 file. Keep the code: without it, nobody can open the file. Store the two apart, because
 anyone with both can read your memories.
 

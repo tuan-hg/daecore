@@ -4,7 +4,7 @@ This page describes how Daecore opens its databases, switches between search
 indexes, cleans up and imports memories, for people who change that code.
 [Storage and recovery](../architecture/storage.md) covers what a user relies on.
 
-**On this page:** [Database](#opening-an-encrypted-database) · [Free space](#reusable-database-space) · [Durability](#durability-and-concurrent-readers) · [Index selection](#selecting-the-searchable-index) · [Index publication](#the-index-publication-boundary) · [Payloads](#shared-payloads-and-cleanup) · [Runtimes](#runtime-and-update-recovery-artifacts) · [Models](#serving-models-and-optional-download-copies) · [Import](#adding-and-verifying-saved-memories)
+**On this page:** [Database](#opening-an-encrypted-database) · [Free space](#reusable-database-space) · [Disk figures](#what-the-disk-figures-count) · [Durability](#durability-and-concurrent-readers) · [Index selection](#selecting-the-searchable-index) · [Index publication](#the-index-publication-boundary) · [Payloads](#shared-payloads-and-cleanup) · [Runtimes](#runtime-and-update-recovery-artifacts) · [Models](#serving-models-and-optional-download-copies) · [Import](#adding-and-verifying-saved-memories)
 
 ## Opening an encrypted database
 
@@ -56,6 +56,38 @@ Assurance and erasure databases keep their free pages for reuse and are never
 rewritten automatically. Background observations record page
 counts, vacuum mode and main/WAL/SHM sizes in the resource cache that
 `daecore status` reads without opening checkpoints or running compaction.
+
+## What the disk figures count
+
+On a large installation the service measures disk use in short background runs. Until
+the first one finishes, `daecore status` shows the bytes found so far; later it shows
+the last complete total and its date.
+
+- **Outside Daecore's folder:** the total includes the per-user folder that holds
+  Daecore's own Python (`%LOCALAPPDATA%\Daecore` on Windows). A finished update removes
+  Python versions that no runtime, configured agent app or running program uses.
+- **Package cache:** runtimes are installed from the `runtime` folder's cache and share
+  files with it. Routine cleanup removes Daecore's own builds from it and clears it once
+  packages no runtime uses pass 2 GiB; the next update then downloads its packages
+  again. A `UV_CACHE_DIR` you set is used instead and never cleaned.
+- **Left-out package files:** runtimes leave out files Daecore never loads, such as the
+  NVIDIA libraries for image models. If a model cannot run on the device, setup and
+  updates put them back and check again.
+- **Shared files:** a file with several names (hardlinks) counts once.
+  `daecore status --json` adds the allocated space and what is shared with names outside
+  the measured folders. Removing one name may free nothing, so these figures are not
+  cleanup savings.
+- **Free database pages:** `daecore status --json -v` lists dated page counts and the
+  main, WAL and SHM sizes of each database.
+
+A shortage check covers one stage, not a whole update. A model download needs room for
+the download and the published files together, and an unknown size or unreadable free
+space refuses it. A backup needs room for a temporary database copy and its manifest.
+A passed check reserves nothing against other programs.
+
+A failed index file stays for seven calendar days after a replacement is verified and in
+use. The deadline survives restarts, and a detected clock jump extends it. Files with no
+ownership record need review, and damaged saved-memory databases never expire this way.
 
 ## Durability and concurrent readers
 

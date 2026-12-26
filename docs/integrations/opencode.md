@@ -66,7 +66,7 @@ directly to Daecore. See [OpenCode's home memory implementation](https://github.
 - **Something else is wrong.** Run `daecore setup --check` in the environment
   that starts OpenCode, then review
   `daecore setup --host opencode --refresh-templates`. For a connection that
-  still fails, follow [MCP troubleshooting](../troubleshooting.md#mcp-wiring).
+  still fails, follow [connection troubleshooting](../troubleshooting.md#agent-connection).
 
 ## Remove Daecore from OpenCode
 

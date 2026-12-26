@@ -1,53 +1,86 @@
 # Troubleshooting
 
-This guide finds a problem by its symptom and gives the fix. Start with the
-line the failing command printed, or with Doctor. To install, see the
-[quickstart](quickstart.md); for routine work, [everyday use](usage.md).
+This guide finds a problem by its symptom and gives the fix. Start with the line
+the failing command printed, or with [Doctor](#start-here-daecore-doctor).
 
 > [!IMPORTANT]
-> Keep Daecore's files and logs as they are before trying a repair: recovery
+> Keep Daecore's files and logs as they are before you try a repair. Recovery
 > often needs them.
 
-| Area | What you see |
-|---|---|
-| **Install and setup** | [`daecore` is not found after installing](#daecore-is-not-found-after-installation) · [Setup waits for memory or stops at the model check](#setup-waits-for-memory-at-the-model-check) · [Setup refuses a source checkout or per-user install](#setup-refuses-an-editable-runtime) · [Setup refuses a cloud-synced or network folder](#setup-refuses-a-cloud-synced-or-network-home) · [Doctor reports access by another Windows account](#doctor-reports-access-by-another-account) |
-| **Updates and settings** | [An update or model download fails, or stopped mid-run](#an-update-or-model-preparation-fails) · [An update stops because it cannot read a workspace](#an-update-stops-because-it-cannot-read-a-workspace) · [A setting or stored format is refused](#configuration-or-a-stored-format-is-refused) · [An unattended `uninstall --purge` is refused](#purge-refuses-an-unattended-request) |
-| **Indexing** | [Unsure whether to run `sync`, `refresh` or `--cold`](#when-to-use-daecore-sync-refresh-and---cold) · [A file is missing from search or marked left out](#a-file-is-missing-or-refresh-finds-no-passages) · [PDF, Word, PowerPoint and HTML files are not read](#pdf-word-powerpoint-and-html-files-are-not-read) |
-| **Search** | [Search results look wrong or incomplete](#results-look-wrong-or-incomplete) · [Search reports `unconfirmed_no_reranker`, or reranks only part of its results](#a-search-reports-unconfirmed_no_reranker-or-reranks-only-part-of-its-results) · [A question is refused as too long](#a-question-is-refused-as-too-long) · [An exact-word search misses a saved memory](#an-exact-word-search-misses-a-memory) |
-| **Agent connection** | [Daecore's tools do not appear in your agent, or identity fails](#tools-do-not-appear-or-the-connection-has-the-wrong-identity) · [The service cannot bind its port](#the-service-cannot-bind-its-port) · [A tool call or CLI search hangs or times out](#tool-call-or-cli-search-hangs-or-times-out) |
-| **Maintenance and disk** | [Commands refuse because maintenance or recovery is active](#commands-refuse-because-maintenance-is-active) · [Daecore uses more disk space than expected](#understanding-disk-use) · [Status warns that retained files need attention](#status-warns-that-retained-files-need-attention) |
-| **Moving and recovery** | [An export file does not open, or its code was not shown](#an-export-file-does-not-open) · [The other device still uses a change you undid](#the-other-device-still-uses-a-change-you-undid) · [An import was interrupted](#an-import-was-interrupted) · [The old folder stays behind or the service stopped after a move](#the-old-folder-is-still-being-removed-after-a-move) · [A backup is refused or not offered, or a restore stops](#a-backup-is-refused-or-not-offered) |
+**Installation and setup**
+
+- [`daecore` is not found after installing](#daecore-is-not-found-after-installation)
+- [Setup refuses a source checkout or a per-user install](#setup-refuses-an-editable-runtime)
+- [Setup refuses a cloud-synced or network folder](#setup-refuses-a-cloud-synced-or-network-home)
+- [Setup waits for memory, or stops at the model check](#setup-waits-for-memory-at-the-model-check)
+- [Setup keeps the CPU although there is a GPU](#setup-keeps-the-cpu-on-a-device-with-a-gpu)
+- [Doctor reports access by another Windows account](#doctor-reports-access-by-another-account)
+
+**Updates and settings**
+
+- [An update or a model download fails](#an-update-or-model-preparation-fails)
+- [An update stops because it cannot read a workspace](#an-update-stops-because-it-cannot-read-a-workspace)
+- [An update takes a long time](#an-update-takes-a-long-time)
+- [A setting or a stored format is refused](#a-setting-or-a-stored-format-is-refused)
+
+**Indexing**
+
+- [Which command to run: `sync`, `refresh` or `--cold`](#when-to-use-daecore-sync-refresh-and---cold)
+- [A file is missing from search](#a-file-is-missing-from-search)
+- [PDF, Word, PowerPoint and HTML files are not read](#pdf-word-powerpoint-and-html-files-are-not-read)
+- [Files of a deleted workspace are left over](#files-of-a-deleted-workspace-are-left-over)
+
+**Search**
+
+- [Results look wrong or incomplete](#results-look-wrong-or-incomplete)
+- [Results are unconfirmed or only partly reranked](#results-are-unconfirmed-or-only-partly-reranked)
+- [A question is refused as too long](#a-question-is-refused-as-too-long)
+- [An exact-word search misses a memory](#an-exact-word-search-misses-a-memory)
+
+**Agent connection**
+
+- [Daecore's tools do not appear in your agent](#tools-do-not-appear-or-the-connection-has-the-wrong-identity)
+- [The service cannot bind its port](#the-service-cannot-bind-its-port)
+- [A tool call or a search hangs or times out](#tool-call-or-cli-search-hangs-or-times-out)
+- [Status shows agent tool errors](#status-shows-agent-tool-errors)
+
+**Maintenance and disk**
+
+- [Commands refuse because maintenance is active](#commands-refuse-because-maintenance-is-active)
+- [Daecore uses more disk space than expected](#daecore-uses-more-disk-space-than-expected)
+- [Status warns that retained files need attention](#status-warns-that-retained-files-need-attention)
+
+**Moving and recovery**
+
+- [An export file does not open](#an-export-file-does-not-open)
+- [The export code was not shown](#the-export-code-was-not-shown)
+- [The other device still uses a change you undid](#the-other-device-still-uses-a-change-you-undid)
+- [An import was interrupted](#an-import-was-interrupted)
+- [The old folder stays, or the service stopped, after a move](#the-old-folder-stays-or-the-service-stopped-after-a-move)
+- [A backup is refused or not offered](#a-backup-is-refused-or-not-offered)
 
 ## Start here: `daecore doctor`
 
-When a step fails, Daecore names the next step, usually on a line that starts
-with `fix:`. Follow it first. For example, when another Windows account can
-change files in Daecore's folder, the failure ends with:
+When a step fails, Daecore names the next step, usually on a line that starts with
+`fix:`. Follow it first. For example:
 
 ```text
 fix: remove other accounts' write access to that folder, then run the command again
 ```
 
-When there is no such line, or something seems wrong without an error, check the
-installation:
+When there is no such line, check the installation:
 
 ```bash
 daecore status
 daecore doctor
 ```
 
-- **`daecore status`** reads a quick snapshot without starting the service or
-  repairing anything. When the service refuses agents' reads, for example
-  during an integrity breach or with a search index it cannot use, status
-  says why on the state row, names the fix and ends with `▲`. It also ends
-  with `▲` whenever the state row says `needs attention`, or when an update,
-  restore or similar work stopped part way and needs recovery. For example,
-  `runtime ownership unresolved` can mean that the service was killed and left
-  its record behind; run `daecore restart`.
-- **`daecore doctor`** runs its checks and reports each problem with its fix; it
-  never repairs or rebuilds. `daecore doctor -v` shows every check. Some checks
-  wait for conflicting work, and Ctrl-C stops Doctor without cancelling that
-  work.
+- **`daecore status`** gives a quick overview. If it ends with `▲`, something needs
+  attention, and a row says what and how to fix it. For example,
+  `runtime ownership unresolved` can mean that the service was killed; run
+  `daecore restart`.
+- **`daecore doctor`** runs its checks and reports each problem with its fix. It
+  repairs nothing itself. `daecore doctor -v` shows every check.
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../assets/terminal/doctor-mobile-dark.svg">
@@ -58,785 +91,526 @@ daecore doctor
 
 *Example of a run that found one problem. Times are left out.*
 
-Doctor checks that Daecore works, not what memory holds: `daecore memory health`
-lists the memories whose sources need a second look.
+Doctor checks that Daecore works, not what your memory holds. For memories whose
+sources need a second look, run `daecore memory health`. If a model check is
+unavailable because the GPU is busy, run Doctor again later; that alone is no reason to
+download the models again.
 
-- A completed Doctor run exits `3` for a left-out file that you can repair, a
-  file that has waited more than 24 hours for a read, or a folder that Daecore
-  has been unable to list for more than 24 hours. This includes an indexed file
-  that is waiting for Daecore to read an edit. Run `daecore sources` for the
-  paths. Other findings that only need attention exit `0`. A failed or
-  incomplete diagnosis exits `1`, and an interrupted one exits `130`.
-- Missing keys or unreadable files can leave dependent checks unavailable while
-  the others finish.
-- Temporary GPU pressure can leave model checks unavailable without meaning the
-  models need downloading again.
+**In a script,** Doctor exits with:
 
-A connected agent can run these checks for you. Setup installs the
-`daecore-management` skill for
-[agent apps that load skills](integrations/README.md#setup-skill-and-other-mcp-apps),
-so you can ask in your own words, for example
-**"Why can't Daecore find docs/previews.md?"** or
-**"Review this workspace's flagged files."** The agent reads the same reports
-as this page and applies a repair only when your request covers it.
+| Code | Meaning |
+|---|---|
+| `0` | The checks finished. A finding that only needs attention also exits `0`. |
+| `1` | A check failed, or the diagnosis is incomplete |
+| `3` | A file was left out that you can repair, or a file or folder has waited more than 24 hours. `daecore sources` lists them. |
+| `130` | You stopped it |
 
-### When an agent diagnoses a call
-
-An agent can call Daecore's `health` tool for a compact report of readiness, the
-memory waiting to become searchable, and each model's routes, current failure
-and recovery. Its outcome is `healthy`, `degraded` or `unavailable`; a healthy
-report does not show that particular evidence exists.
-
-- A problem count, such as pending search updates, appears only when it is not
-  zero, so a missing count means none. A count that could not be read is null.
-- On a readable index, `content.corpus_chunks` counts the passages recall can
-  return; an unknown count is null. With no workspace registered, memory alone
-  is a normal setup and the count is 0.
-- Add `include: ["telemetry"]` only when latency, faults, disk, capacity or index
-  figures help; `citations` and `code_references` add the two
-  [review queues](reference/mcp-results.md#review-queues).
-- `health` does not run the models or replace Doctor's checks.
-
-### Reading agent activity in status
-
-Status counts the MCP requests agent apps and scripts made, including retries,
-refusals and failures, so one batch inspection can add many calls for a single
-chat message. Agent apps appear under
-[the names their clients recorded](integrations/README.md#how-agents-are-named).
-
-Failed calls from the last 24 hours appear as **Agent tool errors**, grouped by
-tool. `daecore status -v` adds each group's error code, or
-`no error code recorded` when there is none. They are past failures, not a
-current fault.
+**Ask your agent.** Setup installs the `daecore-management` skill for
+[agent apps that load skills](integrations/README.md#setup-skill-and-other-mcp-apps).
+Ask in your own words, such as **"Why can't Daecore find docs/previews.md?"** The
+agent reads the same reports and repairs something only when you ask for it. It can
+also call the [`health` tool](reference/mcp-results.md#fields-by-tool).
 
 ## Installation and setup
 
+These problems appear when you install Daecore or run `daecore setup`. You can run
+setup again at any time: it keeps the steps that finished.
+
 ### `daecore` is not found after installation
 
-1. Check that the application folder your installer reported is on the
-   terminal's PATH. Run `uv tool update-shell` or `pipx ensurepath`, then close
-   and reopen the terminal. A terminal inside VS Code or another editor gets the
-   PATH the editor started with, so close every window of the editor and start
-   it again; reopening only its terminal is not enough.
-2. In PowerShell, `Get-Command daecore -All` shows competing commands. If more
-   than one installation remains, follow
-   [switching installers](install.md#switching-installers).
-3. To diagnose without the command, run Python from Daecore's tool environment,
-   using the path uv or pipx reported rather than a system Python. In
-   PowerShell, replace the quoted path first:
+1. Run `uv tool update-shell`, or `pipx ensurepath` if you used pipx.
+2. Close the terminal and open a new one. In VS Code or another editor, close every
+   window of the editor and start it again, because its terminals keep the PATH it
+   started with.
+3. Run `daecore doctor`.
 
-   ```powershell
-   & 'PATH/TO/DAECORE-VENV/Scripts/python.exe' -m daecore doctor -v
-   ```
+If another installation answers instead, `Get-Command daecore -All` in PowerShell
+shows them all. Then follow [switching installers](install.md#switching-installers).
 
-   This selects the same managed runtime as the installed command.
+To run Doctor without the command, use Python from the folder that uv or pipx
+reported. In PowerShell, replace the quoted path first:
 
-After fixing PATH, reopen the terminal and run `daecore doctor` normally.
+```powershell
+& 'PATH/TO/DAECORE-VENV/Scripts/python.exe' -m daecore doctor -v
+```
 
 ### Setup refuses an editable runtime
 
-Agent connections must not change whenever a source checkout is edited, so setup
-refuses to connect agent apps to Daecore run from one. Run setup through the
-installed `daecore` command instead. `daecore setup --check` still works from a
-checkout, because it only inspects managed files.
+Setup connects your agents only to an installed Daecore, because a source checkout
+can change at any moment. Run setup through the installed `daecore` command.
+`daecore setup --check` still works from a checkout.
 
-Setup also refuses with "Daecore was installed into Python's per-user folder"
-when pip put the package there, for example after reporting "Defaulting to user
-installation". Setup cannot build its managed runtime from that copy, and
-changes nothing. Run `pip uninstall daecore daecore-core`, then reinstall with
-uv or pipx.
+If the message says "Daecore was installed into Python's per-user folder", pip put
+it there. Remove that copy, then [install with uv or pipx](install.md#other-ways-to-install):
+
+```bash
+pip uninstall daecore daecore-core
+```
 
 ### Setup refuses a cloud-synced or network home
 
-Daecore's encrypted store and service state need a local filesystem. Setup
-refuses a network filesystem, a cloud-backed placeholder folder, or a location it
-cannot verify. A folder name associated with a sync service is a separate
-advisory.
+Daecore's encrypted files need a folder on a local drive. Setup refuses a network
+drive, a cloud-synced folder and a location it cannot verify.
 
-- **A new installation:** run setup once with `DAECORE_HOME` set to a folder on a
-  fixed local drive. Setup records that folder as Daecore's location, so clear
-  the variable afterwards.
-- **An existing installation:** run `daecore relocate PATH` with a local folder.
-  Setting `DAECORE_HOME` never moves existing files.
+- **For a new installation,** run setup once with `DAECORE_HOME` set to a folder on
+  a local drive. Setup remembers the folder, so clear the variable afterwards.
+- **For an existing installation,** run `daecore relocate PATH`. Setting
+  `DAECORE_HOME` never moves files. [Moving Daecore's folder](moving.md#moving-daecores-folder-on-the-same-device)
+  explains the move and when it is refused.
 
-Relocation renames the folder when the destination is on the same drive, and
-otherwise copies it and checks the copy. Daecore stops briefly, records the new
-location and starts again there, and agent apps reconnect by themselves.
+Setup recognizes a synced folder by its name, such as OneDrive or Dropbox. If you must
+use it, `daecore setup --force-virtualized-fs` accepts the **risk of losing data**.
+Doctor keeps showing that choice. The option does not work for a network drive.
 
-- Before copying, it checks the space it needs; a shortfall leaves the original
-  folder untouched.
-- If the move is interrupted before the new location is recorded, the original
-  folder stays in use. Once it is recorded, the move is completed rather than
-  undone.
-- Agent app files you edited by hand to start Daecore from inside its folder are
-  not changed. The result lists them so you can use the connection command
-  from `daecore setup`.
-- The old folder is removed once nothing uses it; see
-  [the old folder is still being removed](#the-old-folder-is-still-being-removed-after-a-move).
+### Setup waits for memory at the model check
 
-Relocation refuses when:
+Setup loads each model once to check it. If other programs hold the memory, the row
+shows `waiting for free memory`, or `waiting for free GPU memory`, with the free and
+needed amounts, such as `325/432 MiB`.
 
-- `DAECORE_HOME` is set, in the terminal or saved for your account, because the
-  variable outranks the recorded location. The refusal says how to clear it.
-- `DAECORE_MODELS_HOME` names a folder inside Daecore's folder.
-- The installed `daecore` command is older than the runtime. Run `daecore update`
-  first.
+- **While it waits,** close programs that use a lot of memory, such as browsers or
+  virtual machines. Setup continues by itself.
+- **If it stopped** with `not enough free memory`, free some memory and run
+  `daecore setup` again. Until then, `daecore status` shows
+  `needs attention · setup not finished`.
+- **If setup says "Free memory is low for the model check",** it only warns you and
+  continues.
+- **If it says "This device does not have enough memory for Daecore's models",** it has
+  downloaded nothing. [What to expect](../README.md#what-to-expect) lists
+  the measured amounts.
 
-`--force-virtualized-fs` on full setup accepts only the folder-name advisory. It
-does not override a network, cloud-backed or unverifiable filesystem, and Doctor
-keeps showing that the advisory was acknowledged.
+A first setup in a terminal waits as long as it takes. With `--yes`, without a
+terminal, or once the models have passed before, it stops after three minutes for
+each model. Setup tests the models again at the end, which needs the same memory; the
+row then shows `Waiting to test the models again`.
+
+If the GPU check stops waiting, setup ends **Set up in part** and Daecore runs on
+the CPU. Run `daecore setup` again to retry the GPU.
+
+The service waits in the same way when it starts. `daecore status` then shows a
+**Warming** row, and the start finishes once memory is free.
+
+### Setup keeps the CPU on a device with a GPU
+
+Setup times Daecore's own models on both and uses the GPU only when it is clearly
+faster. `daecore status` shows the result and the reason below **Compute**. An
+update repeats the comparison when the GPU, its driver or the runtime changed, which
+can download GPU software and take several minutes.
+
+- **The GPU "cannot run Daecore's models" on its driver:** update the GPU driver,
+  then run `daecore setup --accelerator auto`.
+- **"GPU timing out of date":** the hardware or driver changed since the timing, a
+  laptop switched its GPU, or the timing did not finish. Run
+  `daecore setup --accelerator auto`. An update keeps the device
+  in use while it still passes its checks.
+- **To choose yourself,** run `daecore setup --accelerator` with `cuda`, `vulkan`,
+  `metal` or `cpu`. Setup keeps your choice and does not time it. Do this too after a
+  driver change that Daecore cannot see, such as a new Linux graphics stack.
+
+Status notices a new driver only after `daecore restart`. When the CPU wins, Daecore
+deletes the GPU software it downloaded for the comparison.
+
+Changing between the CPU and the GPU can require rebuilding the search index.
 
 ### Doctor reports access by another account
 
-If you deliberately granted another Windows account access to Daecore's home,
-relay directory or pidfile, list only that trusted account in `daecore.toml`:
+Another Windows account can open Daecore's private files. If you don't recognize the
+account, limit Daecore's folder, its `relay` folder and `daemon.pid` to your own
+account, then run Doctor again.
+
+If you gave it access on purpose, name it in `daecore.toml`, then run
+`daecore restart`:
 
 ```toml
 [posture]
 trusted_principals = ['COMPUTER\Reader']
 ```
 
-Replace the example with the intended account name or Windows SID, then run
-`daecore restart`. This acknowledges trusted Windows accounts and grants them
-read access to the service's newly written pidfiles. It does not repair existing
-directory permissions. The setting has no effect on POSIX permission checks.
+Use the account's name or its Windows SID. The account can then also read the
+service's process files. The setting does not change existing folder permissions and
+has no effect on macOS or Linux. When Daecore manages Codex, the Codex sandbox group,
+`CodexSandboxUsers`, needs no entry.
 
-When Daecore manages Codex, its local `CodexSandboxUsers` read grant is already
-recognized and reported as the Codex sandbox. You do not need to add that group
-manually. Do not treat an unfamiliar account as trusted just to clear a finding.
+## Updates and settings
 
-### Setup waits for memory at the model check
-
-Setup checks each model by loading it once, so the check needs free memory while
-it runs. When other programs hold that memory, the model's row shows
-`waiting for free memory`, or `waiting for free GPU memory`, with the free and
-needed figures, such as `325/432 MiB`. The check tries again as memory frees.
-
-A first setup run at a terminal keeps waiting until memory frees or you press
-Ctrl-C. A setup run with `--yes` or without a terminal, or one on an installation
-whose models already passed, stops waiting after three minutes for each model.
-When setup turns on GPU acceleration before this check, the GPU check also stops
-waiting after three minutes; setup then checks the models on the CPU, which waits
-as above, and ends **Set up in part**. Daecore then runs on the CPU, and running
-`daecore setup` again tries the GPU once more.
-
-Setup tests the models a second time at the end, while Daecore runs, so that
-test needs the same memory again. If it is not free, setup shows
-`Waiting to test the models again`, waits up to three minutes and checks once
-more.
-
-If setup stops with **Models — not enough free memory**, close programs that use
-a lot of memory, such as browsers, virtual machines or other model servers, then
-run `daecore setup` again. Finished steps are kept, and a first setup connects
-your agents only after the models pass. Until then, `daecore status` reports
-`needs attention · setup not finished`.
-
-Before it downloads anything, setup compares what the models need with the
-device:
-
-- **This device does not have enough memory for Daecore's models** means the
-  installed memory is below what the models need, so nothing was downloaded.
-  [What to expect](../README.md#what-to-expect) lists the measured figures.
-- **Free memory is low for the model check** is a warning: setup continues and
-  waits at the check.
-
-The background service waits the same way when it starts while memory is
-short. `daecore status` then shows a **Warming** row with the same figures, agents
-are told to retry shortly, and the service finishes starting by itself once
-memory frees.
-
-### Setup keeps the CPU on a device with a GPU
-
-With automatic acceleration, the default, setup times the GPU against the CPU
-on Daecore's own models. The reranker's speed decides the result. A clear GPU
-win selects the GPU, and a tie or a slower GPU selects the CPU. If the timing
-cannot finish or varies too much to decide, setup keeps the same GPU profile
-if it was already serving, or uses the CPU. `daecore status` shows the result
-and reason below **Compute**.
-
-When the CPU is faster, Daecore deletes the GPU software it downloaded for the
-comparison. A later comparison downloads it again.
-
-In automatic mode, `daecore update` also compares the two devices when it
-has no usable measurement or detects a different GPU, driver or runtime.
-Even an update to the same version can download GPU software and take several
-minutes. A switch can require rebuilding the index. Model-only updates skip
-the comparison.
-
-- **The GPU cannot run Daecore's models on this driver** means the GPU driver
-  refused the models, so the CPU serves. Update the GPU driver, then run
-  `daecore setup --accelerator auto`. Automatic setup retries when it detects
-  a change to the GPU, driver or GPU runtime. After an update it cannot see,
-  such as a new Linux graphics stack, choose the route by name, as below.
-- **GPU timing out of date**, in status, Doctor or an update, means the GPU,
-  its driver or Daecore's GPU runtime changed since the timing, the timing did
-  not finish, or a different route is now serving. Run
-  `daecore setup --accelerator auto` to repeat an inconclusive check. If the
-  comparison cannot finish during an update, Daecore warns you and keeps the
-  working device if it still passes verification. The same inconclusive result
-  does not trigger a new download on every update. Slower live searches alone
-  do not trigger a new comparison.
-- To choose the route yourself, run
-  `daecore setup --accelerator <cuda|vulkan|metal|cpu>`. Setup keeps that
-  choice and does not time it.
+An update prepares the new version beside the current one and switches only after it
+passes its checks. A failed update normally leaves you on the version you had.
 
 ### An update or model preparation fails
 
-Read the failed step and the saved log path. Update prepares the new runtime
-before selecting it, so a failed preparation does not mean the new runtime
-became active. Check `daecore status` and the reported recovery action before
-retrying.
+1. Run `daecore status`. The row **Last update** shows why the newest update did not
+   finish, and its fix.
+2. Follow the fix, then run `daecore update` again.
+3. If status cannot tell what happened, run `daecore doctor`.
 
-Until a later update, full `daecore setup` or `daecore setup --accelerator`
-succeeds, `daecore status` shows why the newest update did not finish under
-**Last update**, with its fix. If an update stops before it
-changes anything, Daecore closes it as undone. If it stops after its rollback
-copy, the next service start undoes it and serves the version already installed
-so agent apps are not kept waiting; run `daecore update` again to retry. An
-update you run yourself finishes that earlier update instead.
+If the fix asks you to repair the models, run:
 
-A successful model download alone cannot clear a failed software update.
-If status cannot verify the latest update result, run `daecore doctor`.
+```bash
+daecore update --models
+```
 
-- Package preparation can need downloads, and a core build toolchain when no
-  matching wheel exists; see
-  [core builds](https://github.com/tuan-hg/daecore/blob/main/core/README.md).
-- When the reported action calls for repairing the pinned models, run
-  `daecore update --models`.
-- Setup's `--accelerator` option selects an execution profile; it does not choose
-  a model.
-- If the profile record itself is unreadable or inconsistent, keep it and follow
-  Doctor's evidence. Deleting it to force a new profile can discard the state
-  recovery needs.
+An update that was interrupted is undone when the service next starts, or finished
+when you run `daecore update` again. If a record of the models or the update cannot
+be read, keep it and follow Doctor: deleting it can remove what recovery needs.
 
 ### An update stops because it cannot read a workspace
 
-Some updates change how Daecore splits or stores files, so it must read every
-file again to rebuild the index. If an indexed workspace is disabled or its
-folder cannot be read, the new index would lose it. The update then stops before
-it pauses Daecore, changes nothing and names the workspace.
+Some updates must read every file again. If the folder of a workspace cannot be read,
+the new index would lose it, so the update stops before it changes anything and names
+the workspace.
 
-- If its folder is on a drive that is not connected, reconnect it.
-- If the folder moved, run `daecore add NEW_PATH`.
-- If the folder was replaced at the same path, such as by a fresh clone, run
-  `daecore add PATH`.
-- If the workspace is disabled, run `daecore enable WORKSPACE`. No rebuild can run
-  while every workspace is disabled.
-- If you no longer need the workspace, run `daecore remove WORKSPACE`. Saved
-  memories and the original files stay.
-- If the workspace is not registered, someone deleted it from `workspaces.toml` by
-  hand. Run the `daecore remove` command that the update shows.
+| Situation | What to do |
+|---|---|
+| The drive is not connected | Connect it |
+| The folder moved | `daecore add NEW_PATH` |
+| The folder was replaced at the same path, such as by a fresh clone | `daecore add PATH` |
+| The workspace is disabled | `daecore enable WORKSPACE` |
+| You no longer need the workspace | `daecore remove WORKSPACE`; saved memories and your files stay |
+| The workspace is not registered | Run the `daecore remove` command that the update shows |
 
-Then run `daecore update` again. Other updates keep what the index already holds
-for such a workspace. `daecore refresh --all --cold` always needs every indexed
-workspace.
+Then run `daecore update` again.
 
-### Update progress and duration
+### An update takes a long time
 
-An update that installs a runtime or changes stored data has six numbered steps,
-shown as `step 4 of 6`: check the installation, pause Daecore, save a recovery
-copy, prepare the new version or data, test it and restart Daecore. When nothing
-is to restart, the last step finishes the installation instead. Each finished
-step keeps its time, and a step that fails shows its cause.
+An update shows its steps, such as `step 4 of 6`, and the time each one took. These
+make it longer:
 
-- When an update rebuilds the index in the foreground, each workspace shows its
-  current step (**Finding files**, **Looking for changes**, **Indexing files**)
-  with the current folder or file, followed by **Indexing memories**. An update
-  that changes how text is split into search words starts with **Updating
-  keyword search**.
-- When new settings leave workspace indexing to automatic sync, update reports
-  that workspace files are queued and points to `daecore status --watch`, where
-  the **Workspace files** row shows the background progress.
+- **It rebuilds the search index.** Each workspace shows its current step and file.
+- **It leaves files to automatic sync.** The update ends and says that files are
+  queued. Follow them with `daecore status --watch`.
+- **It compares the GPU with the CPU,** or downloads packages.
+- **It builds the compiled core,** when no ready-made package fits your system.
 
-An update from source compiles the core only when its build inputs change, and
-otherwise reuses a verified cached core. Missing or incompatible cache evidence
-means a build; it never skips validation.
+### A setting or a stored format is refused
 
-### Configuration or a stored format is refused
+Fix the file and the key that the message names, using [Settings](configuring.md). A
+`daecore.toml` or `.daecoreignore` inside a project has no effect; only the
+installation's own file counts.
 
-Fix the file and key the command names, using [settings](configuring.md).
-
-- A `daecore.toml` or `.daecoreignore` inside a repository has no effect; only
-  the installation's settings file counts.
-- Model names, index locations and other choices a release owns cannot be set.
-- An unknown key and a near-miss key are reported differently. Read the actual
-  message rather than assuming an ignored key took effect.
-
-For a stored-format mismatch, keep the data and the runtime that can read it. An
-index may need rebuilding, while unsupported memory or recovery state needs the
-recovery path the message names.
+If the message is about a stored format, keep the data and the version of Daecore
+that can read it, and follow the message.
 
 > [!WARNING]
-> No version-number edit, delete-and-retry or converter makes every old format
-> readable. Deleting or relabeling the data can lose it.
-
-### Purge refuses an unattended request
-
-Purge requires both affirmative approval and the exact destructive token.
-Preview first; consult the [purge contract](reference/approvals.md#uninstall-and-purge)
-for the interactive and unattended forms. `--yes` alone does not authorize it.
+> Don't delete the data or change a version number to get past the message. You can
+> lose what it holds.
 
 ## Indexing
 
+These problems are about which files Daecore reads and when. `daecore sources` shows
+every workspace with its files that need attention.
+
 ### When to use `daecore sync`, `refresh`, and `--cold`
 
-- **`daecore sync`** catches up enabled workspaces and approved agent memory. It
-  can find a new source without granting consent to it. `sync --off` turns
-  automatic sync off, and `sync --auto` catches up before turning it on. See
-  [synchronization](usage.md#synchronization).
-- **`daecore refresh`** rebuilds the index when a finding calls for it. It
-  selects the workspace your current folder belongs to, and `--all` selects every
-  enabled workspace. A model or index-format change that invalidates reusable
-  work instead rebuilds the whole installation from scratch, even without
-  `--all`, and the command says so.
-- **`daecore refresh --all --cold`** discards resumable work and recomputes the
-  model outputs. Use it only as a last resort, when a finding or Doctor calls for
-  it; otherwise compatible cached work is reused.
+| Command | Use it when |
+|---|---|
+| `daecore sync` | You want changes found now. It is the normal choice. |
+| `daecore refresh` | Doctor or a message asks you to rebuild the index. Add `--all` for every workspace. |
+| `daecore refresh --all --cold` | Doctor or a message asks for it. It throws away all reusable work and can take long. |
 
-If the service cannot import agent memory, `daecore status` and
-`daecore sources` show up to five failures and count the rest. The agent's
-`health` tool gets the count without the file names. A manual sync reports
-its own results. The service clears a file's warning when it sees that file
-recover. It retries temporary errors, but if only you can resolve a problem
-it waits for a file change or the next daily check.
+Search keeps using the previous index until the new one is ready. If memory cannot
+hold both, a rebuild that you start can pause search, and one that Daecore starts
+waits and says what to do.
 
-A rebuild keeps the previous index serving until a verified replacement is
-published. If memory cannot hold both, a foreground refresh can stop serving
-under maintenance, while an automatic background rebuild is deferred and reports
-the action to take. A deferred rebuild leaves the old results available, not
-current results proved fresh.
+If the index is damaged, `daecore refresh` says so and builds a new one from your
+files and saved memories, which stay unchanged. Search waits until it is ready. If
+this is refused for lack of memory, close other programs and run it again.
 
-If the index itself is damaged, `daecore refresh` says so and builds a new one
-from your files and saved memories. Neither is changed. Searches wait until the
-new index is ready. A computer short of memory may refuse this rebuild; close
-other programs and run it again.
+**If agent memory does not sync,** `daecore sources` names the files and why. Daecore
+retries by itself when the cause can pass; otherwise it waits until the file changes
+or for the next daily check.
 
-### Files of a deleted workspace are left over
+### A file is missing from search
 
-`daecore doctor` reports this when the search index holds a workspace that
-`workspaces.toml` no longer names, usually after someone deleted it there by hand.
-Run the `daecore remove` command that Doctor shows. It clears the indexed files and
-the workspace's section of `daecore.toml`, and keeps saved memories and the original
-files. To keep the workspace instead, put its entries back in both files.
-
-A plain name always means a workspace that is still listed. When a listed and a
-deleted workspace share a name, Doctor shows the deleted one as `NAME@SUFFIX`.
-
-### A file is missing or refresh finds no passages
+Ask Daecore why, with the workspace's name and the file's path:
 
 ```bash
-daecore sources
 daecore sources -w WORKSPACE --path docs/example.md
 ```
 
-Replace the workspace with its displayed name or qualified name. Check whether
-the file exists, belongs to a declared or discovered source, passes the ignore
-rules, and has a supported format. A source's `files` lines read from
-its folder, and a line without a `/` matches at any depth below it. Sources
-resolving outside the workspace root are refused. See
-[source matching](configuring.md#ignore-policy).
+The usual causes are:
 
-A successful file scan does not prove that its replacement index was published.
-Read publication and pending-work notices. Fix an invalid settings file before
-requesting document work; ordinary reads can retain the accepted settings while
-strict setup and rebuild operations refuse the invalid file.
+- an ignore rule leaves the file out;
+- its format needs a [declared source](configuring.md#workspace-sources-and-discovery);
+- the workspace turned discovery off, and no declared source covers the file;
+- the file lies outside the workspace's folder;
+- the file is still waiting for its turn.
+
+If `daecore.toml` has an error, fix it first: Daecore indexes no document changes until
+the file is valid.
 
 ### PDF, Word, PowerPoint and HTML files are not read
 
-Daecore reads these formats in a sandboxed process of its own, and pauses them
-when it cannot confirm that the sandbox holds. `daecore doctor` then reports
-that reading them is paused. Passages read earlier stay searchable, and Markdown
-and plain-text files are still read.
+Daecore reads these files in a sandbox, and pauses them when it cannot confirm that
+the sandbox holds. Text from earlier reads stays searchable, and Markdown and plain
+text are still read.
 
-1. Run `daecore restart`. Daecore checks the sandbox again when it starts.
-2. Run `daecore doctor` again. The finding should be gone. The files that waited
-   stay queued, and Daecore reads them once the sandbox holds.
-3. If the finding stays, report it with the output of `daecore doctor`.
+1. Run `daecore restart`, which checks the sandbox again.
+2. Run `daecore doctor`. The finding should be gone, and Daecore then reads the files
+   that waited.
+3. If it stays, [report it](#sharing-a-report) with Doctor's output.
 
-When Daecore runs from a package without its own runtime, the sandbox cannot be
-set up, so Doctor reports the pause without a fix.
-[Document formats](reference/document-formats.md) lists the reader's limits.
+[Document formats](reference/document-formats.md) lists the limits for each format.
+
+### Files of a deleted workspace are left over
+
+Someone deleted a workspace from `workspaces.toml` by hand, so the index still holds
+its files. Run the `daecore remove` command that Doctor shows. Saved memories and the
+original files stay. If a listed workspace has the same name, Doctor shows the deleted
+one as `NAME@SUFFIX`.
+
+To keep the workspace instead, put its entries back in `workspaces.toml` and
+`daecore.toml`.
 
 ## Search results
 
+These problems are about what a search returns. A reply says when something is
+missing, so read its notices first.
+
 ### Results look wrong or incomplete
 
-Check the result's notices, the workspace scope and the file's indexing decision
-before judging the ranking. `daecore search --inspect REF` reads one exact
-result. Compare a named workspace with `--all` only when you mean the broader
-document scope: saved memories and connected agent memory are shared either way.
+1. Read the notices in the reply.
+2. Check that the search covered the right workspace. `-w NAME` chooses one, and
+   `--all` covers every workspace.
+3. Check that [the file is indexed](#a-file-is-missing-from-search).
+4. Read one result in full with `daecore search --inspect REF`.
 
-For agents:
+For exact words, names or dates, ask your agent to use `browse`, which lists every
+match, where a search returns the best ones.
 
-- Use `browse` first for exact words, identifiers, dates or a topic's earlier
-  versions, and `fetch_stats` for counts.
-- An empty `browse` page can still have a cursor: continue before changing the
-  query. Otherwise its `next` suggests changes, such as matching any word, fewer
-  words or other memory states.
-- An unresolved-workspace notice names the workspaces the request can select.
-  With no workspace registered, memory alone is normal and needs no such notice.
+### Results are unconfirmed or only partly reranked
 
-### A search reports `unconfirmed_no_reranker` or reranks only part of its results
+After the first search, a second model puts the best candidates in order. These
+notices say that this step was cut short:
 
-`unconfirmed_no_reranker` means reranking is turned off, not that the reranker is
-broken. A reranker failure or a missing relevance calibration returns an
-`unconfirmed` selection instead, with its reason. Either way, a valid rerank
-order is kept, or results stay in the first-stage (fusion) order, and no
-calibration is borrowed from another runtime. Follow the stated retry or action
-rather than treating an unconfirmed result as confident.
+| Notice | Meaning |
+|---|---|
+| `ranking_partial` | Time allowed only the first 25 of 50 candidates to be reranked |
+| `rerank_time_limited` | Even those did not fit in the time, so the first order was kept |
+| `unconfirmed` | Reranking failed, or its relevance estimates are missing. The reply gives the reason. |
+| `unconfirmed_no_reranker` | Reranking is turned off |
 
-A search whose reranking cannot finish all 50 candidates within the 30-second
-limit reranks only the top 25 and says so (`ranking_partial`), or keeps the
-first-stage order when even those do not fit (`rerank_time_limited`, an
-`unconfirmed` selection). Neither is a fault: asking again helps only when other
-work was slowing the machine, and otherwise the same search ranks the same way.
-[Limitations](limitations.md#retrieval-and-models) describe search on the CPU, and
-the [evaluation page](evaluation.md) explains what ranking measurements show.
+The first two are not faults. Search again if other programs were slowing the device;
+otherwise expect the same result.
+[Limitations](limitations.md#retrieval-and-models) describes search on the CPU.
 
 ### A question is refused as too long
 
-`query_too_long` means the question exceeds a model's query window. The refusal
-gives the measured size and the limit. Shorten it without losing important
-names, dates or conditions, or ask independent questions separately. For a
-literal text condition, use `where.contains` on `browse` instead of a question.
+`query_too_long` gives the size and the limit. Shorten the question, or ask two
+separate ones. To find a literal text, use `browse` with `where.contains`.
 
 ### An exact-word search misses a memory
 
-Exact-word reads search a word index built from saved memory. If `daecore doctor`
-reports that this index lists different memories than the store holds, such a
-read can miss a memory. Rebuild it from the stored memories, which changes none
-of them:
+If Doctor reports that the word index differs from the stored memories, rebuild it.
+No memory changes:
 
 ```bash
 daecore memory rebuild-word-index
 ```
 
-With `--check`, it only compares the index with the stored memories, including
-each memory's words, and exits with status 3 when they differ.
+## Agent connection
 
-## MCP wiring
+These problems are between your agent app and Daecore. Three things must work: the
+app's settings, the service, and the tools the app loaded.
 
 ### Tools do not appear or the connection has the wrong identity
 
-1. Run `daecore setup --check`, then follow
-   [your agent's guide](integrations/README.md) to review its paths and refresh
-   managed files.
-2. Start a new session in the agent app after changing its registration.
-3. Ask the agent to call Daecore's `health` tool. Written configuration, a ready
-   service and tools the app actually loaded are separate checks.
+1. Run `daecore setup --check`, and follow what it says.
+   [Your agent's guide](integrations/README.md#agent-apps) lists the files.
+2. Start a new session in the agent app.
+3. Ask the agent to call Daecore's `health` tool.
 
-The service uses pinned HTTPS and authenticated requests. Do not change an HTTPS
-address to HTTP or turn off certificate checks to get past a mismatch: stop or
-repair an older runtime through its supported commands, and follow the reported
-connection action. A successful TCP connection alone does not prove identity.
+If the message is about identity or a certificate, follow the action it names. Don't
+change the address to HTTP or turn off certificate checks.
 
 ### The service cannot bind its port
 
-Another process may already own the configured port. Check `daecore status`
-first. If it identifies your running service, use `daecore restart`; do not stop
-an unrelated process just because it owns a port. To choose another free port,
-edit the installation settings:
+Another program may use the port.
 
-```toml
-[setup.daemon]
-port = 7431
-```
+1. Run `daecore status`. If it shows your running service, run `daecore restart`.
+2. Otherwise choose a free port in `daecore.toml`:
 
-Run `daecore setup` to refresh the selected agent connections, then `daecore restart`
-and start new sessions in those apps. An explicit `serve --port` or
-`DAECORE_DAEMON_PORT` overrides the configured port. Keep an override consistent
-with the connection you intend to use. See [settings](configuring.md).
+   ```toml
+   [setup.daemon]
+   port = 7431
+   ```
+
+3. Run `daecore setup` to give your agents the new port, then `daecore restart`.
+4. Start new sessions in your agent apps.
+
+`DAECORE_DAEMON_PORT` overrides this setting, so clear it if you set it before.
 
 ### Tool call or CLI search hangs or times out
 
-MCP tools and CLI search share a fixed time limit. CLI startup and connection
-get a separate preparation budget, then a fresh allowance for the response. An
-agent app can impose its own shorter timeout.
+A search has a fixed time limit. When it runs out, the agent's reply says
+`deadline_exceeded` and whether to try again, and the command says `Search failed`.
 
-- A search waits when all workers are busy. That wait counts toward the
-  search limit. Running out of time returns `deadline_exceeded`.
-  The CLI says `Search failed` and exits `1`,
-  and JSON output keeps the error envelope.
-- After one timeout, the reply suggests one retry. When two searches in a row
-  run out of time within 30 minutes, the reply says retrying will not help, and
-  `daecore status`, `daecore doctor` and the agent's health tool report it,
-  naming the step that used most of the last search's time when Daecore measured
-  one. `daecore restart` clears
-  work stuck in that step; the next search that answers in time ends the report.
-- In `daecore status --json`, `recall_ready` says whether the service is
-  ready to accept searches. Check `search_timeouts.repeating` to see whether
-  recent searches have repeatedly run out of time.
-- A failed tool result has `outcome` `refused` when the request must change, or
-  `error` when Daecore failed. Its `error.code`, `message`, `retryable`, `action`
-  and `action_by` say whether the agent can retry or you need to act.
-- A timed-out worker may still finish: a read has a minute, a write five seconds.
-  If it is still running after that, the service exits to contain it, and the
-  next call restarts it.
+- **After one timeout,** try once more. Other work may have slowed the device.
+- **After two in a row,** run `daecore restart`. Status and Doctor name the step that
+  took longest, when Daecore could measure it.
 
-A lost connection can stop the error reply from arriving, so a client timeout
-does not prove that the operation stopped or that the service is down.
+**When a save timed out,** the memory may still have been stored. The same agent
+app can repeat the identical call within an hour: Daecore then returns the first result instead of
+saving twice. See [recovering a lost response](reference/mcp-results.md#recover-a-lost-response-or-continue-a-read).
 
-- **An uncertain memory write:** retry the identical call within an hour, from
-  the same agent app, with the same workspace and arguments. A call that already
-  committed is replayed with `retry.replayed`, not run again. If its result has
-  changed since, the reply shows the current state and says this call wrote
-  nothing. Different wording is not the same retry.
-- **A code-reference acknowledgment or its withdrawal:** this runs again against
-  the current state rather than replaying.
-- **Other operations:** read the reported action, and run `daecore status` and
-  `daecore doctor` to check the installation yourself.
+In `daecore status --json`, `recall_ready` says whether Daecore accepts searches, and
+`search_timeouts.repeating` whether recent ones kept running out of time.
 
-`DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC` changes how long a timed-out worker may keep
-running; see the [environment reference](reference/environment.md).
+Agent apps can have shorter limits of their own. Connection events are in
+`mcp_events.jsonl` and search events in `daemon_events.jsonl`, both in Daecore's
+folder.
 
-MCP timeout and connection events are in `mcp_events.jsonl`, and CLI search
-events in `daemon_events.jsonl`; a connection-closed record alone does not show a
-current failure. Query history has different content and retention rules: read
-[query logs](privacy-and-security.md#query-logs) before sharing it.
+### Status shows agent tool errors
+
+**Agent tool errors** counts the failed calls of the last 24 hours, by tool.
+`daecore status -v` adds the error codes. They are past failures, not a current fault.
 
 ## Installation maintenance
 
+These problems appear while Daecore changes its own files, or when such work was
+interrupted.
+
 ### Commands refuse because maintenance is active
 
-An offline operation is running or left recovery work. Inspect `daecore status`
-for the owner and action. New work is refused while the installation cannot
-safely admit it.
+An update, restore, move or uninstall is running, or stopped part way. Run
+`daecore status`: it names the operation and what to do.
 
 > [!WARNING]
-> The barrier is not a stale lock. Deleting it, or the journal, to make a command
-> run can lose the state recovery needs.
+> Never delete the lock or the journal to make a command run. Recovery needs them,
+> and there is no command that forces the block away.
 
-After an uninstall that keeps your memory, Daecore does not start again until
-`daecore setup` finishes rebuilding it. `daecore status` then shows
-`startup blocked by an uninstall`. `daecore setup --check` says so too, and so
-does a setup that stops before it finishes. Run `daecore setup`: the block lifts
-once the service, its agent connection and Doctor's checks pass, even if GPU
-acceleration did not finish. An update that installs the version while startup is
-blocked reports that setup is required and exits with code 4.
+**If status shows `startup blocked by an uninstall`,** you uninstalled Daecore and kept
+your memory. Run `daecore setup`. Daecore starts again when setup has finished. An
+update does not lift the block; it exits with code `4`. With `--json`, status and Doctor
+name the command in `blocker.action`.
 
-Use the same data folder where uninstall kept your memory. If setup cannot
-read `orphaned.json`, restore access to the original file before trying again.
-If the launcher cannot start Daecore, `daecore status --json` and
-`daecore doctor --json` exit with code 1. Read `blocker.action` for the
-setup or update command to run.
+**If setup cannot read `orphaned.json`,** give your account access to that file again,
+then repeat setup with the same data folder.
 
-If setup or uninstall reports that an agent entry changed after review,
-check the current settings before approving a new change. An interrupted
-uninstall can keep unrelated edits in the same file. It stops if it cannot
-verify the entry it would remove. Avoid saving the file while Daecore is
-replacing it. A save between the last check and replacement can still be lost.
+**If an agent's settings changed after the review,** look at the file, close programs
+that edit it, then run the command again and approve the new review.
 
-At an admitted recovery opportunity, Daecore continues or rolls back only when
-the operation's journal and validation establish a safe result. Corrupt,
-ambiguous, incompatible or consent-requiring state stays blocked for the named
-command and compatible runtime. Preserve the reported files. There is no generic
-force-clear recovery command.
+### Daecore uses more disk space than expected
 
-### Understanding disk use
+`daecore status -v` splits the space by category: runtimes, which are the installed
+versions of Daecore with their packages, models, indexes, saved memory and recovery
+copies.
 
-`daecore status` shows the size of Daecore's files and `daecore status -v` splits
-it by category. On a large installation the service resumes the scan in short
-background runs. Until the first scan finishes, status shows the bytes found so
-far. During later scans it shows the last complete total and its date. The detailed
-breakdown shows how much the current scan has measured.
-Its details for each retained file separate compatibility, verification,
-retention and cleanup blockers. Missing evidence stays unknown.
+Daecore removes what it no longer needs by itself, such as older versions, unused
+packages and replaced index files. An index file that failed its checks stays for
+seven days after its replacement works.
 
-**What the total counts**
+When a task needs more room than there is, Daecore can clean up, measure again and
+refuse the task if the space is still too small. Then free space on the drive, or
+[move Daecore's folder](moving.md#moving-daecores-folder-on-the-same-device) to another
+local drive, and run the command again.
 
-- The per-user folder outside Daecore's folder that holds Daecore's own Python
-  (`%LOCALAPPDATA%\Daecore` on Windows). An update that finishes removes older
-  Python versions that no runtime, configured agent app or running program still
-  uses.
-- The package cache in the `runtime` folder, which runtimes are installed from
-  and share files with. Routine cleanup removes Daecore's own builds from it and
-  clears it once packages no runtime uses pass 2 GiB; the next update then
-  downloads its packages again. Where the CPU was faster than the GPU, it keeps
-  no GPU software. A `UV_CACHE_DIR` you set is used instead and is never cleaned.
-- Runtimes without the package files Daecore never loads, such as the NVIDIA
-  libraries for image models. If a model cannot run on your device, setup and
-  updates put those files back and check it again, which can download them.
-  Routine cleanup removes the cached copies once no runtime uses them.
-- A file with several names (hardlinks) once. `daecore status --json` adds the
-  allocated disk space, with space shared with names outside the measured
-  folders reported separately. Removing one name may free no space, so these
-  figures are not cleanup savings.
-
-**When space runs short**
-
-- Model preparation, memory export and import, making a backup and
-  relocation can run the same cleanup when a measured shortage blocks them, then
-  measure again and refuse if the copy still cannot fit. Recovery copies and
-  active readers stay protected, and planning or read-only checks never discard
-  recovery material.
-- Model preparation reports the file data it removed separately from the volume's
-  free space before and after; other writers and hardlinks mean those figures
-  need not match.
-- A model download needs room for the download and the published files together,
-  plus bookkeeping; an unknown size or unreadable free space refuses it. A
-  backup needs room for a temporary database copy and its manifest; a
-  snapshot already on disk is not counted again.
-- These checks cover one stage at a time, not a whole update: resolving and
-  compiling packages and building the index can need more, and input capture
-  keeps its own storage budget and disk reserve. A later shortage fails that
-  stage while its recovery material stays protected, and a passed check does not
-  reserve space against other programs.
-
-**Database files and old index files**
-
-- Database files can keep free pages for later writes. `daecore status --json -v`
-  lists dated page counts and the main, WAL and SHM sizes of each database;
-  reusable pages are not necessarily space that can be freed.
-- Shared payload catalogs and the saved-memory database shrink automatically, in
-  small maintenance steps that keep some free pages for later writes. Readers,
-  writers, an unusually large write log or an oversized payload can defer those
-  steps, and the housekeeping logs record why for shared payload catalogs.
-- Assurance databases are never rewritten automatically. When their format
-  changes, old saved observations are unavailable until the next refresh.
-- Routine maintenance keeps retrying obsolete numbered index files, even without
-  another rebuild. Active readers, the selected index, its next build and retained
-  snapshots stay protected, and one blocked folder does not stop the others being
-  reclaimed.
-- A failed index file is kept for seven calendar days after a replacement passes
-  verification and is confirmed in use; a file's age or a pointer to it cannot
-  start that window. The deadline survives restarts, a detected clock jump
-  extends it, and while Daecore is stopped it relies on the PC's clock. Cleanup
-  keeps a compact record of the failure and retries blocked files. Files with no
-  current ownership record need your review, and damaged saved-memory databases
-  never expire this way.
-
-## Moving memories and Daecore's folder
-
-[Moving to another device](moving.md) covers the normal steps.
-
-### An export file does not open
-
-| Message | Meaning and fix |
-|---|---|
-| "that code doesn't open this file" | The words are valid but not this file's code. Check each word against the code you wrote down. |
-| "word N isn't in the code list" | Word N is misspelled. |
-| "the code has 6 words; N were entered" | A word is missing or extra. |
-| "this file was made by a newer Daecore; update this device" | This device is older. Run `daecore update` on it, then import again. |
-| "this file was made by an older Daecore" | The exporting device is older. Update it, export again and import the new file. |
-
-Spaces, hyphens or commas can separate the words, and case does not matter.
-After three failed attempts, import ends with nothing changed; run it again to
-retry. Without the code, the file cannot be opened: export again on the original
-device. Import never converts a file, so an old file is refused every time.
-
-### The export code was not shown
-
-If the terminal closes before you see the export code, export again. Daecore
-tries to remove the file when it detects that the code could not be shown.
-If the file changed or moved, Daecore leaves it alone. Check the path in
-the message. A file can also remain if the process or device stops just
-after saving it. You cannot recover the code from the file.
-
-### The other device still uses a change you undid
-
-You corrected a memory here, moved it to another device, then undid the
-correction here. A later export from that device normally imports, and the
-undone version stays out. Import refuses the whole file when memories there
-still rely on that version, for example by citing, noting or replacing it.
-
-The message names the memory. On the other device, run `daecore forget` with
-that ID, then export again; export asks whether to erase it now. This removes
-the undone version there and keeps the rest. Nothing on this device changes
-until an import succeeds.
-
-### An import was interrupted
-
-An interrupted import can finish cleaning up even after the device accepts more
-memories. The result then describes the original verified import, and later
-writes stay in place.
-
-- If the completion record is in use, Daecore waits briefly for cleanup.
-  If it stays busy, keep the export and code, then retry the same file
-  when cleanup finishes.
-- If the completion record is missing or inconsistent, the encrypted job and its
-  recovery files are kept for investigation; check `daecore status -v`.
-- If the result could not be saved, run `daecore memory import FILE` again with
-  the same file and code.
-- If an import report is missing or damaged, open the same file with
-  `daecore memory import FILE` and enter its code. Daecore restores the report
-  from the encrypted result when available. Later edits stay in place.
-- If Daecore says that the export was already imported and that the original
-  report cannot be verified, no retry is needed. The original counts are
-  unavailable. Keep the file and its code if you need that snapshot.
-- If the saved report belongs to a different export, keep both files.
-  Check that you selected the intended export. If the conflict persists,
-  report the export ID and error without sharing the file or its code.
-
-### The old folder is still being removed after a move
-
-`daecore status` shows the folder Daecore moved from as "being removed" while
-something still uses it, and `daecore status -v` adds why removal is waiting.
-Removal retries by itself and finishes once nothing uses the folder. Doctor
-names programs still set to start Daecore from the old folder. Files there that
-were never Daecore's stay in place, and status lists them.
-
-### The service did not start after a move
-
-The move result shows the service "did not start at the new folder". The
-storage has already moved; only the start failed. Run `daecore restart`, and
-`daecore doctor` if it fails again.
-
-## Restoring a backup
-
-Some messages call a backup a *checkpoint*.
-[Backing up and restoring memory](backup.md) explains how to make one and how to
-restore it.
-
-### A backup is refused or not offered
-
-- **It belongs to a different installation identity.** Another installation made
-  it, and only that one can restore it. To bring memories from another device,
-  use [an export](moving.md).
-- **It is listed under "Not offered for restore".** The row gives the reason. A
-  backup made by another Daecore version needs the version that made it, so keep
-  it.
-- **It cannot be verified.** Files in it are missing, added or changed, or its
-  key is not available. Leave the folder as it is and choose another backup.
-- **The installation changed after the restore plan was approved.** Something was
-  saved in between. Run the restore again and read the new review.
-- **The restore stops while it builds the search index.** A folder you added is
-  missing, or a file in it cannot be read. Connect the drive or close the program
-  that holds the file, then restore again. Daecore has put back the memory you
-  had.
-
-If putting it back fails too, Daecore keeps what it needs for the recovery, and
-the error names the next step.
+Don't delete files in Daecore's folder by hand.
+[Storage internals](https://github.com/tuan-hg/daecore/blob/main/docs/development/storage-internals.md#what-the-disk-figures-count)
+explains what each figure counts.
 
 ### Status warns that retained files need attention
 
-`daecore status` warns when retained files need attention, and
-`daecore status -v` shows which ones and why. `daecore status --json -v` lists
-every retained file with its declared version, what was checked and why cleanup
-is blocked. Daecore checks hourly, so a file removed since the last check still
-appears until the next one.
+Daecore keeps a file when it cannot tell whether something still needs it.
+`daecore status -v` names each one and the reason.
 
-- Unknown files stay protected for your review.
-- Work that a one-time tool or another Daecore version left behind, which nothing
-  in this version resumes or removes, is listed as orphaned work. Review what it
-  holds, then remove that folder by hand.
-- A supported manifest does not prove a backup can restore today's
-  installation. Restore with no argument offers only authenticated backups
-  with supported declarations, and its preview still verifies the whole
-  backup before you approve.
+- **Unknown files** stay until you decide.
+- **Orphaned work** was left by a one-time tool or another version of Daecore. Look at
+  what the folder holds, then delete it yourself.
+
+Daecore checks every hour, so a file that you removed can still be listed for a while.
+
+## Moving memories and Daecore's folder
+
+[Moving to another device](moving.md) has the normal steps. These are the messages you
+can meet on the way.
+
+### An export file does not open
+
+| Message | What to do |
+|---|---|
+| "that code doesn't open this file" | Check each word against the code you wrote down. It may belong to another file. |
+| "word N isn't in the code list" | Correct the spelling of that word |
+| "the code has 6 words; N were entered" | Add the missing word or remove the extra one |
+| "this file was made by a newer Daecore; update this device" | Run `daecore update` on this device, then import again |
+| "this file was made by an older Daecore" | Update the other device, export again and import the new file |
+
+After three wrong codes, import ends and changes nothing. Run it again to retry.
+Without the code nobody can open the file, so export again on the original device.
+
+### The export code was not shown
+
+Export again. The code cannot be recovered from the file. Daecore tries to delete a
+file whose code was never shown; if one is left, the message gives its path and you can
+delete it.
+
+### The other device still uses a change you undid
+
+You corrected a memory here, moved it to another device, then undid the correction
+here. Import refuses a later file from that device if memories there still build on the
+undone version.
+
+1. On the other device, run `daecore forget` with the ID that the message names.
+2. Export again there. Export asks whether to erase the memory now.
+3. Import the new file here. Until then, nothing on this device changes.
+
+### An import was interrupted
+
+Run `daecore memory import FILE` again, with the same file and code. Daecore finishes
+the import or shows its saved result, and keeps memories that you saved since.
+
+- **"Already imported", but the report cannot be verified:** the import is done. Only
+  its counts are lost.
+- **The completion record is busy:** wait a moment, then run the import again.
+- **The completion record is missing or damaged:** Daecore keeps the recovery files.
+  Run `daecore status -v`.
+- **The saved report belongs to a different export:** check that you chose the right
+  file. If it persists, [report it](#sharing-a-report) with the export's ID, and never
+  share the file or its code.
+
+### The old folder stays, or the service stopped, after a move
+
+- **`daecore status` shows the old folder as "being removed":** something still uses it.
+  `daecore status -v` says what. Daecore deletes the folder once nothing does, and
+  keeps files there that were never its own.
+- **The result says the service "did not start at the new folder":** the move is done.
+  Run `daecore restart`, then `daecore doctor` if that fails.
+
+## Restoring a backup
+
+[Backing up and restoring memory](backup.md) has the normal steps. Some messages call a
+backup a *checkpoint*.
+
+### A backup is refused or not offered
+
+- **It belongs to a different installation.** Only the installation that made a backup
+  can restore it. To bring memories from another device, use [an export](moving.md).
+- **It is listed under "Not offered for restore".** The row gives the reason. A backup
+  from another Daecore version needs that version, so keep it.
+- **It cannot be verified.** Files in it are missing or changed, or its key is not
+  available. Leave the folder as it is and choose another backup.
+- **The installation changed after you approved.** Something was saved in between. Run
+  the restore again and read the new review.
+- **The restore stops while it builds the search index.** A workspace's folder or a file
+  in it cannot be read. Connect the drive or close the program that holds the file, then
+  restore again. Daecore has put back the memory you had.
+
+If putting it back fails too, Daecore keeps what the recovery needs, and the error names
+the next step.
 
 ## Sharing a report
 
-For ordinary bugs, use the [issue tracker](https://github.com/tuan-hg/daecore/issues).
-Include the command, version, failure and a reviewed excerpt of Doctor's findings.
-Remove secrets, private text and identifying paths before sharing. Keep originals
-privately when they may be needed for recovery. Use [private security reporting](../SECURITY.md)
-for suspected tampering or vulnerabilities; redaction is not publication approval.
+Use the [issue tracker](https://github.com/tuan-hg/daecore/issues) for bugs. Give the
+command, the version, the message and the part of Doctor's output that matters.
+
+Remove secrets, private text and paths that identify you first, and keep the originals.
+For tampering or a vulnerability, use [private security reporting](../SECURITY.md)
+instead.
 
 ## Related pages
 
 - [How search works](architecture/search.md#follow-a-failure-through-the-same-flow):
   how a search reports a failed step instead of hiding it.
-- [Storage and recovery](architecture/storage.md#a-restore-begins-with-a-proved-plan):
-  how a restore is checked before it replaces anything.
 - [Storage and recovery](architecture/storage.md#recovering-after-a-process-dies):
   how an interrupted operation is finished, rolled back or left blocked with a fix.
+- [Approvals and unattended commands](reference/approvals.md#uninstall-and-purge): why a
+  script's purge is refused.

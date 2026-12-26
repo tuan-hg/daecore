@@ -337,6 +337,17 @@ its memory appear again.
 | `models.reranker.scorer` | `fused_cuda` or `original`: which CUDA path ran the last successful reranking |
 | `code_references` | `flagged_memories` and `recently_missing` names, and names `awaiting_check` or last `inconclusive`. `complete` is false until the first check publishes, and `published_at` dates the counts |
 
+`health` reports on the installation, not on particular evidence, and it neither runs
+the models nor replaces `daecore doctor`.
+
+- A problem count, such as pending search updates, appears only when it is not zero.
+  A count that could not be read is null.
+- `content.corpus_chunks` counts the passages recall can return. With no workspace
+  registered it is 0, which is a normal setup.
+- Add `include: ["telemetry"]` only when latency, faults, disk, capacity or index
+  figures help. `citations` and `code_references` add the two
+  [review queues](#review-queues).
+
 Durations are whole milliseconds, left out when they round to 0.
 
 **Tools that change memory**

@@ -72,7 +72,7 @@ directly.
 - **Something else is wrong.** Run `daecore setup --check` in the environment
   that starts Grok Build, then review
   `daecore setup --host grok --refresh-templates`. For a connection that still
-  fails, follow [MCP troubleshooting](../troubleshooting.md#mcp-wiring).
+  fails, follow [connection troubleshooting](../troubleshooting.md#agent-connection).
 
 ## Remove Daecore from Grok Build
 

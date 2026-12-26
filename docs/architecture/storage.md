@@ -59,7 +59,7 @@ when opening a database fails.
 - **New home:** Daecore selects an available supported provider and records the
   choice. Windows tries DPAPI before Credential Manager; macOS uses the login
   Keychain and Linux uses a desktop keyring (such as GNOME Keyring or KWallet).
-  A computer with none of these is refused, because keys are never stored in plain
+  A device with none of these is refused, because keys are never stored in plain
   files.
 - **Later starts:** Daecore uses only the recorded provider. If that provider
   is unavailable, startup refuses rather than silently switching to another
