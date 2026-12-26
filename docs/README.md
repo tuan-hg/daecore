@@ -1,5 +1,8 @@
 # Documentation
 
+Daecore is one memory that all your AI agents share, kept on your device.
+[How Daecore works](how-daecore-works.md) explains the basic ideas on one page.
+
 The [quickstart](quickstart.md) shows how one agent can recall a decision
 another recorded. Try it in a fresh session without mentioning Daecore.
 
@@ -59,6 +62,8 @@ list the published versions.
 
 ## How it works
 
+- [How Daecore works](how-daecore-works.md): what it holds, the life of one
+  memory, and the words these pages use.
 - [Why Daecore works this way](design-decisions.md) explains why agents choose
   what to remember and how Daecore keeps past decisions open to review.
 - [Privacy and security](privacy-and-security.md): what stays local, agent access,

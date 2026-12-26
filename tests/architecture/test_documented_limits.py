@@ -15,6 +15,7 @@ from daecore.daemon.attachments import FINAL_DETACH_GRACE_SEC
 from daecore.document_extraction.limits import DOCUMENTS_PER_WORKER, WORKER_BYTES, WORKER_SECONDS
 from daecore.filesystem_walk import MAX_TRAVERSAL_DIRECTORIES, MAX_TRAVERSAL_FILES
 from daecore.inference.sequence_budget import RETRIEVAL_PASSAGE_TOTAL_TOKENS
+from daecore.memory.native_providers import NATIVE_MEMORY_PROVIDERS
 from daecore.model_ids import EMBEDDING_DIMENSION
 from daecore.retrieval.channel_fusion import LANE_DEPTH, RERANK_MAX
 from daecore.retrieval.dense import coarse_head
@@ -103,3 +104,9 @@ def test_a_fixed_result_count_stays_within_the_selectors_own_bounds():
     """Settings load below search, so the range is written in both places and must agree."""
     (setting,) = [entry for entry in SETTINGS_CATALOGUE if entry.key == 'search.results']
     assert (setting.minimum, setting.maximum) == (FALLBACK_RESULTS, MAX_SELECTED)
+
+
+def test_the_overview_names_every_source_of_agent_memory():
+    text = ' '.join((GUIDES / '../how-daecore-works.md').read_text(encoding='utf-8').split())
+    names = ' and '.join(provider.display_name for provider in NATIVE_MEMORY_PROVIDERS)
+    assert f'A synced copy of the notes that {names} keep for themselves' in text

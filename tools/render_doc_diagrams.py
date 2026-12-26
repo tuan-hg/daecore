@@ -178,10 +178,31 @@ class Diagram:
 def diagrams() -> list[Diagram]:
     """Every diagram, with the page that embeds it."""
     return [
-        _system_diagram(), _search_diagram(), _candidates_diagram(), _ingest_diagram(),
+        _overview_diagram(), _system_diagram(), _search_diagram(), _candidates_diagram(), _ingest_diagram(),
         _corrections_diagram(), _stores_diagram(), _restore_diagram(), _moving_diagram(),
         _sync_diagram(), _saving_diagram(), _updating_diagram(), _keys_diagram(),
     ]
+
+
+def _overview_diagram() -> Diagram:
+    overview = Diagram(
+        'overview', 'docs/how-daecore-works.md',
+        'Your agent apps, such as Claude Code and Codex, use one Daecore service on your device. It searches three '
+        'kinds of record: saved memory, which agents chose to keep; agent memory, a synced copy of the notes Claude '
+        'Code and Codex keep in their own files; and passages, which come from your documents. Your files and '
+        'theirs stay where they are.', box=150)
+    overview.node('apps', 0, 1.5, ['Your agent apps', 'Claude Code, Codex', 'and others'], 'end')
+    overview.node('daecore', 1, 1.5, ['Daecore', 'one service on', 'your device'], 'accent')
+    overview.node('saved', 2, 0, ['Saved memory', 'what agents', 'chose to keep'])
+    overview.node('agent', 2, 1.5, ['Agent memory', 'a synced copy', 'of their notes'])
+    overview.node('passages', 2, 3, ['Passages', 'pieces of', 'your documents'])
+    overview.node('notes', 3, 1.5, ['Their own notes', 'files of Claude Code', 'and Codex'], 'quiet')
+    overview.node('files', 3, 3, ['Your documents', 'stay in', 'your folders'], 'quiet')
+    overview.edge('apps', 'daecore')
+    for kind in ('saved', 'agent', 'passages'):
+        overview.edge('daecore', kind)
+    overview.edge('notes', 'agent', kind='left').edge('files', 'passages', kind='left')
+    return overview
 
 
 def _search_diagram() -> Diagram:

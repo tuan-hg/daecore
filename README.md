@@ -311,6 +311,7 @@ agents are separate.
 
 | Goal | Guide |
 |---|---|
+| Understand the basic ideas | [How Daecore works](https://github.com/tuan-hg/daecore/blob/main/docs/how-daecore-works.md) |
 | Install and make the first connection | [Quickstart](https://github.com/tuan-hg/daecore/blob/main/docs/quickstart.md) |
 | Manage memory, add documents, sync and update | [Everyday use](https://github.com/tuan-hg/daecore/blob/main/docs/usage.md) |
 | Change settings | [Settings](https://github.com/tuan-hg/daecore/blob/main/docs/configuring.md) |

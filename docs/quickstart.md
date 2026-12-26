@@ -358,6 +358,7 @@ before adding flags or a plan file.
 
 ## Next steps
 
+- [How Daecore works](how-daecore-works.md): the basic ideas on one page.
 - [Everyday use](usage.md): saving, searching, documents, agent memory and updates.
 - [Agent guides](integrations/README.md): what setup changes in each agent app.
 - [Troubleshooting](troubleshooting.md): when a command reports a problem.
