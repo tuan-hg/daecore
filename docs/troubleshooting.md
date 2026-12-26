@@ -504,7 +504,8 @@ refuse the task if the space is still too small. Then free space on the drive, o
 [move Daecore's folder](moving.md#moving-daecores-folder-on-the-same-device) to another
 local drive, and run the command again.
 
-Don't delete files in Daecore's folder by hand.
+Don't delete files in Daecore's folder by hand, except the few that
+[Files and folders](reference/files.md#what-you-can-delete) names.
 [Storage internals](https://github.com/tuan-hg/daecore/blob/main/docs/development/storage-internals.md#what-the-disk-figures-count)
 explains what each figure counts.
 

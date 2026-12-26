@@ -64,6 +64,8 @@ list the published versions.
   read replies.
 - [Environment variables](reference/environment.md)
 - [Document formats and extraction limits](reference/document-formats.md)
+- [Files and folders](reference/files.md): what Daecore keeps on your device, and what
+  you may delete.
 - [Approvals and unattended commands](reference/approvals.md)
 
 ## How it works

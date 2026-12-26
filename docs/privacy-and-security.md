@@ -78,7 +78,7 @@ Saved memory and retrieval data use encrypted local stores and payloads. Keys
 for memory, indexes, backups and query logs are derived for their
 separate purposes. Daecore does not encrypt your original workspace files or
 agent memory files. Settings, control files, model caches and some diagnostic logs remain
-readable as ordinary files.
+readable as ordinary files. [Files and folders](reference/files.md) lists each one.
 
 A fresh installation creates one master key, keeps it in the operating
 system's key store under your user account, and records which store it used:

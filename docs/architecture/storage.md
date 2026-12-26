@@ -45,7 +45,8 @@ Settings, workspace registration, model files and operation journals have their
 own owners. A recovery operation names the exact files it replaces rather than
 treating the home directory as an undifferentiated backup. See
 [privacy and security](../privacy-and-security.md#stored-data-and-keys) for
-which files remain readable as ordinary files.
+which files remain readable as ordinary files, and
+[files and folders](../reference/files.md) for each file by name.
 
 ## Keys have one owner
 
