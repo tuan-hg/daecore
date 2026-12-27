@@ -1,13 +1,22 @@
 # Evaluation
 
 This page explains what Daecore's published measurements show and how to read
-them. The model cards report component measurements and their limits: read the
+them. Public benchmarks measure Daecore as a whole. The model cards report
+component measurements and their limits: read the
 measured population, relevance labels, candidate construction and runtime
 alongside a score.
 
 > [!NOTE]
 > A model comparison does not establish that an agent will make fewer mistakes,
 > finish tasks faster or succeed on your documents.
+
+## Public benchmarks
+
+Each benchmark has a page with its result, its method and its limits.
+
+| Benchmark | What it measures | Daecore | Compared with |
+|---|---|---:|---:|
+| [EnterpriseRAG-Bench](benchmarks/enterprise-rag-bench.md) | Right documents among the first ten, from 511,962 documents | 79.1% | BM25: 68.4% |
 
 ## Model cards
 

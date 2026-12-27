@@ -1,0 +1,153 @@
+# EnterpriseRAG-Bench: document search
+
+Daecore 0.3.15 found **79.1%** of the documents that hold the answers. The
+benchmark's own word search, BM25, found 68.4%. The lead is 10.6 points, with a
+95% interval from 7.4 to 13.9.
+
+> [!NOTE]
+> This measures document search: whether the right documents are among the first
+> ten. It covers neither saved memory nor the answers an agent writes from what
+> it finds.
+
+[EnterpriseRAG-Bench](https://github.com/onyx-dot-app/EnterpriseRAG-Bench) is a
+public benchmark by Onyx. It asks 500 questions about 511,962 documents of an
+invented company, such as chats, emails, tickets and wiki pages. A language model
+wrote the documents.
+
+## Results
+
+| 470 questions | Daecore, first 10 | BM25 | OpenAI embeddings |
+|---|---:|---:|---:|
+| Right documents found (recall) | **79.1%** | 68.4% | 45.8% |
+| A right document in first place | **69.4%** | 52.6% | 31.7% |
+| No right document found | **16.6%** | 26.2% | 47.9% |
+| Wrong documents per question | **8.9** | 9.0 | 9.3 |
+
+378 of the 470 questions have a single right document, so any list of ten holds
+many wrong ones. Compared with BM25, Daecore found more on 79 questions, less on
+19 and the same on 372.
+
+### By type of question
+
+The types are the benchmark's own. Most groups are small, so a gap of a few points
+in one of them can be chance.
+
+| Type | Questions | Daecore | BM25 |
+|---|---:|---:|---:|
+| Basic | 175 | 88.0% | 77.7% |
+| Semantic | 125 | 59.2% | 43.2% |
+| Intra-document reasoning | 40 | 95.0% | 90.0% |
+| Project related | 40 | 69.5% | 65.5% |
+| Constrained | 30 | 93.3% | 85.0% |
+| Completeness | 20 | 58.8% | 46.5% |
+| Conflicting information | 20 | 90.0% | 82.5% |
+| Miscellaneous | 20 | 100.0% | 90.0% |
+
+### Compared with another local system
+
+[haiku.rag](https://github.com/ggozad/haiku.rag/blob/main/docs/benchmarks.md) also
+runs on local models and publishes the same measure for its search alone. The two
+scores are level. haiku.rag publishes no result per question, so there is no interval
+for the difference.
+
+| | Daecore 0.3.15 | haiku.rag 0.117.0 |
+|---|---:|---:|
+| Right documents among the first ten | 79.1% | 79.1% |
+| Candidates its reranker reads per question | 50 | 200 |
+
+### What an agent receives
+
+The results above cut every search at ten documents. An agent gets Daecore's normal
+reply, whose length follows the estimated relevance of the results. Here it held
+13.0 documents per question on average, 11.9 of them wrong, and reached 80.0% recall.
+
+## From documents to passages
+
+Daecore searches passages, not whole files. It cuts each document at its own
+structure and fills a passage up to 1,024 tokens, the
+[limit of its models](../architecture/chunking.md#one-limit). The 511,923 documents
+became **1,027,474 passages**, 2.0 for each document on average.
+
+| Source | Documents | Passages | Passages per document |
+|---|---:|---:|---:|
+| Slack | 285,571 | 424,643 | 1.5 |
+| Gmail | 121,388 | 348,110 | 2.9 |
+| Linear | 35,308 | 74,544 | 2.1 |
+| Google Drive | 25,108 | 69,854 | 2.8 |
+| HubSpot | 15,016 | 18,363 | 1.2 |
+| Fireflies (meeting transcripts) | 10,173 | 45,122 | 4.4 |
+| GitHub | 8,052 | 14,558 | 1.8 |
+| Jira | 6,118 | 14,754 | 2.4 |
+| Confluence | 5,189 | 17,526 | 3.4 |
+| **All** | **511,923** | **1,027,474** | **2.0** |
+
+41% of the documents fit in one passage. The longest needed 13.
+
+| Passage size in tokens | Share of passages |
+|---|---:|
+| 1 to 256 | 15% |
+| 257 to 512 | 12% |
+| 513 to 768 | 14% |
+| 769 to 1,024 | 58% |
+| More than 1,024 | 0% |
+
+The sizes come from 20,000 passages chosen at random and counted with Daecore's own
+tokenizers. The median is 873 tokens.
+
+## Speed and scale
+
+The same 500 questions also went to a smaller index with 10,240 of the documents, taken
+from every source in proportion. With 50 times as many passages, the median search takes
+1.4 times as long.
+
+| | 10,240 documents | 511,962 documents |
+|---|---:|---:|
+| Passages | 20,616 | 1,027,474 |
+| Search, median | 0.96 s | 1.35 s |
+| Search, 95% finished within | 1.05 s | 2.09 s |
+| Slowest search | 1.2 s | 5.3 s |
+| Memory while searching | 1.5 GB | 3.0 GB |
+| First build of the index | 16 minutes | 18.9 hours |
+| Passages built per second | 22 | 15 |
+| Index on disk | 0.4 GB | 19 GB |
+
+These are times from one desktop PC with an NVIDIA RTX 3060 Ti (8 GB), an Intel Core
+i7-12700F, 16 GB of memory and the index on an SSD. Other hardware gives other times.
+
+- **Search** is the whole `recall` call, reranking included, one at a time. On the large
+  index, the slowest searches are among the first 50 after a start. After those, 95%
+  finished within 1.6 seconds.
+- **The builds** include every interruption. The large one had four stops for lack of
+  memory and one repeated final check, and the PC was in use at times.
+
+## How it was measured
+
+- **Daecore:** version 0.3.15 from PyPI, in a Linux container on Windows 11, on
+  December 26, 2026. It left out 39 of the 511,962 documents.
+- **Questions:** each one went to the `recall` tool once, word for word. Only the
+  first reply counts.
+- **First ten:** for the main results, the [`results` setting](../configuring.md) was 20
+  passages, its maximum, and the first ten different documents count. The normal
+  reply used the default, `auto`.
+- **BM25 and OpenAI embeddings:** these were not run again. Their scores are
+  recalculated from the document lists on the
+  [public leaderboard](https://huggingface.co/spaces/onyx-dot-app/EnterpriseRAG-Bench-Leaderboard),
+  read on December 24, 2026.
+- **Score:** the share of a question's right documents among those found, averaged
+  over questions. 30 of the 500 questions have no right document and are left out.
+- **No tuning:** the rule for calling a result ahead or behind was fixed before the
+  run, and Daecore was not tuned on these questions.
+
+## Limits
+
+- The documents are synthetic, so results on your own files can differ.
+- Other entries on the leaderboard are complete systems, with their own models and
+  search steps. This page compares search methods only.
+- The program that ran the test is not published yet.
+
+## Related pages
+
+- [Evaluation](../evaluation.md): what the model measurements show and how to read
+  them.
+- [How search works](../architecture/search.md): scope, ranking and fallbacks.
+- [Limitations](../limitations.md#retrieval-and-models): where search needs care.

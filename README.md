@@ -301,8 +301,12 @@ supported GPU or on the CPU, so search needs no LLM API key:
   reranks the candidates. Apache-2.0.
 
 Search combines the embedding model with keyword search, then the reranker orders
-the results. Each model card covers its training and its results against the
-original model; the
+the results. On the public benchmark
+[EnterpriseRAG-Bench](https://github.com/tuan-hg/daecore/blob/main/docs/benchmarks/enterprise-rag-bench.md),
+this search put 79% of the right documents among its first ten results, out of
+511,962 documents. The benchmark's own keyword search, BM25, reached 68%.
+
+Each model card covers its training and its results against the original model; the
 [evaluation guide](https://github.com/tuan-hg/daecore/blob/main/docs/evaluation.md)
 explains what those results measure. Any subscription or API costs for your
 agents are separate.
@@ -323,6 +327,7 @@ agents are separate.
 | Back up and restore memories | [Backing up and restoring memory](https://github.com/tuan-hg/daecore/blob/main/docs/backup.md) |
 | Move memories to another device | [Moving to another device](https://github.com/tuan-hg/daecore/blob/main/docs/moving.md) |
 | Understand storage, search and recovery | [Architecture](https://github.com/tuan-hg/daecore/blob/main/docs/architecture/README.md) |
+| See how search performs | [Evaluation and benchmarks](https://github.com/tuan-hg/daecore/blob/main/docs/evaluation.md) |
 | Look up a command or agent tool | [CLI reference](https://github.com/tuan-hg/daecore/blob/main/docs/reference/cli.md) · [MCP reference](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md) |
 
 Questions, bug reports and proposed changes are welcome in
