@@ -16,21 +16,25 @@ wrote the documents.
 
 ## Results
 
-| 470 questions | Daecore, first 10 | BM25 | OpenAI embeddings |
-|---|---:|---:|---:|
-| Right documents found (recall) | **79.1%** | 68.4% | 45.8% |
-| A right document in first place | **69.4%** | 52.6% | 31.7% |
-| No right document found | **16.6%** | 26.2% | 47.9% |
-| Wrong documents per question | **8.9** | 9.0 | 9.3 |
+| 470 questions | Recall@1 | Recall@3 | Recall@5 | Recall@10 | Hit@1 | Hit@3 | Hit@5 | Hit@10 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Daecore** | **59.7%** | **71.4%** | **75.3%** | **79.1%** | **69.4%** | **78.9%** | **81.3%** | **83.4%** |
+| BM25 | 43.7% | 56.5% | 61.5% | 68.4% | 52.6% | 64.3% | 68.9% | 73.8% |
+| OpenAI embeddings | 24.4% | 37.0% | 40.6% | 45.8% | 31.7% | 44.3% | 47.7% | 52.1% |
 
-378 of the 470 questions have a single right document, so any list of ten holds
-many wrong ones. Compared with BM25, Daecore found more on 79 questions, less on
-19 and the same on 372.
+- **Recall@10** is the share of a question's right documents among the first ten. It is
+  the leaderboard's own measure.
+- **Hit@10** is the share of questions with at least one right document among the first
+  ten.
+
+Daecore's lead grows as the list gets shorter: its first three documents hold more of the
+right ones than BM25's first ten. At ten documents, it found more than BM25 on 79
+questions, less on 19 and the same on 372.
 
 ### By type of question
 
-The types are the benchmark's own. Most groups are small, so a gap of a few points
-in one of them can be chance.
+This is Recall@10. The types are the benchmark's own. Most groups are small, so a gap of
+a few points in one of them can be chance.
 
 | Type | Questions | Daecore | BM25 |
 |---|---:|---:|---:|
@@ -52,14 +56,23 @@ for the difference.
 
 | | Daecore 0.3.15 | haiku.rag 0.117.0 |
 |---|---:|---:|
-| Right documents among the first ten | 79.1% | 79.1% |
+| Recall@10 | 79.1% | 79.1% |
 | Candidates its reranker reads per question | 50 | 200 |
 
 ### What an agent receives
 
 The results above cut every search at ten documents. An agent gets Daecore's normal
-reply, whose length follows the estimated relevance of the results. Here it held
-13.0 documents per question on average, 11.9 of them wrong, and reached 80.0% recall.
+reply, whose length follows the estimated relevance of the results. The table compares it
+with replies that always show 20 passages.
+
+| | Normal reply | Always 20 passages |
+|---|---:|---:|
+| Recall | 80.0% | 81.0% |
+| Documents per question | 13.0 | 18.2 |
+| Documents for the 20 questions without an answer | 7.7 | 16.8 |
+
+The normal reply holds 28% fewer documents and finds 1 point less. A fixed cut after 13
+documents would have found as much on these questions.
 
 ## From documents to passages
 
@@ -92,21 +105,19 @@ became **1,027,474 passages**, 2.0 for each document on average.
 | More than 1,024 | 0% |
 
 The sizes come from 20,000 passages chosen at random and counted with Daecore's own
-tokenizers. The median is 873 tokens.
+tokenizers. The median is 873 tokens. Shares are rounded.
 
 ## Speed and scale
 
-The same 500 questions also went to a smaller index with 10,240 of the documents, taken
-from every source in proportion. With 50 times as many passages, the median search takes
-1.4 times as long.
+The same 500 questions also went to a smaller index with 10,240 of the documents, chosen
+at random. With 50 times as many passages, the median search takes 1.4 times as long.
 
 | | 10,240 documents | 511,962 documents |
 |---|---:|---:|
 | Passages | 20,616 | 1,027,474 |
 | Search, median | 0.96 s | 1.35 s |
-| Search, 95% finished within | 1.05 s | 2.09 s |
-| Slowest search | 1.2 s | 5.3 s |
-| Memory while searching | 1.5 GB | 3.0 GB |
+| Search, 95% finished within | 1.05 s | 1.98 s |
+| Memory after 60 searches | 1.5 GB | 3.0 GB |
 | First build of the index | 16 minutes | 18.9 hours |
 | Passages built per second | 22 | 15 |
 | Index on disk | 0.4 GB | 19 GB |
@@ -114,9 +125,15 @@ from every source in proportion. With 50 times as many passages, the median sear
 These are times from one desktop PC with an NVIDIA RTX 3060 Ti (8 GB), an Intel Core
 i7-12700F, 16 GB of memory and the index on an SSD. Other hardware gives other times.
 
-- **Search** is the whole `recall` call, reranking included, one at a time. On the large
-  index, the slowest searches are among the first 50 after a start. After those, 95%
+- **Search** is the whole `recall` call, reranking included, one at a time. The large index
+  answered the 500 questions three times, and the table shows the middle one of the three
+  values. The medians were 1.30, 1.35 and 1.42 seconds.
+- **After a start,** the first searches are slower, because Daecore still loads its index.
+  On the large index, the slowest one took 5 to 10 seconds. After the first 50, 95%
   finished within 1.6 seconds.
+- **Memory** is what Daecore's programs held after the same 60 test searches on each index.
+  Over 500 searches on the large index, it levelled off at about 3.2 GB, with a peak of
+  3.3 GB. The graphics card's own memory is not included.
 - **The builds** include every interruption. The large one had four stops for lack of
   memory and one repeated final check, and the PC was in use at times.
 
@@ -129,21 +146,29 @@ i7-12700F, 16 GB of memory and the index on an SSD. Other hardware gives other t
 - **First ten:** for the main results, the [`results` setting](../configuring.md) was 20
   passages, its maximum, and the first ten different documents count. The normal
   reply used the default, `auto`.
-- **BM25 and OpenAI embeddings:** these were not run again. Their scores are
-  recalculated from the document lists on the
+- **BM25 and OpenAI embeddings:** these are the benchmark's own searches, the second one
+  with `text-embedding-3-large`. They were not run again. Their scores are recalculated
+  from the document lists on the
   [public leaderboard](https://huggingface.co/spaces/onyx-dot-app/EnterpriseRAG-Bench-Leaderboard),
   read on December 24, 2026.
-- **Score:** the share of a question's right documents among those found, averaged
-  over questions. 30 of the 500 questions have no right document and are left out.
+- **Scores** are averages over questions. 30 of the 500 questions have no right document
+  and are left out. 378 have exactly one.
 - **No tuning:** the rule for calling a result ahead or behind was fixed before the
   run, and Daecore was not tuned on these questions.
+
+## Check it yourself
+
+The [benchmark folder](https://github.com/tuan-hg/daecore/tree/main/benchmarks/enterprise-rag-bench)
+holds the documents that Daecore found for every question. One script recalculates the
+scores and search times on this page from them in a minute, without Daecore. The others
+repeat the search with your own installation. The passage counts, build times and
+memory come from the published run and are not in the folder.
 
 ## Limits
 
 - The documents are synthetic, so results on your own files can differ.
 - Other entries on the leaderboard are complete systems, with their own models and
   search steps. This page compares search methods only.
-- The program that ran the test is not published yet.
 
 ## Related pages
 
