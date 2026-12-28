@@ -102,17 +102,25 @@ jobs:
         run: bash scripts/create_ci_venv.sh
       - name: Install the released core and the test dependencies
         run: python scripts/install_ci_tests.py --core locked
+      - name: Install the desktop keyring
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dbus gnome-keyring
       - name: Update the earlier release to this build
         env:
           FROM: earlier-releases/${{ matrix.from }}
           PROFILE_RUNNER: ${{ matrix.os }}
-        # On a Mac, the updated program must still open the key that the earlier
-        # release put in the keychain.
+        # On a Mac and on Linux, the updated program must still open the key that
+        # the earlier release put in the system's key storage.
         run: |
           core=$(python scripts/release_run.py profile-wheel --runner "$PROFILE_RUNNER" --core-dir locked-core)
           earlier_core=$(python scripts/release_run.py profile-wheel --runner "$PROFILE_RUNNER" --core-dir "$FROM/core")
           verify=(python scripts/verify_installation.py --profile published-update --installer uv)
-          if [[ "$RUNNER_OS" == macOS ]]; then verify+=(--macos-keychain); fi
+          case "$RUNNER_OS" in
+            macOS) verify+=(--macos-keychain) ;;
+            Linux) verify=(dbus-run-session -- "${verify[@]}" --linux-keyring) ;;
+          esac
           "${verify[@]}" --baseline-manifest "$FROM/release-custody.json" --baseline-dependency-wheel "$earlier_core" \
             --manifest dist/release-candidate.json --dependency-wheel "$core" \
             --receipt "$RUNNER_TEMP/published-update/update-receipt.json"

@@ -62,6 +62,7 @@ class Profile:
     keeps_daemon_running: bool = False
     accepts_crash_boundary: bool = False
     accepts_accelerator: bool = False
+    accepts_linux_keyring: bool = False
     metal_scenarios: tuple[str, ...] = ()
     relevance_mapping: bool = False
     worker_recovery: bool = False
@@ -180,6 +181,7 @@ _PROFILES = {
         # updates in the middle of their work.
         keeps_daemon_running=True,
         accepts_crash_boundary=True,
+        accepts_linux_keyring=True,
     ),
     RELEASE: Profile(
         name=RELEASE,
@@ -217,6 +219,7 @@ _PROFILES = {
             "recall_cold",
         ),
         accepts_accelerator=True,
+        accepts_linux_keyring=True,
         # A Mac run proves automatic selection before the explicit choice.
         metal_scenarios=("daecore_install", "metal_auto_selection", "metal_explicit_selection"),
         relevance_mapping=True,

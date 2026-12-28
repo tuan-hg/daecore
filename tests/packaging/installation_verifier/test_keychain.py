@@ -26,14 +26,18 @@ def test_linux_requires_a_hosted_session_with_a_local_bus(linux_session, monkeyp
         keychain.require_linux_session()
 
 
-def test_linux_keyring_is_only_an_option_for_release(verify_installation, linux_session):
+@pytest.mark.parametrize('accepted', [
+    ['--profile', 'release'], ['--profile', 'published-update', '--baseline-manifest', 'earlier.json'],
+])
+def test_linux_keyring_is_only_an_option_where_setup_proves_it(verify_installation, linux_session, accepted, capsys):
     parser = verify_installation._argument_parser()
     with pytest.raises(SystemExit):
         parser.parse_args(['--profile', 'release', '--macos-keychain', '--linux-keyring'])
     args = parser.parse_args(['--profile', 'quick', '--linux-keyring'])
     with pytest.raises(SystemExit):
         verify_installation._refuse_incoherent_options(parser, args, profiles.resolve(args.profile))
-    args = parser.parse_args(['--profile', 'release', '--linux-keyring'])
+    assert '--linux-keyring requires --profile published-update or release' in capsys.readouterr().err
+    args = parser.parse_args([*accepted, '--linux-keyring'])
     verify_installation._refuse_incoherent_options(parser, args, profiles.resolve(args.profile))
 
 

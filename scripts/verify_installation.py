@@ -257,7 +257,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     storage.add_argument('--macos-keychain', action='store_true',
                          help='Use an isolated strong keychain on a disposable GitHub-hosted Mac.')
     storage.add_argument('--linux-keyring', action='store_true',
-                         help='Use a private GNOME keyring for release on GitHub-hosted Linux under dbus-run-session.')
+                         help='Use a private GNOME keyring on GitHub-hosted Linux under dbus-run-session.')
     parser.add_argument(
         '--repeats',
         type=_positive_int,
@@ -298,8 +298,8 @@ def _refuse_incoherent_options(parser, args, profile) -> None:
     if args.linux_keyring:
         from installation_verifier.keychain import require_linux_session
 
-        if profile.name != profiles.RELEASE:
-            parser.error('--linux-keyring requires --profile release')
+        if not profile.accepts_linux_keyring:
+            parser.error(f'--linux-keyring requires --profile {profiles.choices("accepts_linux_keyring")}')
         require_linux_session()
     baseline_profiles = profiles.choices('requires_baseline')
     if profile.requires_baseline and args.baseline_manifest is None:
@@ -583,7 +583,7 @@ def main(argv: list[str] | None = None) -> int:
     drive = runner.Runner(
         box,
         receipt,
-        allow_weak_encryption=profile.allow_weak_encryption and not args.macos_keychain,
+        allow_weak_encryption=profile.allow_weak_encryption and not (args.macos_keychain or args.linux_keyring),
     )
     _apply_start_budget(drive, args.start_budget)
     drive.failure_transcript_path = tooling.diagnostic_path(tooling_root, box.run_id)

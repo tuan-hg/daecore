@@ -154,7 +154,7 @@ def test_the_update_starts_from_the_fetched_release_and_ends_at_this_runs_build(
     run = steps[_index(steps, run='verify_installation.py')]
     assert run['env']['FROM'] == 'earlier-releases/${{ matrix.from }}'
     assert f'--profile {profiles.PUBLISHED} --installer uv' in run['run']
-    command = shlex.split(run['run'].partition('"${verify[@]}"')[2].replace('\\\n', ' '))
+    command = shlex.split(run['run'].rpartition('"${verify[@]}"')[2].replace('\\\n', ' '))
     options = dict(zip(command[::2], command[1::2], strict=True))
     assert options == {
         '--baseline-manifest': '$FROM/release-custody.json', '--baseline-dependency-wheel': '$earlier_core',
@@ -162,8 +162,11 @@ def test_the_update_starts_from_the_fetched_release_and_ends_at_this_runs_build(
         '--receipt': '$RUNNER_TEMP/published-update/update-receipt.json',
     }
     assert '--core-dir "$FROM/core"' in run['run'] and '--core-dir locked-core' in run['run']
-    # A new program may be refused the key an older one stored in the keychain.
-    assert 'if [[ "$RUNNER_OS" == macOS ]]; then verify+=(--macos-keychain); fi' in run['run']
+    # A new program may be refused the key an older one stored, and setup refuses a Linux without a keyring.
+    assert 'macOS) verify+=(--macos-keychain)' in run['run']
+    assert 'Linux) verify=(dbus-run-session -- "${verify[@]}" --linux-keyring)' in run['run']
+    keyring = _index(steps, run='gnome-keyring')
+    assert steps[keyring]['if'] == "runner.os == 'Linux'" and keyring < steps.index(run)
 
 
 def test_a_failed_update_leaves_what_it_printed():

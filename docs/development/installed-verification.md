@@ -75,7 +75,7 @@ under `installed_document_sandbox`.
 | `--update-crash-at BOUNDARY` | `update`, `published-update` | Interrupt the update at one boundary |
 | `--after-crash WHAT` | `published-update`, with `--update-crash-at` | Take one thing away before the next update |
 | `--macos-keychain` | Any, on a disposable GitHub-hosted Mac | Use an isolated strong keychain |
-| `--linux-keyring` | Release, on a disposable GitHub-hosted Linux runner under `dbus-run-session` | Use a private GNOME keyring |
+| `--linux-keyring` | `published-update`, `release`, on a disposable GitHub-hosted Linux runner under `dbus-run-session` | Use a private GNOME keyring |
 | `--keep-sandbox` | All | Keep the sandbox for diagnosis |
 | `--start-budget SECONDS` | All | Let a new service take this long to become ready, to tell a slow first start from a stuck one; the receipt is then degraded |
 
