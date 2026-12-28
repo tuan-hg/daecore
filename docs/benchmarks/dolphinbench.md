@@ -39,12 +39,15 @@ the old message in all three runs, wrote the right role into the email and passe
 
 ## The two Daecore entries
 
-Both entries use the same agent, the same model and the same old messages. What sets them apart is
-who decides to search.
+Both entries use the same agent, the same model and the same old messages. They differ in who decides
+to search, and in what the agent's memory holds when the tests begin. As installed, that is the old
+messages and nothing more. With automatic search, the agent had first worked through the messages one
+by one and could keep notes along the way, so it had those as well.
 
 | | Daecore as installed | Daecore with automatic search |
 |---|---|---|
-| What the agent starts with | The request, and nothing else | The request, with up to 20 search results beside it |
+| What memory holds | The old messages, loaded as files | Every old message word for word, 1,129 memories that the agent chose to save, and Hermes's own short notes |
+| What the agent starts with | The request, and nothing else | The request, with up to 20 search results and Hermes's notes beside it |
 | Who decides to search | The agent | A small plugin, for every request |
 | If the agent forgets to look | It has no memory to work with | The results are there anyway |
 | What the entry shows | What an agent does with Daecore after `daecore setup` | How far Daecore's search goes when nothing depends on the agent |
@@ -58,8 +61,9 @@ decides when to look, what to ask, whether to ask again and when it knows enough
 
 *Daecore with automatic search* takes those decisions away. A plugin searches Daecore with the
 words of each request and puts what it finds in front of the agent. Mem0, Hindsight, Honcho and
-Supermemory also connect to Hermes as plugins and look something up for each request, so this entry
-is the closer match to them. The entry as installed has the harder job.
+Supermemory also connect to Hermes as plugins and look something up for each request, and Hermes's own
+memory was on beside them too, so this entry is the closer match to them. The entry as installed has
+the harder job, because its agent has less to draw on and has to think of looking.
 
 ### One test, solved both ways
 
@@ -92,17 +96,9 @@ second. The rows without Daecore are the
 [official results](https://github.com/mem0ai/dolphinbench/tree/81cb6f8405b40a9e76089cef650806a80af06ea2/results),
 read on December 27, 2026.
 
-This is Daecore's lead in tests, with its 95% interval. An interval that stays above zero means
-that the lead is too large to come from the choice of tests alone. That holds for every row and
-for both entries.
-
-| Lead over | As installed | With automatic search |
-|---|---:|---:|
-| Mem0 | 29.5 (5 to 54) | 48 (24 to 72) |
-| Hindsight | 36.5 (13 to 60) | 55 (28 to 82) |
-| Honcho | 42.5 (19 to 66) | 61 (36 to 86) |
-| Hermes's own memory | 59.5 (37 to 82) | 78 (52 to 104) |
-| Supermemory | 98.5 (75 to 122) | 117 (90 to 144) |
+Mem0 comes closest. Daecore's lead over it is 48 tests with automatic search and 29.5 as installed.
+Compared test by test, the lead of either entry over each of these systems is too large to come from
+the choice of tests alone.
 
 ## Why Daecore does well here
 
@@ -179,6 +175,10 @@ least as well as with automatic search on the same tests.
 | Passed as installed | **452** | **455** |
 | Passed on the same tests with automatic search | 446 | 443 |
 
+It did so with less memory to draw on. With automatic search, the agent also had what it had saved
+while the old messages were played. Those memories were among the attached results in 438 of the 600
+tests, and Hermes's own notes were there in every one. As installed, it had the old messages alone.
+
 The 18.5 tests between the two entries therefore don't come from weaker search, or from worse use of
 what was found. They come from the few tests in which the agent
 [didn't look at all](#where-tests-were-lost).
@@ -225,9 +225,9 @@ request.
 Leaving the search to the agent costs little in return. Without any search made for it, the agent with
 Daecore was still ahead of all five official results, and four of those come from systems that look
 something up for each request. When it did look, it passed at least as many tests as with automatic
-search. What is left to gain is that it looks every time, and the 472 shows how much that is worth.
-When you know that earlier work matters, you can ask for the look yourself with a few words in the
-request, such as "check Daecore first".
+search. What is left to gain is that it looks every time, and the 472 gives an idea of what that is
+worth. When you know that earlier work matters, you can ask for the look yourself with a few words in
+the request, such as "check Daecore first".
 
 The token counts are estimates from the number of characters. The 50 messages and the 4 in 10 are
 calculated from them and were not measured in a real conversation.
@@ -328,6 +328,8 @@ Both entries:
 | Daecore | 0.3.15 | 0.3.12 |
 | Runs | Two, on December 28, 2026 | One, December 23 to 27, 2026 |
 | Old messages | Loaded as files, one for each day | Played through the agent in order, as the official method asks, and saved word for word |
+| The agent's own memories in Daecore | None | 1,129, saved while the messages were played |
+| Hermes's own memory | On, but empty, because no messages were played | On, as in the official runs. Its notes, about 3,200 characters, were part of every test, and the agent searched its past conversations in 18 tests |
 | Instructions for the agent | What `daecore setup` writes for Hermes | The plugin's own short rules |
 | Searches | Only when the agent asked | One with each request, and more when the agent asked |
 | Results per search | The default: 3 to 20, [as many as look relevant](../architecture/search.md#choose-how-much-to-return). A little over half of the searches returned 5 or fewer | Up to 20, the largest [`results` setting](../configuring.md#installation-wide-tables) |
@@ -338,13 +340,16 @@ Both entries:
 - **As installed, the old messages were loaded and not played.** The agent also kept no notes of
   its own. The result says how well an agent finds and uses what Daecore holds, not how well it
   decides what to save.
-- **The two entries differ in more than who searches,** as the table above shows. The gap between
-  them is also small enough to be chance.
+- **The two entries differ in more than who searches,** as the table above shows. With automatic
+  search, the agent also had its own saved memories and Hermes's own memory, which the official runs
+  keep on beside every system. How much of the 472 is due to them can't be told apart from the
+  search. The gap between the two entries is also small enough to be chance.
 - **The runs as installed came second,** after the lost tests of the other run had been studied.
   They use Daecore's defaults, and the layout of the files was chosen on other, invented
   conversations. The second of them was added to see how far the score moves.
 - **The other systems were not run again.** The comparison is with their published results, one run
-  each. How much those would move in a second run is not known, and the intervals do not cover it.
+  each. How much those would move in a second run is not known, so the true leads may be smaller or
+  larger than shown.
 - **The setup differs from the official one.** The models were reached through OpenAI instead of
   Azure, the agent had no terminal or file tools, and long replies of the simulated apps came with
   a tool to read the rest.
