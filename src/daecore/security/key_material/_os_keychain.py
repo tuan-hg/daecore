@@ -11,7 +11,10 @@ Daecore homes on one machine never read or delete each other's key.
 from __future__ import annotations
 
 import logging
+import os
 import secrets
+import sys
+from pathlib import Path
 
 _LOG = logging.getLogger(__name__)
 
@@ -39,10 +42,29 @@ def account_for(home_id: str) -> str:
     return f'{ACCOUNT}.{home_id}'
 
 
+def _keyring():
+    """The ``keyring`` library. ``ImportError`` when it is not installed.
+
+    An agent app that starts Daecore may leave the session bus's address out of its environment, as Hermes does
+    for every MCP server. The Secret Service is reached only through that bus, so its standard place is tried.
+    """
+    if sys.platform == 'linux' and 'DBUS_SESSION_BUS_ADDRESS' not in os.environ:
+        bus = Path(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}') / 'bus'
+        try:
+            found = bus.is_socket()
+        except OSError:
+            found = False  # Another user's folder.
+        if found:
+            os.environ['DBUS_SESSION_BUS_ADDRESS'] = f'unix:path={bus}'
+    import keyring  # type: ignore
+
+    return keyring
+
+
 def available() -> bool:
     """True when ``keyring`` is importable and its backend actually responds."""
     try:
-        import keyring  # type: ignore
+        keyring = _keyring()
     except ImportError:
         return False
     try:
@@ -93,7 +115,7 @@ def get(*, home_id: str | None = None, home=None) -> bytes | None:
     if not home_id:
         return None
     try:
-        import keyring  # type: ignore
+        keyring = _keyring()
     except ImportError:
         _LOG.warning("os-keychain: 'keyring' is not installed")
         return None
@@ -118,7 +140,7 @@ def create(*, home_id: str | None = None, home=None) -> bytes | None:
     if not home_id:
         return None
     try:
-        import keyring  # type: ignore
+        keyring = _keyring()
     except ImportError:
         _LOG.warning("os-keychain: 'keyring' is not installed")
         return None
@@ -141,7 +163,7 @@ def deletion_targets(*, home_id: str | None = None, home=None):
     if not home_id:
         return ()
     try:
-        import keyring  # type: ignore
+        keyring = _keyring()
     except ImportError:
         return ()
     account = account_for(home_id)
@@ -160,7 +182,7 @@ def delete(target: str) -> str:
     not distinguish a missing entry from a backend refusal.
     """
     try:
-        import keyring  # type: ignore
+        keyring = _keyring()
     except ImportError:
         return 'failed'
     try:
