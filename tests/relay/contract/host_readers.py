@@ -114,6 +114,8 @@ def test_readers_follow_the_installed_command_after_repair(released_trial, pytes
         expected = ManagedRelay.for_install(released_trial.wheel, Path(sys._base_executable))
         drive = runner.Runner(box, None, managed_relay=expected)
         first = host_registrations.verify_all(drive)['selection']
+        for host, program in clients.items():
+            _readers.prepare(box, host, program)
         with _installed_service(box, python, env):
             command, settings = host_wiring.host_mcp_command(drive)
             held = relay_session.open_relay(command, drive.child_environment(environment=settings),

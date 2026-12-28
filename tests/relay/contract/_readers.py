@@ -70,7 +70,22 @@ def _environment(box, host):
         env.update(DEVIN_DISABLE_AUTO_UPDATE='1', DEVIN_NO_AUTO_UPDATE='1', DEVIN_DISABLE_TELEMETRY='1')
     elif host == 'hermes':
         env['HERMES_HOME'] = str(box.profile / ('Local/hermes' if os.name == 'nt' else '.hermes'))
+        # Its plugin installer would run on after the check and write into the sandbox.
+        env['HERMES_DISABLE_LAZY_INSTALLS'] = '1'
     return env
+
+
+def prepare(box, host, command):
+    """Hermes keeps its own Python environment in each Hermes home, and must download it before the offline check."""
+    if host != 'hermes':
+        return
+    env = _environment(box, host)
+    for name in ('HTTP_PROXY', 'HTTPS_PROXY', 'HERMES_DISABLE_LAZY_INSTALLS'):
+        del env[name]
+    result = subprocess.run([*command, 'pm', 'repair'], cwd=box.workspace, env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600,
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    assert result.returncode == 0, result.stdout[-2000:].decode('utf-8', errors='replace')
 
 
 def _exchange(pipe, host, cwd, reply):
@@ -114,6 +129,7 @@ def _exercise(process, host, box, selection, log, offset):
         required.add('tools/call')
     seen = set()
     listed = set()
+    said = []
     connected = host in ('copilot', 'antigravity', 'codex')
     outcome = None
     parent = psutil.Process(process.pid)
@@ -136,6 +152,8 @@ def _exercise(process, host, box, selection, log, offset):
             # Some clients report a failed connection with a successful
             # exit code. Require their own result alongside the service log.
             text = line.decode('utf-8', errors='replace').strip()
+            if text:
+                said.append(text)
             if host == 'claude':
                 connected |= text.startswith('daecore:') and text.endswith(' Connected')
             elif host == 'opencode':
@@ -158,9 +176,9 @@ def _exercise(process, host, box, selection, log, offset):
         if outcome and seen and connected and required <= set(log.read_text().splitlines()[offset:]):
             break
     else:
-        raise AssertionError(f'{host} did not finish the connection check')
+        raise AssertionError(f'{host} did not finish the connection check: {said[-20:]}')
     methods = log.read_text().splitlines()[offset:]
-    assert seen and connected and required <= set(methods), (host, len(seen), methods)
+    assert seen and connected and required <= set(methods), (host, len(seen), methods, said[-20:])
     if host in _ACP or host == 'codex':
         assert outcome, host
     return len(seen), sorted(set(methods)), outcome or 'command completed'

@@ -285,6 +285,10 @@ that saved its location could still connect. The test checks which
 program ran and which requests reached the installed service. One open
 connection must keep answering throughout.
 
+Hermes keeps its own Python environment in each Hermes home. The test first
+runs `hermes pm repair` with network access to build one in the temporary
+profile. It needs a Hermes release that has this command.
+
 Read the result for each client. Codex must return a healthy tool
 response. Devin must confirm discovery and open a session.
 Grok Build and Hermes must show all tool names. Claude Code and OpenCode
