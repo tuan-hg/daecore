@@ -296,13 +296,12 @@ def test_gpu_wheels_carry_the_graphs_and_only_their_own_libraries(tmp_path, rela
         path.write_bytes(name.encode())
 
 
-def test_readme_documents_canonical_install_and_language_limit() -> None:
+def test_readme_documents_canonical_install_and_models() -> None:
     text = (ROOT / 'README.md').read_text(encoding='utf-8')
 
     assert 'uv tool install daecore\ndaecore setup' in text
     assert 'pipx install daecore\ndaecore setup' in text
     assert 'daecore install' not in text
-    assert 'English-focused' in text
     assert 'docs/limitations.md' in text
     assert 'huggingface.co/Daecore/embeddinggemma-300m-memory-ft-v2' in text
     assert 'huggingface.co/Daecore/ettin-150m-memory-reranker-ft-v1' in text

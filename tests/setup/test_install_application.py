@@ -560,9 +560,8 @@ def test_text_setup_shows_one_review_then_a_no_or_a_missing_terminal_changes_not
     code = install.run_install(intent(corpus, install_commands["commands"], yes=False))
     out, err = capsys.readouterr()
     rows = [" ".join(line.split()) for line in out.splitlines()]
-    # The wizard's summary, with the language its Device page names.
+    # The wizard's summary.
     assert any(row.startswith("Agents Codex") for row in rows), out
-    assert "Language English-focused search" in rows
     assert sum(row.startswith("Folder ") for row in rows) == 1
     # Access the person never granted is named before they approve.
     sandbox = rows.index("Codex sandbox")

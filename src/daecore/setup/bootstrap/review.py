@@ -11,9 +11,6 @@ from dataclasses import dataclass
 from daecore import term
 from daecore.setup.bootstrap.words import planned_device, step_name
 
-# How Daecore searches, named where setup says how it will run: the wizard's Device page and the text path's
-# review.
-LANGUAGE = ('Language', 'English-focused search')
 AGENT_MEMORY = 'Agent memory'
 
 
@@ -95,8 +92,7 @@ def _undecided(sources, *, unattended_by_yes: bool) -> str:
 
 
 def print_review(plan) -> None:
-    """The text path's review: the wizard's summary, with the language its Device page names, then each unusual
-    item in full."""
+    """The text path's review: the wizard's summary, then each unusual item in full."""
     from daecore.setup.review import show_review
 
     review = setup_review(plan)
@@ -104,7 +100,7 @@ def print_review(plan) -> None:
     folders = tuple(str(source.path) for source in plan.native_memory.selected)
     rows = [(label, (value, *folders) if label == AGENT_MEMORY and folders else value, extra)
             for label, value, extra in review.summary]
-    show_review((*rows, (*LANGUAGE, None)), review.attention)
+    show_review(rows, review.attention)
 
 
-__all__ = ['LANGUAGE', 'SetupReview', 'print_review', 'setup_review']
+__all__ = ['SetupReview', 'print_review', 'setup_review']
