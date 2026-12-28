@@ -16,7 +16,7 @@ Each benchmark has a page with its result, its method and its limits.
 
 | Benchmark | What it measures | Daecore | Compared with |
 |---|---|---:|---:|
-| [EnterpriseRAG-Bench](benchmarks/enterprise-rag-bench.md) | Recall@10: the share of the right documents among the first ten, from 511,962 documents | 79.1% | BM25: 68.4% |
+| [EnterpriseRAG-Bench](benchmarks/enterprise-rag-bench.md) | Recall@10: the share of the right documents among the first ten of a single search, from 511,962 documents | 79.1% | BM25: 68.4% |
 
 ## Model cards
 

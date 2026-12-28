@@ -1,13 +1,13 @@
 # EnterpriseRAG-Bench: document search
 
-Daecore 0.3.15 found **79.1%** of the documents that hold the answers. The
-benchmark's own word search, BM25, found 68.4%. The lead is 10.6 points, with a
-95% interval from 7.4 to 13.9.
+With a single search for each question, Daecore 0.3.15 found **79.1%** of the documents
+that hold the answers. The benchmark's own word search, BM25, found 68.4%. The lead is
+10.6 points, with a 95% interval from 7.4 to 13.9.
 
 > [!NOTE]
-> This measures document search: whether the right documents are among the first
-> ten. It covers neither saved memory nor the answers an agent writes from what
-> it finds.
+> This measures one search: whether the right documents are among its first ten. An
+> agent can search again in other words and follow what it finds, which this result
+> leaves out. It also covers neither saved memory nor the answers an agent writes.
 
 [EnterpriseRAG-Bench](https://github.com/onyx-dot-app/EnterpriseRAG-Bench) is a
 public benchmark by Onyx. It asks 500 questions about 511,962 documents of an

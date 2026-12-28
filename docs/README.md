@@ -72,8 +72,8 @@ list the published versions.
 
 - [How Daecore works](how-daecore-works.md): what it holds, the life of one
   memory, and the words these pages use.
-- [Design principles](design-principles.md): seven principles, why each matters and
-  where its limit is.
+- [Design principles](design-principles.md): the idea behind Daecore, and ten principles
+  with their limits.
 - [Privacy and security](privacy-and-security.md): what stays local, agent access,
   keys, logs and retained copies.
 - [Limitations](limitations.md): tested systems and what Daecore does not do.
