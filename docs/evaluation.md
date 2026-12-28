@@ -12,7 +12,8 @@ alongside a score.
 
 ## Public benchmarks
 
-Each benchmark has a page with its result, its method and its limits.
+Each benchmark has a page with its result, its method and its limits. The
+[overview](benchmarks/README.md) explains what kind of question each one answers.
 
 | Benchmark | What it measures | Daecore | Compared with |
 |---|---|---:|---:|

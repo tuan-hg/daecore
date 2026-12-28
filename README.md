@@ -20,6 +20,7 @@
 
 **[Get started](#get-started)** ·
 [How it works](#a-memory-that-evolves-as-you-work) ·
+[Benchmarks](https://github.com/tuan-hg/daecore/tree/main/docs/benchmarks) ·
 [Docs](https://github.com/tuan-hg/daecore/blob/main/docs/README.md) ·
 [Releases](https://github.com/tuan-hg/daecore/releases)
 
@@ -72,6 +73,65 @@ Two fine-tuned search models run locally on your machine. Your memory and
 indexes are encrypted at rest. Search requires no LLM API key.
 
 [Explore the design principles behind Daecore](https://github.com/tuan-hg/daecore/blob/main/docs/design-principles.md)
+
+## Benchmarks
+
+Two public benchmarks put Daecore's memory and its search to the test. Neither was
+used to tune its search or its models.
+
+### An agent with years of memory
+
+[DolphinBench](https://github.com/mem0ai/dolphinbench),
+made by Mem0, gives an agent 600 requests, such as an email to write or an
+evening to plan. What the agent needs to know was said months or years earlier,
+somewhere in 13,539 old messages. A test passes only if the agent takes the right
+action with every detail right.
+
+| Memory | Tests passed, of 600 | Share |
+|---|---:|---:|
+| **Daecore with automatic search** | **472** | **78.7%** |
+| **Daecore as installed** | **453.5** | **75.6%** |
+| Mem0 | 424 | 70.7% |
+| Hindsight | 417 | 69.5% |
+| Honcho | 411 | 68.5% |
+| Hermes's own memory | 394 | 65.7% |
+| Supermemory | 355 | 59.2% |
+
+Every row uses the same agent, Hermes with GPT-5.6 Luna. As installed, Daecore is
+what `daecore setup` gives you, and the agent decides when to look. That score is
+the average of two runs. For automatic search, a plugin written for this benchmark
+searched Daecore with every request. Daecore's runs are self-tested, and the other
+rows are the benchmark's official results.
+
+Daecore calls no paid model to keep or search memory. The official runs paid between
+$27 and $282 for Mem0, Hindsight, Honcho and Supermemory to process the same messages.
+
+**[See the full DolphinBench breakdown](https://github.com/tuan-hg/daecore/blob/main/docs/benchmarks/dolphinbench.md)**
+for how the two Daecore entries differ, how the agent used its tools, what the tests
+cost and where they were lost.
+
+### One search in half a million documents
+
+[EnterpriseRAG-Bench](https://github.com/onyx-dot-app/EnterpriseRAG-Bench),
+made by Onyx, asks questions about the 511,962 documents of an invented company.
+Daecore searched once for each question, word for word and without an agent. The
+table shows the share of the right documents that this search brought back.
+
+| Search | Among the first 3 | Among the first 10 |
+|---|---:|---:|
+| **Daecore** | **71.4%** | **79.1%** |
+| BM25, the benchmark's keyword search | 56.5% | 68.4% |
+| OpenAI embeddings | 37.0% | 45.8% |
+
+Daecore's first three documents held more of the right ones than BM25's first ten.
+Half of the searches finished within 1.35 seconds on a desktop PC with an NVIDIA
+RTX 3060 Ti.
+
+**[See the full EnterpriseRAG-Bench breakdown](https://github.com/tuan-hg/daecore/blob/main/docs/benchmarks/enterprise-rag-bench.md)**
+for the results by type of question, search times, the size of the index and the method.
+
+The [records behind both results](https://github.com/tuan-hg/daecore/tree/main/benchmarks)
+are in this repository, so you can count them again.
 
 ## Get started
 
@@ -301,10 +361,8 @@ supported GPU or on the CPU, so search needs no LLM API key:
   reranks the candidates. Apache-2.0.
 
 Search combines the embedding model with keyword search, then the reranker orders
-the results. On the public benchmark
-[EnterpriseRAG-Bench](https://github.com/tuan-hg/daecore/blob/main/docs/benchmarks/enterprise-rag-bench.md),
-this search put 79% of the right documents among its first ten results, out of
-511,962 documents. The benchmark's own keyword search, BM25, reached 68%.
+the results. The [benchmarks](#benchmarks) show how this search does on half a
+million documents.
 
 Each model card covers its training and its results against the original model; the
 [evaluation guide](https://github.com/tuan-hg/daecore/blob/main/docs/evaluation.md)
@@ -327,7 +385,7 @@ agents are separate.
 | Back up and restore memories | [Backing up and restoring memory](https://github.com/tuan-hg/daecore/blob/main/docs/backup.md) |
 | Move memories to another device | [Moving to another device](https://github.com/tuan-hg/daecore/blob/main/docs/moving.md) |
 | Understand storage, search and recovery | [Architecture](https://github.com/tuan-hg/daecore/blob/main/docs/architecture/README.md) |
-| See how search performs | [Evaluation and benchmarks](https://github.com/tuan-hg/daecore/blob/main/docs/evaluation.md) |
+| See how Daecore performs | [Evaluation and benchmarks](https://github.com/tuan-hg/daecore/blob/main/docs/evaluation.md) |
 | Look up a command or agent tool | [CLI reference](https://github.com/tuan-hg/daecore/blob/main/docs/reference/cli.md) · [MCP reference](https://github.com/tuan-hg/daecore/blob/main/docs/reference/mcp-tools.md) |
 
 Questions, bug reports and proposed changes are welcome in

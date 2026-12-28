@@ -79,6 +79,8 @@ list the published versions.
 - [Limitations](limitations.md): tested systems and what Daecore does not do.
 - [Evaluation](evaluation.md): what the published model measurements
   cover and how to read them.
+- [Benchmarks](benchmarks/README.md): what each public benchmark tests and how to
+  read the results.
   - [EnterpriseRAG-Bench](benchmarks/enterprise-rag-bench.md): document search
     compared with BM25 on 511,962 documents.
   - [DolphinBench](benchmarks/dolphinbench.md): an agent's work with years of messages,
