@@ -1,0 +1,3 @@
+name: daecore
+version: 0.1.0
+description: "Daecore: finds what you told Hermes earlier and brings it to each request. Can also save each message you send."

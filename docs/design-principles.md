@@ -50,7 +50,10 @@ next step, because the agent knows the task and Daecore doesn't. Sometimes the a
 finds out halfway through what it needs to know, and it can ask then.
 
 The price is that an agent can forget to look. The instructions ask it to check first, and a
-model can still skip that.
+model can still skip that. The DolphinBench page shows
+[how often it happened](benchmarks/dolphinbench.md#where-tests-were-lost) in one test, and
+[what it would cost](benchmarks/dolphinbench.md#why-daecore-leaves-the-search-to-the-agent) to
+search with every message instead.
 
 ## Similar memories are shown, not merged
 

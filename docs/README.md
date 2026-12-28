@@ -81,6 +81,8 @@ list the published versions.
   cover and how to read them.
   - [EnterpriseRAG-Bench](benchmarks/enterprise-rag-bench.md): document search
     compared with BM25 on 511,962 documents.
+  - [DolphinBench](benchmarks/dolphinbench.md): an agent's work with years of messages,
+    compared with other memory systems.
 - [Architecture](architecture/README.md)
   - [How search works](architecture/search.md): scope, ranking, fallbacks and
     exact reads.

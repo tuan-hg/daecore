@@ -17,6 +17,8 @@ Each benchmark has a page with its result, its method and its limits.
 | Benchmark | What it measures | Daecore | Compared with |
 |---|---|---:|---:|
 | [EnterpriseRAG-Bench](benchmarks/enterprise-rag-bench.md) | Recall@10: the share of the right documents among the first ten of a single search, from 511,962 documents | 79.1% | BM25: 68.4% |
+| [DolphinBench](benchmarks/dolphinbench.md) | Tests of 600 that an agent passes with years of old messages. Daecore as installed: the agent decides when to search. Average of two runs | 453.5 | Mem0: 424 |
+| [DolphinBench](benchmarks/dolphinbench.md) | The same tests with automatic search: a plugin written for the benchmark adds search results to each request | 472 | Mem0: 424 |
 
 ## Model cards
 
