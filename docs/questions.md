@@ -156,11 +156,6 @@ On Linux, `ps -eo pid,comm` can show `daecore-host` and `daecore-relay`; some
 systems show Python instead. For the memory use of all of them together, run
 `daecore status`.
 
-### Does it work in other languages?
-
-The search models are made for English. How well they find text in other languages
-has not been measured.
-
 ## Your data
 
 ### What if a memory is wrong?

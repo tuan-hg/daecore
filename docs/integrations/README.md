@@ -161,7 +161,7 @@ explains missing fields, adaptive detail, reviewed-state tokens and safe retries
 Use the current tool list for argument names, required properties and allowed
 values; a required nullable property must still be sent. The
 [MCP reference](../reference/mcp-tools.md) records those contracts, and
-[read-tool choices](../usage.md#choose-the-read-that-fits-the-question) explain
+[tool choices](../usage.md#choose-the-tool-that-fits) explain
 when to use exact selection, chronology, counts or relevance search. The
 agent app's approval policy still applies to the tools' read-only and destructive hints.
 

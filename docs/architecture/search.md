@@ -456,10 +456,11 @@ Three tools read exactly what matches and rank nothing by relevance:
 
 ### List with browse
 
-Put the words in the query's `where.contains`, and choose `all`, `any` or `phrase` in
+`browse` is a full-text search over saved memories, their notes and document passages. Put
+the words in the query's `where.contains`, and choose `all`, `any` or `phrase` in
 `where.match`. Without `contains`, or with a blank one, there is no word filter.
 
-- **Ordinary words** ignore case and accents.
+- **Ordinary words** ignore case and accents. They match whole, so `job` does not find `jobs`.
 - **Terms with `_`, `.`, `/` or `-`** match as a whole identifier. That finds one
   configuration key or path instead of every passage about the topic. Capitals inside a
   word don't make it an identifier.

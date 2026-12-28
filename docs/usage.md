@@ -6,7 +6,7 @@ how you can check their work.
 Start with the [quickstart](quickstart.md) to install Daecore. The
 [CLI reference](reference/cli.md) lists every option.
 
-**On this page:** [Recall, remember and correct](#recall-remember-and-correct) · [What agents look up](#choose-the-read-that-fits-the-question) · [Sync](#synchronization) · [Status](#check-on-daecore)
+**On this page:** [Recall, remember and correct](#recall-remember-and-correct) · [Tools](#choose-the-tool-that-fits) · [What search covers](#choose-what-search-covers) · [Sync](#synchronization) · [Status](#check-on-daecore)
 
 <a name="search-and-save"></a>
 
@@ -82,7 +82,64 @@ To correct one yourself, run
 `--merge TEXT` with two or more IDs. It shows the current text and asks before
 applying. `daecore memory revert CORRECTION_ID` undoes a correction.
 
-### Choose what search covers
+<a name="choose-the-read-that-fits-the-question"></a>
+
+## Choose the tool that fits
+
+Your agents pick the tool, so you can describe the work in your own words. Each tool
+answers a different kind of question, so an agent doesn't have to repeat the same search in
+new words.
+
+### Look something up
+
+| What the agent needs | For example | Tool |
+|---|---|---|
+| The best matches for a question, by meaning and by words | Whether a rollback is still safe, before it starts one | [`recall`](reference/mcp-tools.md#recall) |
+| Every match for certain words, a phrase or an identifier, also by agent, model, date or changed source, in order of date | Everything Codex saved about the job queue in September | [`browse`](reference/mcp-tools.md#browse) |
+| Exact numbers for the same conditions, in groups | How much each agent saved this month | [`fetch_stats`](reference/mcp-tools.md#fetch_stats) |
+| One record in full, with its history, notes and sources | Who raised the upload limit last, when and why | [`inspect`](reference/mcp-tools.md#inspect) |
+| What cites a record or links to it, and what it rests on itself | What depends on the decision to keep the job queue in Postgres | [`explore_link`](reference/mcp-tools.md#explore_link) |
+| Every change since a date, from all agents and your documents | What happened during two weeks away | [`recent_context`](reference/mcp-tools.md#recent_context) |
+| Why a search came back empty, slow or refused, and which memories need a review | Which memories cite a source that has changed, or name a file that is gone | [`health`](reference/mcp-tools.md#health) |
+
+`recall` ranks, and `browse` lists. A ranked search is right for a question, and it can leave
+out a weak match. `browse` is a [full-text search](architecture/search.md#list-with-browse)
+that goes through every match, so it is right when one missing entry would matter.
+
+### Change what is saved
+
+| What the agent wants to do | For example | Tool |
+|---|---|---|
+| Save something that is settled, with its reason and its sources. The reply shows similar memories | How the worker's new health check works | [`remember`](reference/mcp-tools.md#remember) |
+| Replace, merge or retire a memory that is wrong. The old text stays in the history | The rollback window is 15 minutes now, not 30 | [`correct_memory`](reference/mcp-tools.md#correct_memory) |
+| Add a dated note to a memory that is right but incomplete | What happened to existing bookings while a feature was off | [`annotate_memory`](reference/mcp-tools.md#annotate_memory) |
+| Repair, add or remove the sources of a memory | The cited file has moved | [`update_citations`](reference/mcp-tools.md#update_citations) |
+| Take back a correction that was a mistake | The old review rule was right after all | [`revert_correction`](reference/mcp-tools.md#revert_correction) |
+
+Agents can't erase a memory. [Erasing](erasure.md) is a command that you run yourself, and
+taking back a correction removes only the text that the correction added.
+
+### One look leads to the next
+
+In this example from an invented project, you ask Claude Code to roll back a release that
+went out 21 minutes ago.
+
+1. **`recall`** finds a warning first. Codex saved it when a rollback after 20 minutes
+   broke bookings. The second result is an older rule that allows 30 minutes, with a flag
+   that its source has changed.
+2. **`inspect`** opens the old rule in full. The changed source shows that the deploy guide
+   has cut the time to 15 minutes, and a note from Codex warns of the same failure.
+3. **`browse`** lists every memory whose source has changed, in case this one isn't alone.
+   It finds one more, which quotes a line of code that is gone.
+4. **`correct_memory`** replaces the old rule and records why.
+
+Claude Code advises against the rollback, and the next agent finds the right rule at once.
+
+How agents select records, page through replies and repair citations is in the
+[tool replies](reference/mcp-results.md#select-records-and-follow-their-evidence), and the
+[tool reference](reference/mcp-tools.md) shows a real call and reply for each tool.
+
+## Choose what search covers
 
 Search covers saved memories and agent memory, plus indexed files from the
 workspace your current directory belongs to. If Daecore can't identify a
@@ -122,24 +179,6 @@ For a ranked memory, that field identifies the memory search as `memory_hybrid`.
 Every project shares saved memory and connected agent memory, so read
 [privacy and security](privacy-and-security.md) before you connect sensitive sources.
 Daecore also keeps a [query log](privacy-and-security.md#query-logs) until you delete it.
-
-## Choose the read that fits the question
-
-Agents pick a read tool by what the question needs:
-
-| Need | Tool |
-|---|---|
-| Every record matching words, dates or other exact criteria; a topic's chronology | `browse` |
-| Exact counts or groups for those criteria | `fetch_stats` |
-| Evidence ranked by relevance to a question | `recall` |
-| The full text or history behind a returned id | `inspect` |
-| Evidence connected to one item by citations or written links | `explore_link` |
-| Recent document and memory changes when resuming work | `recent_context` |
-| Why a search came back empty, slow or refused; memories whose citations need rechecking or whose code references disappeared | `health` |
-
-You can ask in your own words. How agents select records, page through replies
-and repair citations is in the [tool replies](reference/mcp-results.md#select-records-and-follow-their-evidence),
-and the [tool reference](reference/mcp-tools.md) lists every argument.
 
 ## Synchronization
 

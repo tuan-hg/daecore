@@ -19,10 +19,9 @@ file until sync reads the edit, so check the file itself when it matters that
 the text is current.
 
 Each release pins its models: you cannot swap in another embedding model or
-reranker. The published models are English-focused, and their development
-measurements do not establish quality on other languages or unrelated documents.
-Component scores and provider checks have the limits described on
-[the evaluation page](evaluation.md).
+reranker. The models' development measurements do not establish quality on
+unrelated documents. Component scores and provider checks have the limits
+described on [the evaluation page](evaluation.md).
 
 Search on the CPU can be much slower than on a fast GPU:
 

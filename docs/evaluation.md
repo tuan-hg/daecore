@@ -50,9 +50,8 @@ comparisons keep retrieval misses within their stated query population. Returned
 passage relevance also differs from distinct-fact coverage or downstream agent
 success.
 
-The cards describe English models. Their provider checks cover particular
-artifacts, inputs and hardware; they do not prove every supported device has the
-same latency or ranking. Use [limitations](limitations.md) when interpreting
+The cards' provider checks cover particular artifacts, inputs and hardware; they
+do not prove every supported device has the same latency or ranking. Use [limitations](limitations.md) when interpreting
 those results for a new installation.
 
 ## Public reader-fidelity rerun
