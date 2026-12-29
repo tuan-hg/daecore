@@ -13,7 +13,7 @@ from daecore.config import Config
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.server.watch import event_log, update_policy
 from daecore.server.watch.change_queue import QueueOutcome
-from daecore.server.watch.native_findings import NativeFindings
+from daecore.server.watch.native_findings import NativeFindings, shortened
 from daecore.time_utils import utc_now
 
 if TYPE_CHECKING:
@@ -70,8 +70,20 @@ class NativeSync:
         return self._findings.refusals()
 
     def sync_failures(self) -> tuple[list[str], int]:
-        """What the latest imports could not do: the first few, each with its file or source and why, and how many."""
-        return self._findings.failures()
+        """What the latest imports could not do: the first few, each with its file or source and why, and how many.
+        While the connections cannot be used no import runs, so that is the one thing to report."""
+        unusable = self._unusable_connections()
+        return ([unusable], 1) if unusable is not None else self._findings.failures()
+
+    @staticmethod
+    def _unusable_connections() -> str | None:
+        from daecore.memory.consent import NativeConsentError, consent_state
+
+        try:
+            consent_state()
+        except NativeConsentError as exc:
+            return shortened(str(exc))
+        return None
 
     def apply_event(self, abs_path: Path, sources) -> QueueOutcome:
         """Synchronize the source containing ``abs_path``. A busy source defers the event without a failed attempt."""
@@ -292,9 +304,10 @@ class NativeSync:
             return refresh_consented_native_memory_sources()
         except Exception as exc:  # noqa: BLE001 - watcher remains best-effort
             stderr_note(f'daecore: consented native memory scan skipped ({exc})')
-            self._findings.record_failures(
-                (_problem(f'the connected agent memory could not be read: {exception_text.reason(exc)}'),),
-                self._findings.turn(), full=True)
+            if self._unusable_connections() is None:
+                self._findings.record_failures(
+                    (_problem(f'the connected agent memory could not be read: {exception_text.reason(exc)}'),),
+                    self._findings.turn(), full=True)
             return None
 
     def start(self, config: Config) -> None:

@@ -40,6 +40,16 @@ def mint_native_source_ref(
         raise SourceIdentityError(str(exc)) from exc
 
 
+def carried_identity(row: Any, workspace_id: str | None) -> dict[str, str]:
+    """The identity a scan gave a source nobody decided about, for its workspace now. A reference that names another
+    workspace is left out, so the source is named afresh."""
+    if row is None:
+        return {}
+    provider = validate_provider_identity(row.kind, row.consent_key)
+    named = provider.valid_source_ref(row.source_ref, source_id=row.source_id, workspace_id=workspace_id)
+    return {'source_id': row.source_id, **({'source_ref': row.source_ref} if named else {})}
+
+
 def consent_identity_fields(
     *,
     kind: str,
@@ -69,6 +79,7 @@ def consent_identity_fields(
 
 __all__ = [
     'SourceIdentityError',
+    'carried_identity',
     'consent_identity_fields',
     'mint_native_source_ref',
 ]

@@ -1,8 +1,9 @@
 """Discover every catalogued provider's native-memory folders in one bounded pass."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from daecore.memory.native_import.claude import discover_claude
 from daecore.memory.native_import.codex import discover_codex
@@ -23,6 +24,7 @@ class _Discoverer(Protocol):
         *,
         include_empty: bool,
         registry: object | None,
+        connections: Mapping[str, Mapping[str, Any]] | None,
         budget: DiscoveryBudget,
     ) -> list[NativeMemorySource]: ...
 
@@ -32,8 +34,12 @@ def discover_native_memory_sources(
     *,
     include_empty: bool = False,
     registry: object | None = None,
+    connections: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> list[NativeMemorySource]:
-    """Discover native-memory directories for every catalogued provider."""
+    """Discover native-memory directories for every catalogued provider.
+
+    ``connections`` says which source each known folder belongs to, for a caller that cannot use the saved ones.
+    """
     root = home_dir or Path.home()
     sources: list[NativeMemorySource] = []
     budget = DiscoveryBudget.production()
@@ -42,6 +48,7 @@ def discover_native_memory_sources(
             root,
             include_empty=include_empty,
             registry=registry,
+            connections=connections,
             budget=budget,
         ))
     if include_empty:

@@ -532,7 +532,7 @@ FINDINGS: dict[str, Finding] = {
     "native_memory_sync_failed": Finding(
         "The service could not import all agent memory. Up to five failures are shown.",
         fix=(
-            "Fix what each detail names, such as a file Daecore cannot read. Daecore tries again when the file "
+            "Do what each detail says, or fix the file it names. Daecore tries again when the file "
             "changes and at its next scheduled sync; `daecore sync` tries now and shows the full error."
         ),
         counts=(

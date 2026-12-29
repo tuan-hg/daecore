@@ -176,10 +176,13 @@ class NativeMemoryPlan:
     discovered: tuple[Any, ...] = ()
     selected: tuple[Any, ...] = ()
     newly_selected: tuple[Any, ...] = ()
-    # Workspace sources a person saw and left unticked: a no that must outlast this run.
+    # Sources a person saw and left unticked, where that no must outlast this run.
     declined: tuple[Any, ...] = ()
     # New sources an unattended run left for a person to decide; the review says how to connect them.
     undecided: tuple[Any, ...] = ()
+    # What is wrong with a damaged connection file, and whether a person's new answers replace it.
+    damage: str | None = None
+    replaces_damaged: bool = False
     error: str | None = None
 
 
@@ -279,7 +282,7 @@ class InstallPlan:
         idle = {
             'setup': not self.setup_hosts,
             'refresh': self.refresh is not None and self.refresh.action == 'no-work',
-            'native-memory': not self.native_memory.selected,
+            'native-memory': not self.native_memory.selected and self.native_memory.damage is None,
         }
         nodes = [node for node in self.nodes if not idle.get(node)]
         return (*nodes, 'acceleration')

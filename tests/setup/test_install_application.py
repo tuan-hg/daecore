@@ -46,7 +46,8 @@ def test_a_guided_install_lets_the_wizard_choose_new_native_memory(install_proje
     monkeypatch.setattr(consent, 'consent_state', lambda: {})
     offered = []
 
-    def memory(sources):
+    def memory(sources, *, again):
+        assert not again
         offered.append(list(sources))
         return [sources[1]]
 

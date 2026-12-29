@@ -72,7 +72,8 @@ None of these files are encrypted.
 | `daecore.toml` | Your [settings](../configuring.md). The only file here that you edit |
 | `daecore.toml.last-valid` | The last settings that Daecore could use |
 | `workspaces.toml` | Your workspaces. `daecore add` and `daecore remove` change it |
-| `external_imports.json` | Which agent memory folders you connected |
+| `external_imports.json` | Which agent memory folders you connected or refused |
+| `external_imports.damaged.json` | A copy of the file above, kept when setup had to replace a damaged one. Daecore never reads it |
 | `native-discovery.json`, `native-folders.json` | Agent memory folders that Daecore found, and connected ones that went missing |
 | `setup-targets.json` | Which files in your agent apps setup manages, so that it can clean them up |
 | `sync-policy.json` | Whether automatic syncing is on |

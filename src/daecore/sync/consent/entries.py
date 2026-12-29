@@ -13,7 +13,11 @@ from daecore.memory.consent import (
 from daecore.memory.native_providers import provider_for_kind
 from daecore.sync.consent.contracts import ConnectPlan, DisconnectPlan, entry_revision, mirror_label
 from daecore.sync.consent.plans import changed_since_review
-from daecore.sync.identity import consent_identity_fields, mint_native_source_ref
+from daecore.sync.identity import (
+    carried_identity,
+    consent_identity_fields,
+    mint_native_source_ref,
+)
 from daecore.workspace.identity import qualified_name
 
 
@@ -63,6 +67,34 @@ def decline_install_sources(sources: list[Any], *, names: dict[str, str] | None 
         if undecided:
             _add_entries(entries, undecided, names=names, lifecycle=LIFECYCLE_DISCONNECTED)
             save_consent_entries(entries)
+
+
+def replace_damaged_connections(chosen: list[Any], declined: list[Any], *, names: dict[str, str] | None = None) -> None:
+    """Save the answers a person gave again in place of a damaged connection file, and keep a copy of that file.
+
+    One write replaces the file. Without it for a moment, every refusal
+    would be gone and a sync could connect memory the person refused.
+    """
+    from daecore.memory.consent import (
+        DamagedConsentError,
+        consent_state,
+        consent_write_guard,
+        keep_damaged_copy,
+        save_consent_entries,
+    )
+
+    with consent_write_guard():
+        try:
+            consent_state()
+        except DamagedConsentError:
+            pass
+        else:
+            raise SourceConsentError('the agent memory connections changed while setup was open; rerun `daecore setup`')
+        entries: dict[str, dict[str, Any]] = {}
+        _add_entries(entries, declined, names=names, lifecycle=LIFECYCLE_DISCONNECTED)
+        _add_entries(entries, chosen, names=names, lifecycle=LIFECYCLE_PENDING)
+        keep_damaged_copy()
+        save_consent_entries(entries)
 
 
 def connect_registered_workspaces(sources: list[Any], registry: Any | None) -> tuple[str, ...]:
@@ -160,12 +192,15 @@ def _add_entries(
     lifecycle: str,
 ) -> None:
     """Add one new consent entry per source; the caller holds the write guard and saves."""
-    from daecore.sync.discovery import read_native_discovery
+    from daecore.sync.discovery import DamagedDiscoveryError, read_native_discovery
 
     grouped: dict[str, list[Any]] = {}
     for source in sources:
         grouped.setdefault(source.consent_key, []).append(source)
-    discovered = {row.consent_key: row for row in read_native_discovery()}
+    try:
+        discovered = {row.consent_key: row for row in read_native_discovery()}
+    except DamagedDiscoveryError:
+        discovered = {}
     for consent_key, source_group in grouped.items():
         plan = _first_plan(source_group, discovered.get(consent_key), names or {})
         entries[consent_key] = _next_entry(plan, previous={}, lifecycle=lifecycle)
@@ -180,8 +215,7 @@ def _first_plan(source_group: list[Any], discovered: Any, names: dict[str, str])
         consent_key=source.consent_key,
         workspace_display=workspace,
         workspace_id=source.workspace_id,
-        existing=(None if discovered is None else
-                  {'source_id': discovered.source_id, 'source_ref': discovered.source_ref}),
+        existing=carried_identity(discovered, source.workspace_id),
     )
     paths = tuple(sorted({str(item.path) for item in source_group}))
     return ConnectPlan(

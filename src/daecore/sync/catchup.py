@@ -168,9 +168,15 @@ def _finished_disconnections() -> list[LaneResult]:
     )] if errors else []
 
 
+def _failed_scan(problem: str, repair: str | None) -> LaneResult:
+    return LaneResult(
+        lane_id='native-discovery', family='native', source_ref=None, ok=False, detail=problem, repair=repair,
+    )
+
+
 def _catch_up_native() -> list[LaneResult]:
     from daecore.config import load_config
-    from daecore.memory.consent import consent_state
+    from daecore.memory.consent import AgentMemoryFileError, consent_state
     from daecore.sync.consent import iter_disconnection_errors
     from daecore.sync.full_scan import FullScan
     from daecore.sync.reattach import import_native_sources
@@ -181,15 +187,10 @@ def _catch_up_native() -> list[LaneResult]:
     scan = FullScan()
     try:
         scan.run()
+    except AgentMemoryFileError as exc:
+        return [_failed_scan(exc.problem, exc.repair)]
     except Exception as exc:  # noqa: BLE001 - discovery is one independently failing lane
-        return [LaneResult(
-            lane_id='native-discovery',
-            family='native',
-            source_ref=None,
-            ok=False,
-            detail=str(exc),
-            repair='daecore sync',
-        )]
+        return [_failed_scan(str(exc), 'daecore sync')]
     consent, selected = scan.consent, scan.sources
     for row in (recorded.scan for recorded in found_but_unconnected(pair_recorded_sources(consent, scan.rows))):
         lanes.append(LaneResult(

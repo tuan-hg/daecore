@@ -13,6 +13,8 @@ from daecore.setup.bootstrap.types import (
     PlanApplyOutcome,
 )
 
+CHOICES_LOST = 'The file that holds your earlier choices is damaged, so Setup asks again.'
+
 
 def _detect_and_report_memory_store(*, quiet: bool = False) -> str:
     """Probe the canonical encrypted store and print the install banner.
@@ -145,50 +147,75 @@ def _resolve_native_memory_plan(
     select_sources=None,
 ) -> NativeMemoryPlan:
     """Discover and select native-memory sources without writing consent/data."""
-    try:
-        from daecore.memory.consent import consent_state
-        from daecore.memory.native_import import (
-            discover_native_memory_sources,
-            select_consented_native_memory_sources,
-        )
-    except ImportError as exc:
-        return NativeMemoryPlan(
-            error=f'agent memory sync unavailable ({exc})',
-        )
+    from daecore.memory.native_import import (
+        discover_native_memory_sources,
+        select_consented_native_memory_sources,
+    )
 
     try:
-        sources = discover_native_memory_sources(
-            include_empty=True,
-            registry=registry,
-        )
-        state = consent_state()
+        state, groups, damage = _saved_connections()
+        sources = discover_native_memory_sources(include_empty=True, registry=registry, connections=groups)
         selected = select_consented_native_memory_sources(sources, state=state, include_all_consent=True)
     except Exception as exc:  # noqa: BLE001 - discovery failure is reported in the plan
         return NativeMemoryPlan(error=f'discovery failed ({exc})')
-    if not sources and not selected:
+    if not (sources or selected or damage):
         # Nothing to connect is no problem; the review's Agent memory row says so.
         return NativeMemoryPlan()
 
     # The review names what is connected, what cannot be read now, and what an unattended run left undecided.
     new_sources = [source for source in sources if source.consent_key not in state]
-    chosen, refused = _choose_new_sources(opts, new_sources, select_sources)
+    chosen, refused = _choose_new_sources(opts, new_sources, select_sources, again=damage is not None)
+    decided = {source.consent_key for source in (*chosen, *refused)}
+    # A folder without an answer might be one the person refused before, so a damaged file waits for every answer.
+    answered = decided == {source.consent_key for source in new_sources} and _can_answer(opts)
     return NativeMemoryPlan(
         discovered=tuple(sources),
         selected=(*selected, *chosen),
         newly_selected=tuple(chosen),
-        declined=tuple(source for source in refused if source.workspace_id),
+        # A folder outside every workspace connects only when a person asks, so its no needs no record. Beside a damaged
+        # file it does: the lost entry may have been a refusal that a workspace added later must not undo.
+        declined=tuple(source for source in refused if source.workspace_id or damage),
         undecided=() if chosen or refused else tuple(new_sources),
+        damage=damage,
+        replaces_damaged=bool(damage and answered),
     )
 
 
-def _choose_new_sources(opts: InstallOptions, sources: list[Any], select_sources) -> tuple[list[Any], list[Any]]:
-    """The sources chosen and those refused, asked in the wizard's own checklist when it offers one."""
+def _saved_connections() -> tuple[dict, dict, str | None]:
+    """The connections, what keeps each folder with its source, and what is wrong with a damaged file."""
+    from daecore.memory.consent import DamagedConsentError, consent_state
+    from daecore.sync.discovery import recorded_connections
+
+    try:
+        state = consent_state()
+    except DamagedConsentError as exc:
+        # The last scan still tells the sources apart, so a folder that is chosen again keeps its memories.
+        return {}, recorded_connections(), exc.problem
+    return state, state, None
+
+
+def _asks(opts: InstallOptions) -> bool:
+    return not (opts.yes or opts.confirm_detected)
+
+
+def _can_answer(opts: InstallOptions) -> bool:
+    """Whether this run has someone's answer: a person at a terminal, or the option that connects every folder."""
+    return opts.confirm_detected or _asks(opts) and sys.stdin.isatty()
+
+
+def _choose_new_sources(
+    opts: InstallOptions, sources: list[Any], select_sources, *, again: bool,
+) -> tuple[list[Any], list[Any]]:
+    """The sources chosen and those refused, asked in the wizard's own checklist when it offers one. ``again`` says
+    that earlier choices were lost."""
     if not sources:
         return [], []
-    if select_sources is None or opts.yes or opts.confirm_detected:
-        return _confirm_native_memory_sources(opts, sources)
-    chosen = select_sources(sources)
-    return chosen, _left_out(sources, chosen)
+    if select_sources is not None and _asks(opts):
+        chosen = select_sources(sources, again=again)
+        return chosen, _left_out(sources, chosen)
+    if again and _can_answer(opts):
+        term.step('warn', 'Agent memory', detail=CHOICES_LOST, stream=sys.stdout)
+    return _confirm_native_memory_sources(opts, sources)
 
 
 def _apply_native_memory_plan(
@@ -200,6 +227,8 @@ def _apply_native_memory_plan(
     detail, which setup shows on the step's own row."""
     if plan.error:
         return PlanApplyOutcome(False, plan.error)
+    if plan.damage is not None and not plan.replaces_damaged:
+        return PlanApplyOutcome(False, f'{plan.damage}; run `daecore setup` in a terminal to choose them again')
 
     selected = list(plan.selected)
     consent_error = None
@@ -224,6 +253,7 @@ def _save_choices(plan: NativeMemoryPlan) -> None:
         decline_install_sources,
         follow_workspaces,
         grant_install_sources,
+        replace_damaged_connections,
     )
     from daecore.sync.discovery import persist_native_discovery
     from daecore.workspace.registry import load_registry
@@ -233,6 +263,8 @@ def _save_choices(plan: NativeMemoryPlan) -> None:
         entry.workspace_id: entry.display_name
         for entry in (registry.workspaces if registry is not None else ())
     }
+    if plan.replaces_damaged:
+        replace_damaged_connections(list(plan.newly_selected), list(plan.declined), names=names)
     follow_workspaces(plan.discovered)
     persist_native_discovery(
         plan.discovered,
@@ -240,8 +272,9 @@ def _save_choices(plan: NativeMemoryPlan) -> None:
         touch_unchanged=False,
         workspace_display=names,
     )
-    decline_install_sources(list(plan.declined), names=names)
-    grant_install_sources(list(plan.newly_selected), names=names)
+    if not plan.replaces_damaged:
+        decline_install_sources(list(plan.declined), names=names)
+        grant_install_sources(list(plan.newly_selected), names=names)
 
 
 def _sync_selected(config, selected: list[Any], consent_error: str | None) -> PlanApplyOutcome:
@@ -290,7 +323,7 @@ def _confirm_native_memory_sources(
     """The sources chosen and those a person said no to: an unattended run says neither."""
     if opts.confirm_detected:
         return list(sources), []
-    if opts.yes or not sys.stdin.isatty():
+    if not _can_answer(opts):
         return [], []
     return _prompt_native_memory_sources(sources)
 

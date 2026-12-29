@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from daecore import file_probe, file_read
 from daecore.memory.consent import consent_state
@@ -26,6 +28,7 @@ def discover_claude(
     *,
     include_empty: bool,
     registry: object | None = None,
+    connections: Mapping[str, Mapping[str, Any]] | None = None,
     budget: DiscoveryBudget | None = None,
 ) -> list[NativeMemorySource]:
     claude_home = claude_config_home(root)
@@ -34,7 +37,8 @@ def discover_claude(
     custom = _claude_custom_folder(claude_home, root)
     if custom is not None and root_key(custom) not in map(root_key, folders):
         folders.append(custom)
-    placed = place_folders(folders, WorkspaceRoots.registered(registry), consent_state(), shared=custom)
+    connections = consent_state() if connections is None else connections
+    placed = place_folders(folders, WorkspaceRoots.registered(registry), connections, shared=custom)
     sources = [refresh_native_memory_source(source, budget=budget) for source in placed]
     return [source for source in sources if source.files or include_empty]
 

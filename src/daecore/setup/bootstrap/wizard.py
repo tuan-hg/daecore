@@ -168,14 +168,14 @@ class InstallWizard:
              for host in sorted(HOST_INTEGRATIONS, key=lambda host: not signals[host.key].detected)])
         return {key: key in selected for key in signals}
 
-    def memory(self, sources):
+    def memory(self, sources, *, again=False):
         from daecore.memory.native_providers import provider_for_kind
-        from daecore.setup.bootstrap.native_memory import source_groups
+        from daecore.setup.bootstrap.native_memory import CHOICES_LOST, source_groups
 
         groups = source_groups(sources)
         selected = self.page(2, 'Share existing agent memory', Page(
             lead='Daecore copies the memory you select and keeps it in sync. Your files stay in place.',
-            notes=('Only new sources are listed. Choices you made before stay the same.',)),
+            notes=(CHOICES_LOST if again else 'Only new sources are listed. Choices you made before stay the same.',)),
             [(group[0].consent_key, provider_for_kind(group[0].kind).display_name,
               f"{term.count(sum(len(source.files) for source in group), 'file')} · {term.count(len(group), 'folder')}",
               True, tuple(str(source.path) for source in group)) for group in groups])

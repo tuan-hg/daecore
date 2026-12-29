@@ -319,6 +319,10 @@ this is refused for lack of memory, close other programs and run it again.
 retries by itself when the cause can pass; otherwise it waits until the file changes
 or for the next daily check.
 
+If the file that records your connections is damaged, no agent memory syncs and agents
+cannot browse memories. Run `daecore setup` in a terminal. It shows the folders it finds
+and asks which to connect. The memories and notes of each folder you select come back.
+
 ### A file is missing from search
 
 Ask Daecore why, with the workspace's name and the file's path:

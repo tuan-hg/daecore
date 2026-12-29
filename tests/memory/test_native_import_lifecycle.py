@@ -252,7 +252,7 @@ def test_corrupt_consent_never_deletes_an_imported_projection(
         lambda *_args: pytest.fail('uncertain consent deleted an index row'),
     )
 
-    with pytest.raises(NativeConsentError, match='unreadable'):
+    with pytest.raises(NativeConsentError, match='are damaged at'):
         index_projection.project_record(object(), record, [])
 
 

@@ -47,14 +47,14 @@ class NativeFindings:
         health as failures are."""
         with self._lock:
             refusals = [item for _path, (_turn, items) in sorted(self._refusals.items()) for item in items]
-        return [_shortened(text) for text in refusals]
+        return [shortened(text) for text in refusals]
 
     def failures(self) -> tuple[list[str], int]:
         """What the latest full sync, and the one-file imports started after it, could not import: the first
         few, each naming its file or source and why, and how many there are."""
         with self._lock:
             failures = [text for _, text in self._failures.values() if text is not None]
-        return [_shortened(text) for text in failures[:_FAILURES_SHOWN]], len(failures)
+        return [shortened(text) for text in failures[:_FAILURES_SHOWN]], len(failures)
 
     def record_failures(self, failures: Iterable[ImportProblem], turn: int, *, full: bool,
                         cleared: Collection[Path] = ()) -> None:
@@ -112,7 +112,7 @@ def _gone(files: Collection[Path]) -> tuple[set[Path], set[Path]]:
     return deleted, unknown
 
 
-def _shortened(text: str) -> str:
+def shortened(text: str) -> str:
     """A failure or refusal cut to fit health, from the middle, so it keeps the file it names and the reason it
     ends with."""
     if len(text) <= _FAILURE_CHARS:

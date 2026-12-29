@@ -9,7 +9,7 @@ from daecore.memory.consent import AgentMemoryFileError
 from daecore.memory.native_folders import waiting_folders
 from daecore.memory.native_providers import validate_provider_identity
 from daecore.sync.discovered_source import DiscoveredNativeSource
-from daecore.sync.identity import consent_identity_fields
+from daecore.sync.identity import carried_identity, consent_identity_fields
 from daecore.workspace.identity import root_key
 
 
@@ -84,22 +84,17 @@ def _identity(
     """The source's id, reference and workspace. Consent keeps them once granted and the row follows it, as after a
     reconnected source took back the identity its kept memory carries; before a grant the earlier scan keeps them."""
     provider = validate_provider_identity(source.kind, source.consent_key)
-    known = dict(entry or ({} if prior is None else {'source_id': prior.source_id, 'source_ref': prior.source_ref}))
     workspace_id = source.workspace_id
-    if known and not provider.valid_source_ref(
-            known['source_ref'], source_id=known['source_id'], workspace_id=workspace_id):
-        # The reference names another workspace, which changed since. A decision keeps both until the next scan
-        # moves it; a source nobody decided about is named afresh.
-        if entry:
-            workspace_id = entry['workspace_id']
-        else:
-            del known['source_ref']
+    if entry and not provider.valid_source_ref(
+            entry['source_ref'], source_id=entry['source_id'], workspace_id=workspace_id):
+        # The workspace changed since the connection was read. The next scan moves it.
+        workspace_id = entry['workspace_id']
     identity = consent_identity_fields(
         kind=source.kind,
         consent_key=source.consent_key,
         workspace_display=scan.names.get(workspace_id or ''),
         workspace_id=workspace_id,
-        existing=known,
+        existing=entry or carried_identity(prior, workspace_id),
     )
     return {**identity, 'workspace_id': workspace_id}
 

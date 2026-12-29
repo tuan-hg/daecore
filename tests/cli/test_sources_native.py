@@ -282,7 +282,7 @@ def test_sources_reports_corrupt_consent_as_a_failure_without_crashing(
 
     rendered = capsys.readouterr()
     assert rc == exit_codes.PARTIAL
-    assert 'consent is unreadable' in rendered.out + rendered.err
+    assert 'run `daecore setup`' in ' '.join(rendered.out.split())
 
 
 def test_sources_reports_an_unreadable_registry_without_a_crash_frame(

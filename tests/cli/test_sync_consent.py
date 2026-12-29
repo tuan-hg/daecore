@@ -664,11 +664,11 @@ def test_corrupt_consent_cannot_be_replaced_by_a_single_source_write(
     original = b'{not-json\n'
     ledger.write_bytes(original)
 
-    with pytest.raises(NativeConsentError, match='unreadable'):
+    with pytest.raises(NativeConsentError, match='are damaged at'):
         grant_install_sources([_source(tmp_path)])
 
     assert ledger.read_bytes() == original
-    with pytest.raises(SourceConsentError, match='source state is unavailable'):
+    with pytest.raises(SourceConsentError, match='are damaged at'):
         plan_disconnect('codex')
 
 

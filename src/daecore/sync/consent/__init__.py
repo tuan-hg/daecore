@@ -26,6 +26,7 @@ from daecore.sync.consent.entries import (
     follow_workspaces,
     grant_install_sources,
     read_entry,
+    replace_damaged_connections,
     write_transition,
 )
 from daecore.sync.consent.plans import (
@@ -221,5 +222,6 @@ __all__ = [
     'iter_disconnection_errors',
     'plan_connect',
     'plan_disconnect',
+    'replace_damaged_connections',
     'unfinished_disconnections',
 ]

@@ -105,3 +105,50 @@ def test_a_scan_record_that_is_busy_for_a_moment_is_read_after_it(connected, sca
     scanner.open(discovery_path(), lets='')
 
     assert len(read_native_discovery_state().sources) == 1
+
+
+def test_every_command_names_the_fix_for_damaged_connections(connected, monkeypatch, capsys):
+    """Only the user knows what they chose, so another sync could never help."""
+    from types import SimpleNamespace
+
+    from daecore.cli.commands.sources import cmd_sources
+    from daecore.memory.consent import SourceConsentError, consent_path
+    from daecore.sync.consent import plan_connect
+
+    monkeypatch.setattr('daecore.daemon.status.build_snapshot', lambda: {'alive': False})
+    _damage(consent_path(), 'cut short')
+    damaged = consent_path().read_bytes()
+
+    [(ok, detail, repair)] = _sync()
+    assert (ok, repair) == (False, 'daecore setup')
+    assert detail.startswith('the agent memory connections are damaged at ')
+    with pytest.raises(SourceConsentError, match='run `daecore setup`'):
+        plan_connect('claude')
+    cmd_sources(SimpleNamespace(json=False))
+    assert 'run `daecore setup`' in ' '.join(capsys.readouterr().out.split())
+    assert consent_path().read_bytes() == damaged
+
+
+def test_the_service_reports_damaged_connections_only_while_they_last(connected):
+    from daecore.memory.consent import consent_path
+    from tests.memory.test_native_import_refusals import _service
+
+    _fake_home, config = connected
+    service, saved = _service(config), consent_path().read_bytes()
+    _damage(consent_path(), 'cut short')
+
+    assert service.synchronize(config, startup=False) is False
+    [failure], count = service.sync_failures()
+    assert count == 1 and failure.endswith('run `daecore setup`')
+
+    consent_path().write_bytes(saved)
+    assert service.sync_failures() == ([], 0)
+
+
+@only_windows_refuses
+def test_connections_that_are_busy_for_a_moment_are_read_after_it(connected, scanner):
+    from daecore.memory.consent import consent_path, consent_state
+
+    scanner.open(consent_path(), lets='')
+
+    assert len(consent_state()) == 1

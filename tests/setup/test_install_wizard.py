@@ -14,7 +14,12 @@ from prompt_toolkit.output.vt100 import Vt100_Output
 from daecore import term
 from daecore.setup.bootstrap.review import SetupReview
 from daecore.setup.bootstrap.transcript import Transcript
-from daecore.setup.bootstrap.types import AcceleratorInstallPlan, InstallBack, StepResult
+from daecore.setup.bootstrap.types import (
+    AcceleratorInstallPlan,
+    InstallBack,
+    NativeMemoryPlan,
+    StepResult,
+)
 from daecore.setup.bootstrap.wizard import InstallWizard, Page
 from daecore.setup.bootstrap.wizard_page import PageView
 from daecore.setup.bootstrap.words import Downloads
@@ -526,7 +531,7 @@ def test_approval_discloses_retired_removal_and_relay_publication(monkeypatch, t
         runtime_config=SimpleNamespace(config=SimpleNamespace(embedder_model='embedding', reranker_model='reranker')),
         setup=SimpleNamespace(advisories=(), host_plans=[SimpleNamespace(
             host='shared', enabled=True, planning_error=None, items=items)]),
-        native_memory=SimpleNamespace(selected=(), undecided=(), error=None), refresh=None,
+        native_memory=NativeMemoryPlan(), refresh=None,
         fs=SimpleNamespace(finding=None), orphan_manifest=None,
     )
     wizard.approve(plan)

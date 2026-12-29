@@ -48,6 +48,8 @@ def setup_review(plan) -> SetupReview:
         attention.append('Agent memory that cannot be read now (its connection is kept)\n' + '\n'.join(unavailable))
     if undecided := plan.native_memory.undecided:
         attention.append(_undecided(undecided, unattended_by_yes=plan.options.yes))
+    if plan.native_memory.damage is not None:
+        attention.append('Agent memory connections\n' + _damaged_connections(plan.native_memory))
     if plan.native_memory.error:
         attention.append('Memory discovery unavailable: ' + plan.native_memory.error)
     if plan.refresh is not None:
@@ -76,6 +78,14 @@ def setup_review(plan) -> SetupReview:
         ('Folder', str(home()), None),
     )
     return SetupReview(summary, tuple(attention), tuple(details))
+
+
+def _damaged_connections(memory) -> str:
+    """What Setup does about the damaged file that records which memory folders were connected."""
+    what = memory.damage[0].upper() + memory.damage[1:]
+    if memory.replaces_damaged:
+        return f'{what}. Setup saves your new choices and keeps a copy of the damaged file beside them.'
+    return f'{what}. Run `daecore setup` in a terminal to choose them again.'
 
 
 def _undecided(sources, *, unattended_by_yes: bool) -> str:

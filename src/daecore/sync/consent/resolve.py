@@ -135,9 +135,7 @@ def _read_records() -> tuple[dict[str, str], dict[str, dict[str, Any]], tuple[An
         consent = consent_state()
         scans = read_native_discovery()
     except (NativeConsentError, NativeDiscoveryError, OSError, ValueError) as exc:
-        raise SourceConsentError(
-            f'native source state is unavailable: {exc}'
-        ) from exc
+        raise SourceConsentError(str(exc)) from exc
     names = {
         entry.workspace_id: entry.display_name
         for entry in (registry.workspaces if registry is not None else ())

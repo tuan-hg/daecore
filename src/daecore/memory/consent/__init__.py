@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from daecore import exception_text, read_posture
+from daecore.file_replace import read_while_replaced
 from daecore.memory.consent.entries import (
     LIFECYCLE_CURRENT,
     LIFECYCLE_DISCONNECTED,
@@ -44,6 +45,11 @@ class NativeConsentError(AgentMemoryFileError):
     """The saved connections cannot be used."""
 
 
+class DamagedConsentError(NativeConsentError):
+    """The saved connections hold what no Daecore could have written. Only the user knows what they chose, so
+    setup asks again."""
+
+
 def utc_timestamp() -> str:
     return utc_now().isoformat(timespec='seconds').replace('+00:00', 'Z')
 
@@ -60,25 +66,43 @@ def consent_state() -> dict[str, dict[str, Any]]:
         return view.consent
     path = consent_path()
     try:
-        raw = path.read_text(encoding='utf-8')
+        raw = read_while_replaced(path)
     except FileNotFoundError:
         return {}
-    except (OSError, UnicodeError) as exc:
+    except OSError as exc:
         raise NativeConsentError(
-            f'native-memory consent is unreadable at {path}: {exception_text.reason(exc)}') from exc
+            f'the agent memory connections cannot be read at {path}: {exception_text.reason(exc)}') from exc
     try:
-        return _parsed(json.loads(raw))
+        return _parsed(json.loads(raw.decode('utf-8')), path)
     except (ValueError, RecursionError) as exc:
-        raise NativeConsentError(f'native-memory consent is unreadable at {path}: {exc}') from exc
+        raise DamagedConsentError(
+            f'the agent memory connections are damaged at {path}: {exc}', repair='daecore setup') from exc
 
 
-def _parsed(document: object) -> dict[str, dict[str, Any]]:
-    if not isinstance(document, dict) or set(document) != {'schema_version', 'sources'}:
+def _parsed(document: object, path: Path) -> dict[str, dict[str, Any]]:
+    if not isinstance(document, dict):
         raise ValueError('it does not match the current document schema')
-    version = document['schema_version']
-    if type(version) is not int or version != CONSENT_SCHEMA_VERSION:
-        raise ValueError(f'unsupported schema {version}; this Daecore expects {CONSENT_SCHEMA_VERSION}')
+    version = document.get('schema_version')
+    if type(version) is not int:
+        raise ValueError(f'unsupported schema {version!r}')
+    if version != CONSENT_SCHEMA_VERSION:
+        raise NativeConsentError(
+            f'the agent memory connections at {path} have unsupported schema {version}; '
+            f'this Daecore expects {CONSENT_SCHEMA_VERSION}')
+    if set(document) != {'schema_version', 'sources'}:
+        raise ValueError('it does not match the current document schema')
     return validated_entries(document['sources'])
+
+
+def keep_damaged_copy() -> Path:
+    """Copy the connection file beside itself, for a person to look at, before setup replaces it."""
+    from daecore._atomic_file import atomic_write_bytes
+
+    path = consent_path()
+    copy = path.with_name('external_imports.damaged.json')
+    if not atomic_write_bytes(copy, read_while_replaced(path)):
+        raise OSError(f'could not keep a copy of the damaged agent memory connections at {copy}')
+    return copy
 
 
 def save_consent_entries(entries: Mapping[str, dict[str, Any]]) -> None:
@@ -96,7 +120,7 @@ def save_consent_entries(entries: Mapping[str, dict[str, Any]]) -> None:
                 raise ValueError(f'entry {key!r} has a mismatched key')
         require_distinct_sources(entries.values())
     except ValueError as exc:
-        raise NativeConsentError(f'native-memory consent was not saved: {exc}') from exc
+        raise NativeConsentError(f'the agent memory connections were not saved: {exc}') from exc
     path = consent_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {'schema_version': CONSENT_SCHEMA_VERSION, 'sources': [entries[key] for key in sorted(entries)]}
@@ -108,7 +132,7 @@ def save_consent_entries(entries: Mapping[str, dict[str, Any]]) -> None:
     ):
         require_operation_authority(Authority.CONFIGURATION, Effect.MUTATE)
         if not atomic_write_bytes(path, encoded):
-            raise OSError(f'could not atomically publish native-memory consent at {path}')
+            raise OSError(f'could not save the agent memory connections at {path}')
 
 
 @contextmanager
@@ -205,6 +229,7 @@ __all__ = [
     'LIFECYCLE_DISCONNECTING',
     'LIFECYCLE_PENDING',
     'AgentMemoryFileError',
+    'DamagedConsentError',
     'NativeConsentError',
     'SourceConsentError',
     'SourceTransitionBusy',
@@ -214,6 +239,7 @@ __all__ = [
     'eligible_consent_keys',
     'entry_segments',
     'imported_record_is_eligible',
+    'keep_damaged_copy',
     'record_import_complete',
     'save_consent_entries',
     'source_transition_guard',

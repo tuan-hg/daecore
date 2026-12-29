@@ -48,6 +48,20 @@ def read_native_discovery() -> tuple[DiscoveredNativeSource, ...]:
     return read_native_discovery_state().sources
 
 
+def recorded_connections() -> dict[str, dict[str, Any]]:
+    """The sources of the last scan in the shape of connections, for when the connections themselves cannot be read.
+    They keep each folder with its source, and say nothing about what the user chose."""
+    try:
+        rows = read_native_discovery()
+    except DamagedDiscoveryError:
+        return {}
+    return {
+        row.consent_key: {'kind': row.kind, 'workspace_id': row.workspace_id, 'source_segments': dict(row.segments),
+                          'enabled': True}
+        for row in rows
+    }
+
+
 def read_native_discovery_state() -> NativeDiscoveryState:
     """Read sources and the durable full-catalog discovery watermark."""
     path = discovery_path()
@@ -204,6 +218,7 @@ __all__ = [
     'persist_native_discovery',
     'read_native_discovery',
     'read_native_discovery_state',
+    'recorded_connections',
     'rename_discovered_source',
     'seconds_until_native_discovery',
 ]

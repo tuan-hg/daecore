@@ -138,7 +138,7 @@ def test_unreadable_consent_keeps_projection_and_work_pending(projection_state, 
     ledger = home() / 'external_imports.json'
     ledger.parent.mkdir(parents=True, exist_ok=True)
     ledger.write_text('{broken', encoding='utf-8')
-    with pytest.raises(NativeConsentError, match='unreadable'):
+    with pytest.raises(NativeConsentError, match='are damaged at'):
         consent_state()
     with ServingContext(config) as serving:
         monkeypatch.setattr(serving, '_get_model', lambda: pytest.fail('uncertain consent must stop before inference'))

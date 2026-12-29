@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from daecore import file_probe
 from daecore.memory.native_import.contracts import NativeMemorySource
@@ -20,9 +22,11 @@ def discover_codex(
     *,
     include_empty: bool,
     registry: object | None = None,
+    connections: Mapping[str, Mapping[str, Any]] | None = None,
     budget: DiscoveryBudget | None = None,
 ) -> list[NativeMemorySource]:
-    del registry
+    # Codex keeps one store for every project, so there is nothing to place.
+    del registry, connections
     override = os.environ.get('CODEX_HOME')
     codex_home = Path(override).expanduser() if override else root / '.codex'
     # Codex versions its store by folder, so a new sibling is a new layout.

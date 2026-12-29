@@ -59,6 +59,7 @@ MODULE_LEVEL = {
         'daecore.read_posture',  # Captured consent during an explicit frozen read.
         'daecore.exception_text',
         # Its files and their locks, and the workspace a source belongs to.
+        'daecore.file_replace',
         'daecore.held_lock',
         'daecore.memory.native_providers',
         'daecore.paths',
