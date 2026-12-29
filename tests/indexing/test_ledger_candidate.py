@@ -693,7 +693,8 @@ def _unlistable(folder: Path):
     real, blocked = filesystem_walk.os.scandir, folder.resolve()
 
     def scandir(path):
-        if logical_path(path) == blocked:
+        # Outside Windows, deleting a folder tree lists open folders by number.
+        if not isinstance(path, int) and logical_path(path) == blocked:
             raise PermissionError(13, 'denied', str(path))
         return real(path)
 
