@@ -8,6 +8,7 @@ from pathlib import Path
 from daecore.chunk_identity import canonical_json
 from daecore.config import Config
 from daecore.digests import is_sha256
+from daecore.eligibility.survey import Unread
 from daecore.eligibility.survey_walk import survey_workspace
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.retrieval.workspace_rules import WorkspaceRules
@@ -67,7 +68,8 @@ class Approval:
     ``policy_sha256`` and ``ignore_files`` are the composed rules and the ignore files the listing read. ``files``
     gives each listed file's lane, the declaration that owns it (None for discovery), the path its owner reached it
     by, and every declaration that selects it, owner first; ``declared_matches`` how many files each declaration
-    selected. File contents are not bound: a file edited after the approval is read as it is.
+    selected. File contents are not bound: a file edited after the approval is read as it is. ``unread`` tells the
+    person what the listing could not see. A build leaves it as the index has it, and a later sweep takes it in.
     """
 
     policy_sha256: str
@@ -75,6 +77,7 @@ class Approval:
     files: dict[str, tuple[str, str | None, str | None, tuple[str, ...]]]
     declared_matches: dict[str, int]
     anchors: dict[str, tuple[str, str]]
+    unread: tuple[Unread, ...] = ()
 
     @classmethod
     def listed(cls, policy, survey) -> Approval:
@@ -82,7 +85,7 @@ class Approval:
         return cls(policy.policy_hash, _ignore_evidence(survey),
                    {key: (seen.lane, seen.source_name, seen.spelling, survey.selectors.get(key, ()))
                     for key, seen in survey.files.items()},
-                   dict(survey.declared_matches), dict(survey.anchors))
+                   dict(survey.declared_matches), dict(survey.anchors), survey.unread)
 
     def rules_for(self, workspace: CandidateWorkspace) -> WorkspaceRules:
         """The workspace's rules under the policy this approval was made with."""
@@ -96,7 +99,7 @@ class Approval:
     def from_export(cls, data: dict) -> Approval:
         """Restore an approval from its JSON representation; missing evidence cannot grant approval."""
         try:
-            if set(data) != {'policy_sha256', 'ignore_files', 'files', 'declared_matches', 'anchors'}:
+            if set(data) != {'policy_sha256', 'ignore_files', 'files', 'declared_matches', 'anchors', 'unread'}:
                 raise ValueError('missing or unexpected fields')
             if not is_sha256(data['policy_sha256']) or not isinstance(data['ignore_files'], list):
                 raise ValueError('invalid rule evidence')
@@ -104,7 +107,8 @@ class Approval:
             matches = data['declared_matches']
             anchors = _restored_anchors(data['anchors'], matches)
             files = _restored_files(data['files'], matches)
-            return cls(data['policy_sha256'], ignores, files, dict(matches), anchors)
+            return cls(data['policy_sha256'], ignores, files, dict(matches), anchors,
+                       tuple(Unread(**gap) for gap in data['unread']))
         except (AttributeError, TypeError, ValueError, KeyError) as exc:
             raise ValueError(f'invalid workspace approval: {exc}') from exc
 
@@ -128,8 +132,10 @@ class WorkspaceApproval:
 
         identity = root_identity(workspace.root)
         survey = workspace.survey()
-        if not survey.complete or not identity or root_identity(workspace.root) != identity:
-            raise ApprovalStale(f'{workspace.workspace_id}: cannot approve an incomplete or changing workspace')
+        if problem := survey.unusable:
+            raise ApprovalStale(f'{workspace.root} cannot be listed: {problem}')
+        if not identity or root_identity(workspace.root) != identity:
+            raise ApprovalStale(f'{workspace.root} changed while Daecore listed it; try again')
         return cls(workspace.workspace_id, workspace.entry.root_path, identity, Approval.listed(workspace.policy, survey))
 
     def validate(self, entry) -> None:

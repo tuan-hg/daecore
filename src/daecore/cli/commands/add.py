@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import sys
 from contextlib import nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TextIO
 
@@ -49,7 +49,7 @@ def _plan_payload(plan) -> dict:
         return {**common, 'change': 'none', 'complete': plan.complete, 'detail': plan.detail}
     return {**common, 'change': 'resume' if plan.is_update else 'register',
             'source_count': plan.source_count, 'document_count': plan.document_count,
-            'documents': plan.documents,
+            'documents': plan.documents, 'not_read': [asdict(gap) for gap in plan.unread],
             'complete': True, 'index_build_required': _builds_index(plan),
             'agent_memory': None if plan.is_update else agent_memory_note()}
 

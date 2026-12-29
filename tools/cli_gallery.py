@@ -331,7 +331,7 @@ def add():
 
     root = r'C:\Users\person\atlas'
     plan = SimpleNamespace(entry=SimpleNamespace(display_name='atlas', workspace_id='ws-0a1b2c3d', git_remote=None),
-                           registry=SimpleNamespace(workspaces=()), is_update=False, document_count=124)
+                           registry=SimpleNamespace(workspaces=()), is_update=False, document_count=124, unread=())
     report = {'groups': [], 'copies_only': 0, 'unexamined': 0, 'not_fully_compared': []}
     with add_screen.add_flow(root, False, sys.stdout) as flow:
         flow.stage('resolved', 'Checking its files', detail=root)

@@ -94,6 +94,53 @@ def test_a_locked_folder_alone_asks_for_no_repair(locked_index, install_commands
         plan.close()
 
 
+def _repair(project, config):
+    """Edit, add and delete files beside the locked folder, then run the repair that setup plans."""
+    from daecore.retrieval.rebuild import rebuild_index
+    from daecore.workspace.registry import load_registry
+
+    (project / 'events.md').write_text('# Events\n\nOne health check failed and a second one answered.\n')
+    (project / 'later.md').write_text('# Later\n\nThis page was written after the last index.\n')
+    (project / 'README.md').unlink()
+    plan = prepare(project)
+    try:
+        assert plan.refresh.action == 'refresh'
+        rebuild_index(config, load_registry(), workspace_config_overrides=dict(plan.refresh.workspace_configs))
+    finally:
+        plan.close()
+
+
+def test_a_repair_takes_in_what_changed_and_keeps_the_locked_file(locked_index, install_commands):
+    project, config = locked_index
+    before = _passages(config)
+    _repair(project, config)
+    after = _passages(config)
+    assert after.keys() == (before.keys() - {'README.md'}) | {'later.md'}
+    assert after['private/plan.md'] == before['private/plan.md'] and after['events.md'] != before['events.md']
+    plan = prepare(project)
+    try:
+        assert plan.refresh.action == 'skip-current'
+    finally:
+        plan.close()
+
+
+def test_the_review_before_a_repair_names_the_locked_folder(locked_index, install_commands, monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from daecore.setup.bootstrap.review import setup_review
+
+    project, _config = locked_index
+    (project / 'later.md').write_text('# Later\n\nThis page was written after the last index.\n')
+    plan = prepare(project)
+    try:
+        monkeypatch.setattr('sys.stdin', SimpleNamespace(isatty=lambda: True))
+        review = setup_review(replace(plan, options=replace(plan.options, yes=False)))
+    finally:
+        plan.close()
+    assert 'Not readable: private (permission denied); Daecore adds what is there once it can read it' in '\n'.join(review.attention)
+
+
 def test_currentness_checks_live_bytes_without_parsing(discovered_index, install_commands, monkeypatch):
     from daecore.retrieval import file_ingest, ledger_comparison
 

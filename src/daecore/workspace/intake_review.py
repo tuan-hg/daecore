@@ -31,7 +31,9 @@ def review_findings(report) -> list[str]:
     for group in report['groups']:
         reasons = ', '.join(f"{n} {label.replace('_', ' ')}" for label, n in group['signal_counts'].items())
         count = group['selected_count']
-        summary = f"{group['path']} — {group['flagged_count']} of {count} {'file' if count == 1 else 'files'} flagged ({reasons})"
+        # Beside a folder that cannot be listed, no line and no count is offered: neither could be proven.
+        of = '' if count is None else f"{group['flagged_count']} of {count} {'file' if count == 1 else 'files'} "
+        summary = f"{group['path']} — {of}flagged ({reasons})"
         if group['declaration']:
             summary += f". Narrow the {group['declaration']!r} declaration to exclude these files."
         elif not group['ignore_line']:
@@ -49,6 +51,26 @@ def review_gaps(report) -> list[str]:
         n = len(paths)
         lines.append(f"{n} {'file' if n == 1 else 'files'} not fully compared because of common passages.")
     return lines
+
+
+def unread_lines(unread) -> list[str]:
+    """What the listing could not read, in plain words, and what becomes of it."""
+    lines = [_unread_words(gap) for gap in unread[:_UNREAD_SHOWN]]
+    if len(unread) > _UNREAD_SHOWN:
+        lines.append(f'and {len(unread) - _UNREAD_SHOWN:,} more')
+    if any(gap.kind != 'name' for gap in unread):
+        lines.append('Daecore adds what is there once it can read it')
+    return lines
+
+
+def _unread_words(gap) -> str:
+    if gap.kind == 'name':
+        folder = 'this folder' if gap.path == '.' else gap.path
+        return f'a name in {folder} that Daecore cannot use; rename it to include it'
+    return f"{gap.path} ({gap.reason.removeprefix('unreadable: ')})"
+
+
+_UNREAD_SHOWN = 5
 
 
 def intake_review_lines(report) -> list[str]:
@@ -70,7 +92,7 @@ class _Look:
     def measured(self, survey):
         """Yield what ``preview_review`` compares of each file that still is as it was listed."""
         for key, (lane, owner, spelling, _) in self._approval.selection.files.items():
-            seen = survey.files.get(key) if survey.complete else None
+            seen = survey.files.get(key)
             as_listed = seen is not None and (lane, owner, spelling) == (seen.lane, seen.source_name, seen.spelling)
             item = self._measure(key, seen) if as_listed and seen.locality == 'local' else None
             if item is None:
@@ -148,4 +170,4 @@ def _read(stream, size: int, key: str, reader, source):
         return result.document.input_digest, HygieneEvidence.from_reader(result)
 
 
-__all__ = ['intake_review_lines', 'review_findings', 'review_gaps', 'review_intake']
+__all__ = ['intake_review_lines', 'review_findings', 'review_gaps', 'review_intake', 'unread_lines']

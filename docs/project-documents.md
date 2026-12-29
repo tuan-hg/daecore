@@ -32,6 +32,11 @@ be waiting for its turn. Leave `add` running until it reports **Workspace
 ready**. If it stops early, completed files remain searchable. Run
 `daecore add` again for the same folder to approve and finish indexing.
 
+If Daecore cannot open a folder in the project, it indexes the rest and names the
+folder under **Not readable** before it asks. It adds those files by itself once it
+can open the folder. A file or folder whose name Daecore cannot use is left out too,
+until you rename it.
+
 If you move or rename a workspace's folder, run `daecore add` with its new path.
 Daecore recognizes the folder and keeps the same workspace. When only the files
 look the same, `add` asks whether the workspace moved there. A copy looks the

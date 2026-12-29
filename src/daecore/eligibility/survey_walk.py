@@ -127,6 +127,7 @@ class SurveyWalk:
             unresolved_claims=gaps.claims,
             inaccessible=gaps.inaccessible,
             unfinished=tuple(gaps.unfinished),
+            holes=frozenset(gaps.holes),
             ignore_rules=self._ignore_rules,
         )
 

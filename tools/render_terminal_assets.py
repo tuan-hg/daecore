@@ -116,7 +116,7 @@ def record_ingestion(sample: dict, columns: int) -> list[tuple[str, int]]:
     stream, files, passages = recording.stream, sample['files'], sample['passages']
     root = r'C:\projects\cedar'
     plan = SimpleNamespace(entry=SimpleNamespace(display_name='cedar', workspace_id='ws-cedar', git_remote=None),
-                           registry=SimpleNamespace(workspaces=()), is_update=False, document_count=files)
+                           registry=SimpleNamespace(workspaces=()), is_update=False, document_count=files, unread=())
     report = {'groups': [], 'copies_only': 0, 'unexamined': 0, 'not_fully_compared': []}
     # The recording draws the live row itself, so the flow keeps only its rows, its receipts and their wrapping.
     row = LiveRow(stream, display=Silent())

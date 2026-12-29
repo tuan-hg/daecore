@@ -50,6 +50,19 @@ class UnresolvedClaim:
 
 
 @dataclass(frozen=True)
+class Unread:
+    """One gap in an otherwise usable look: a ``folder`` it could not list, or a declaration's path; an ``entry``
+    whose details it could not read; or a ``name`` in the folder at ``path`` that cannot be encoded."""
+    kind: Literal['folder', 'entry', 'name']
+    path: str
+    reason: str
+
+    def __post_init__(self) -> None:
+        if self.kind not in ('folder', 'entry', 'name') or not all(isinstance(text, str) for text in (self.path, self.reason)):
+            raise ValueError('invalid gap in a listing')
+
+
+@dataclass(frozen=True)
 class Ownership:
     """The observation authorized to supply this file, or the evidence that keeps it out or undecided."""
     file: Observed | None = None
@@ -84,6 +97,7 @@ class Survey:
     unresolved_claims: dict[str, list[UnresolvedClaim]] = field(default_factory=dict)
     inaccessible: dict[str, str] = field(default_factory=dict)  # subtrees whose directory listing actually failed
     unfinished: tuple[str, ...] = ()  # scopes whose walk stopped early, at a limit or a cancellation
+    holes: frozenset[str] = frozenset()  # listed folders that hold a name that cannot be encoded
     # The same operator-pattern matcher the walk used, including each repository's case rule.
     ignore_rules: WorkspaceIgnore | None = field(default=None, compare=False, repr=False)
 
@@ -95,6 +109,14 @@ class Survey:
             return 'it holds more than Daecore can list in one look'
         reason = self.inaccessible.get('.')
         return reason and reason.removeprefix('unreadable: ')
+
+    @property
+    def unread(self) -> tuple[Unread, ...]:
+        """What this look left out of the workspace, by path. It saw everything else."""
+        folders = [Unread('name' if path in self.holes and path not in self.inaccessible else 'folder', path, reason)
+                   for path, reason in self.unlisted.items()]
+        entries = [Unread('entry', path, reason) for path, reason in self.unexamined.items() if path not in self.unlisted]
+        return tuple(sorted((*folders, *entries), key=lambda gap: gap.path))
 
     @cached_property
     def _claim_scopes(self) -> dict[str, dict[str, str]]:
@@ -251,6 +273,7 @@ __all__ = [
     'Ownership',
     'PreviousMembership',
     'Survey',
+    'Unread',
     'UnresolvedClaim',
     'below_failed_listing',
 ]

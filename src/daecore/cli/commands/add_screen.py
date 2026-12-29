@@ -61,6 +61,7 @@ def _intake_rows(plan, out: TextIO) -> list[tuple[str, str]]:
     if entry.git_remote:
         rows.append(('Git remote', entry.git_remote))
     rows.append(('Files', f'{plan.document_count:,} to index' if plan.document_count else 'nothing to index yet'))
+    rows += labelled('Not readable', intake_review.unread_lines(plan.unread))
     if not plan.is_update:
         rows.append(('Agent memory', agent_memory_note()))
     return rows

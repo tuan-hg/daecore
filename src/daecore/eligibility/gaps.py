@@ -13,8 +13,9 @@ class SurveyGaps:
     """The holes in one survey, by workspace path with the reason, and the declarations they leave unsettled.
 
     ``unexamined`` names entries whose details could not be read. ``unlisted`` names every reportable listing
-    problem, and ``inaccessible`` the folders among them whose listing failed. ``unfinished`` names each scope whose
-    walk stopped early. ``errors`` keeps the order the problems were met in: the first one is the survey's.
+    problem, and ``inaccessible`` the folders among them whose listing failed. ``holes`` names the
+    listed folders that hold a name that cannot be encoded, and ``unfinished`` each scope whose walk stopped early.
+    ``errors`` keeps the order the problems were met in: the first one is the survey's.
     """
 
     def __init__(self, root: Path):
@@ -26,6 +27,7 @@ class SurveyGaps:
         self.claims: dict[str, list[UnresolvedClaim]] = {}
         self.unlisted_declarations: set[str] = set()
         self.unfinished: dict[str, str] = {}
+        self.holes: set[str] = set()
 
     @property
     def none(self) -> bool:
@@ -78,6 +80,7 @@ class SurveyGaps:
             self.unlisted[key] = issue.reason
             if issue.kind == 'hole':
                 # The skipped name cannot be an encodable ledger key. Its siblings were listed.
+                self.holes.add(key)
                 return
             self.inaccessible[key] = issue.reason
         if name is not None:

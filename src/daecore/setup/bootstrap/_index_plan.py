@@ -134,12 +134,18 @@ def index_review(plan) -> tuple[str, ...]:
 
 def _workspace_review(entry, approved, authority) -> list[str]:
     from daecore.config import resolve_workspace_policy
-    from daecore.workspace.intake_review import intake_review_lines, review_intake
+    from daecore.workspace.intake_review import (
+        intake_review_lines,
+        review_intake,
+        unread_lines,
+    )
 
+    gaps = unread_lines(approved.selection.unread)
+    unread = [f"Not readable: {'; '.join(gaps)}"] if gaps else []
     if not approved.selection.files:
-        return []
+        return [entry.display_name, *unread] if unread else []
     report = review_intake(approved, entry, resolve_workspace_policy(authority, entry.workspace_id))
-    return [entry.display_name, *intake_review_lines(report),
+    return [entry.display_name, *unread, *intake_review_lines(report),
             *(f"Suggested ignore line: {group['ignore_line']}" for group in report['groups'] if group['ignore_line'])]
 
 

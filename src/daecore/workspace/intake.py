@@ -44,6 +44,11 @@ class WorkspaceIntakePlan:
         return len({(lane, name) for lane, name, _, _ in self.approval.selection.files.values()})
 
     @property
+    def unread(self) -> tuple:
+        """The folders and names the listing could not read, which the build leaves out."""
+        return self.approval.selection.unread
+
+    @property
     def documents(self) -> list[str]:
         """The files' paths in the workspace, folder by folder."""
         return sorted(self.approval.selection.files, key=PurePath)
