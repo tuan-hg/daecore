@@ -116,6 +116,24 @@ def test_a_target_is_the_item_linked_to_and_target_in_the_file_holding_it(served
     assert (refused['ok'], refused['code']) == (False, 'invalid_filter'), refused
 
 
+def test_the_memories_citing_one_item_are_listed_without_reading_the_rest(served, linked, monkeypatch):
+    """Each memory a page confirms counts toward its limit, so confirming every citing memory to find the few
+    that cite one item would leave pages empty."""
+    from functools import partial
+
+    from daecore.server.reads import exact
+    from daecore.server.reads._exact_types import PageLimits
+
+    for number in range(6):
+        _remember(served, f'Newer memory {number} cites something else.', linked.current)
+    monkeypatch.setattr(exact, 'read_exact_page', partial(exact.read_exact_page, limits=PageLimits(ordinary_confirmations=2)))
+    where = {'links': [{'kind': 'cites', 'target': shown(linked.passage)}]}
+    page = rendered(served.browse(query={'where': where}, workspaces='all'))
+    assert [stored(served.store, item['id']) for item in page['items']] == [linked.passage_citer] and 'cursor' not in page
+    nothing = rendered(served.browse(query={'where': {'links': [{'kind': 'cites', 'target': 'mem_' + '0' * 16}]}}, workspaces='all'))
+    assert nothing['outcome'] == 'empty' and 'cursor' not in nothing
+
+
 def test_an_owner_names_the_text_a_link_is_written_in(served, noted):
     # The note names the plain note: one link, out of the noted memory and into the plain note.
     assert _memories(served, [{'owner': ['note']}]) == {noted.annotated, noted.plain}

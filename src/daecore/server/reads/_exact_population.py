@@ -160,7 +160,8 @@ class MemoryPopulation:
             from daecore.server.reads.browse_links import link_candidates_sql
 
             linked, linked_params = link_candidates_sql(self.filters.links, consent=consent,
-                                                        landed=self.link_read.landed_memories)
+                                                        landed=self.link_read.landed_memories,
+                                                        held=self.link_read.held)
             clauses.append(linked)
             params.extend(linked_params)
         return ' AND '.join(clauses), params

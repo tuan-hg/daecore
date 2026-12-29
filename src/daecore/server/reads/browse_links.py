@@ -19,7 +19,7 @@ from daecore.storage.index.memory_links import incoming_memory_mentions_sql
 from .link_rows import HolderLinks, LinkedDocument, LinkRow, may_replace_sql
 
 
-def link_candidates_sql(conditions: Sequence[Mapping[str, Any]], *, consent: dict,
+def link_candidates_sql(conditions: Sequence[Mapping[str, Any]], *, consent: dict, held,
                         landed=tuple) -> tuple[str, list[Any]]:
     """A superset of the memories that can meet every condition; the shared readers decide membership.
 
@@ -29,17 +29,20 @@ def link_candidates_sql(conditions: Sequence[Mapping[str, Any]], *, consent: dic
     projection or a surviving replacement route. ``landed`` gives the
     memories that such unindexed text links to, which no index row names;
     it is asked only when a condition reads written links into a memory.
+    ``held`` gives the whole id of the item a condition's target names, or
+    None when the reader holds none, so that its citers are looked up
+    instead of every memory that cites something.
     """
     clauses, parameters = [], []
     for condition in conditions:
         if requires_a_link(condition):
-            clause, values = _condition_candidates_sql(condition, consent=consent, landed=landed)
+            clause, values = _condition_candidates_sql(condition, consent=consent, landed=landed, held=held)
             clauses.append(clause)
             parameters.extend(values)
     return ' AND '.join(clauses) or '1', parameters
 
 
-def _condition_candidates_sql(condition: Mapping[str, Any], *, consent: dict, landed) -> tuple[str, list[Any]]:
+def _condition_candidates_sql(condition: Mapping[str, Any], *, consent: dict, landed, held) -> tuple[str, list[Any]]:
     from daecore.memory.policy import canonical_selection_sql, indexed_memory_selection
     from daecore.storage.index.memory_links import unindexed_owner_sql
 
@@ -47,7 +50,10 @@ def _condition_candidates_sql(condition: Mapping[str, Any], *, consent: dict, la
     kinds = condition['kinds']
     clauses, parameters = [], []
     if 'cites' in kinds:
-        if out:
+        if out and 'target' in condition:
+            clauses.append('r.id IN (SELECT c.holder_id FROM canonical_memory.canonical_citations c WHERE c.target_id=?)')
+            parameters.append(held(condition['target']))
+        elif out:
             clauses.append('EXISTS (SELECT 1 FROM canonical_memory.canonical_citations c WHERE c.holder_id=rec.id)')
         if into:
             eligible, values = canonical_selection_sql(consent, current=True, alias='w', database='canonical_memory')
@@ -122,6 +128,10 @@ class LinkFilterRead:
     def get(self, reference):
         """The memory ``reference`` names, as this reader may see it."""
         return self.links.get(reference)
+
+    def held(self, reference: str) -> str | None:
+        """The whole id of the item ``reference`` names, or None when this reader holds none."""
+        return self.links.held(reference)[0]
 
     def landed_memories(self) -> list[str]:
         """The memories that a current memory's unindexed text links to."""
