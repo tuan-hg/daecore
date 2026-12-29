@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from daecore.workspace.identity import root_key
 
 if TYPE_CHECKING:
+    from daecore.memory.native_providers import NativeMemoryProvider
     from daecore.sync.discovered_source import DiscoveredNativeSource
 
 
@@ -72,6 +73,13 @@ class RecordedSource:
         return workspace_id
 
 
+def attributed_to(
+    names: Mapping[str, str], workspace_id: str | None, provider: NativeMemoryProvider, source_ref: str,
+) -> str:
+    """What a source's memory belongs to: its workspace, by the name it had once the workspace is gone, or the app."""
+    return names.get(workspace_id or '') or provider.named_workspace(source_ref) or provider.display_name
+
+
 def pair_recorded_sources(
     consent: Mapping[str, Mapping[str, Any]],
     scans: Iterable[DiscoveredNativeSource],
@@ -108,4 +116,4 @@ def found_but_unconnected(on_record: Iterable[RecordedSource]) -> tuple[Recorded
     )
 
 
-__all__ = ['RecordedSource', 'found_but_unconnected', 'pair_recorded_sources']
+__all__ = ['RecordedSource', 'attributed_to', 'found_but_unconnected', 'pair_recorded_sources']

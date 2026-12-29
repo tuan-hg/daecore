@@ -631,10 +631,27 @@ def test_human_sources_preserves_the_saved_sync_policy(source_home, capsys):
 
 def _row(kind, family, display, **changes):
     return {'kind': kind, 'family': family, 'display_attribution': display, 'source_ref': f'{family}:{display}@1a2b',
+            'source_id': changes.get('workspace_id') or f'{family}:{display}',
             'consent': 'consented' if kind == 'native' else 'not_applicable', 'enabled': 'enabled',
             'availability': 'available', 'lifecycle': 'current', 'paths': [f'C:/data/{display}'],
             'imported_count': None, 'indexed_count': None, 'searchable_files': None, 'repair': None,
             'decisions': None, 'decisions_error': None, **changes}
+
+
+def test_two_connections_in_one_workspace_show_what_a_command_calls_them(capsys):
+    from daecore.cli.commands.sources import render_sources
+
+    rows = [_row('native', 'claude', 'work', source_id=name, source_ref=f'claude:{name}@1a2b', imported_count=count)
+            for name, count in (('one', 3), ('two', 4))]
+    rows.append(_row('native', 'codex', 'Codex', imported_count=5))
+
+    render_sources({'policy': {'automatic': True}, 'sources': rows, 'sections': {}, 'scope': {'workspace_id': None},
+                    'watcher': None, 'pending_unknown': False, 'complete': True, 'needs_action': False})
+
+    lines = [' '.join(line.split()) for line in capsys.readouterr().out.splitlines()]
+    assert 'Claude Code · work · claude:one@1a2b 3 memories' in lines
+    assert 'Claude Code · work · claude:two@1a2b 4 memories' in lines
+    assert 'Codex 5 memories' in lines
 
 
 def test_sources_name_each_source_plainly_and_keep_ids_for_commands(capsys):

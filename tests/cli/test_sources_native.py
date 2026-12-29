@@ -10,13 +10,12 @@ from daecore import exit_codes
 from daecore.cli.commands.sources import cmd_sources
 from daecore.daemon.sync_policy import SyncPolicy
 from daecore.memory.consent import LIFECYCLE_CURRENT
-from daecore.sync.snapshot import (
+from daecore.sync.snapshot import SourceSnapshot, load_source_snapshot
+from daecore.sync.source_records import (
     LIFECYCLE_AVAILABLE,
     LIFECYCLE_UNAVAILABLE,
     LIFECYCLE_UNKNOWN,
     SourceRecord,
-    SourceSnapshot,
-    load_source_snapshot,
 )
 
 
@@ -133,7 +132,7 @@ def test_stopped_demand_start_daemon_is_not_a_watcher_fault():
 
 
 def test_a_source_waiting_on_gone_folders_asks_no_repair_of_an_idle_watcher(monkeypatch):
-    monkeypatch.setattr('daecore.sync.snapshot.waiting_folders', lambda paths: {path: 1.0 for path in paths})
+    monkeypatch.setattr('daecore.sync.source_records.waiting_folders', lambda paths: {path: 1.0 for path in paths})
     consent = _codex_consent(source_paths=['C:/gone/memories'], source_segments={'C:/gone/memories': ''})
 
     (record,) = _snapshot(consent=(consent,), watcher={'native_memory': {'state': 'not_running'}}).sources
@@ -425,6 +424,31 @@ def test_persisted_missing_workspace_is_reported_without_probing_its_root(tmp_pa
     assert record.availability == 'unavailable'
     assert record.lifecycle == LIFECYCLE_UNAVAILABLE
     assert snapshot.needs_action
+
+
+@pytest.mark.parametrize(('state', 'fix'), [
+    ('missing', 'restore its folder, or run `daecore add <new folder>` if it moved'),
+    ('inaccessible', 'give your account access to its folder, then run `daecore sync`'),
+    ('removing', 'daecore remove workspace'),
+    ('catchup', 'daecore sync'),
+])
+def test_a_workspace_shows_a_fix_that_can_help(state, fix):
+    """Syncing again finds the same missing folder."""
+    entry = SimpleNamespace(workspace_id='ws-test', source_ref='workspace@abcd1234', display_name='workspace',
+                            root_path='C:/work', disabled=False, availability=state)
+
+    (record,) = _snapshot(workspaces=[entry], watcher={'corpus': {'state': 'active'}}).sources
+
+    assert record.repair == fix and record.needs_action
+
+
+def test_memory_of_a_removed_workspace_keeps_the_workspaces_name():
+    entry = _codex_consent(consent_key='imported:claude-code:C--one', kind='claude-code', workspace_id='ws-goneaaaaaa',
+                           source_ref='claude:one@goneaaaa', source_paths=['C:/m'], source_segments={'C:/m': ''})
+
+    (record,) = _snapshot(consent=[entry]).sources
+
+    assert record.display_attribution == 'one'
 
 
 def test_sources_is_read_only(tmp_path, monkeypatch):

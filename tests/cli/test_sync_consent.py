@@ -611,7 +611,7 @@ def test_consent_and_discovery_cannot_publish_two_refs_for_one_source(
         persist_native_discovery,
         read_native_discovery,
     )
-    from daecore.sync.snapshot import LIFECYCLE_INVALID
+    from daecore.sync.source_records import LIFECYCLE_INVALID
 
     source = _workspace_source(tmp_path, monkeypatch, 'ws-zveyj3fxan6cedtwkp4ppksmay', renamed='new-name')
     consented = consent_state()[source.consent_key]

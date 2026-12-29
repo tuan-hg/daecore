@@ -8,7 +8,7 @@ from pathlib import Path
 
 from daecore import exit_codes, term
 from daecore.cli import machine
-from daecore.cli.source_output import render_watcher, source_app, source_name
+from daecore.cli.source_output import render_watcher, source_app, source_names
 from daecore.memory.native_folders import leaving_note
 from daecore.status.sources import (
     SOURCES_SCHEMA_VERSION,
@@ -65,16 +65,6 @@ def _unrecognized(row) -> list[str]:
     return [f"not recognized: {', '.join(names[:_NAMES_SHOWN])}{more}"]
 
 
-def _names(rows, dot) -> dict[int, str]:
-    """What each source is called. A workspace whose name another one shares gets its suffix, as `add` prints it."""
-    from daecore.workspace.identity import qualified_name
-
-    taken = Counter(row['display_attribution'] for row in rows if row['kind'] == 'corpus')
-    return {id(row): qualified_name(row['display_attribution'], row['workspace_id'])
-            if row['kind'] == 'corpus' and taken[row['display_attribution']] > 1 and row.get('workspace_id')
-            else source_name(row, dot) for row in rows}
-
-
 def _counted(row, dot) -> str | None:
     """What a source holds, or ``None`` when it was not counted."""
     if row['kind'] != 'corpus':
@@ -126,7 +116,7 @@ class _Report:
         native = [row for row in rows if row['kind'] == 'native']
         self.connected = [row for row in native if row['consent'] == 'consented']
         self.found = [row for row in native if row['consent'] != 'consented']
-        self.names = _names([*self.workspaces, *self.connected], self.dot)
+        self.names = source_names([*self.workspaces, *self.connected], self.dot)
         # A file listing or a path reads one workspace's files, and no agent memory.
         self.files_only = bool(payload['scope'].get('path') or payload['scope'].get('all_files'))
 
@@ -137,7 +127,7 @@ class _Report:
         self._group('Workspaces', self.workspaces, ('workspaces',), empty='None added')
         rules_error = dict(self._errors(('eligibility',))).get('eligibility')
         for row in self.workspaces:
-            render_files(row, self.dot, name=self.names[id(row)], rules_error=rules_error)
+            render_files(row, self.dot, name=self.names[row['source_id']], rules_error=rules_error)
         if not self.files_only:
             self._group('Agent memory', self.connected, ('consent', 'discovery'), empty='None connected')
             self._unconnected()
@@ -158,7 +148,7 @@ class _Report:
         """One kind of source as aligned rows, then what could not be read about it; ``empty`` when it has neither."""
         if rows:
             term.panel(title, [line for row in rows for line in _source_rows(
-                row, self.names[id(row)], self.dot, verbose=self.verbose)], aligned_with=self.names.values(),
+                row, self.names[row['source_id']], self.dot, verbose=self.verbose)], aligned_with=self.names.values(),
                        stream=sys.stdout)
         else:
             term.section(title, stream=sys.stdout)

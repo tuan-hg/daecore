@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+from collections import Counter
 from typing import Any
 
 from daecore import term
@@ -21,6 +22,21 @@ def source_name(row, dot) -> str:
         return row['display_attribution']
     app = source_app(row)
     return app if row['display_attribution'] == app else f"{app} {dot} {row['display_attribution']}"
+
+
+def source_names(rows, dot) -> dict[str, str]:
+    """What a person calls each source, by its id. Names that would read alike get what tells them apart in a command:
+    a workspace its suffix, as `add` prints it, and agent memory its reference."""
+    from daecore.workspace.identity import qualified_name
+
+    names = {row['source_id']: source_name(row, dot) for row in rows}
+    taken = Counter(names.values())
+    for row in rows:
+        name = names[row['source_id']]
+        if taken[name] > 1:
+            names[row['source_id']] = (f"{name} {dot} {row['source_ref']}" if row['kind'] == 'native'
+                                       else qualified_name(name, row['workspace_id']))
+    return names
 
 
 def render_watcher(watcher, *, pending_unknown, title=None, stream=None):

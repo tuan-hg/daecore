@@ -150,7 +150,7 @@ def sources():
             ('native', 'claude', 'Atlas', 'claude:atlas@5e6f7a8b', 'consented', 200),
             ('native', 'codex', 'Codex', 'codex:global@9c0d1e2f', 'consented', 66),
             ('native', 'claude', 'Claude Code', 'claude:unregistered@08a8ee61', 'unconsented', None)]:
-        rows.append({'kind': kind, 'family': family, 'display_attribution': display, 'source_ref': ref,
+        rows.append({'kind': kind, 'family': family, 'display_attribution': display, 'source_ref': ref, 'source_id': ref,
                      'consent': consent, 'availability': 'available', 'paths': [f'/_/data/{ref.partition("@")[0]}'],
                      'lifecycle': 'available' if consent == 'unconsented' else 'current',
                      'enabled': 'disabled' if consent == 'unconsented' else 'enabled',

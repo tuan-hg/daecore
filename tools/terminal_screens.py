@@ -243,11 +243,12 @@ def _sources() -> None:
                  'repair': None, 'decisions': None, 'decisions_error': None}
 
     def workspace(name, files, passages, **more):
-        return {**connected, 'kind': 'corpus', 'family': 'workspace', 'display_attribution': name,
+        return {**connected, 'source_id': name, 'kind': 'corpus', 'family': 'workspace', 'display_attribution': name,
                 'searchable_files': files, 'indexed_count': passages, 'suggestions': {}, **more}
 
     def memory(family, name, count, **more):
-        return {**connected, 'kind': 'native', 'family': family, 'display_attribution': name, 'imported_count': count, **more}
+        return {**connected, 'source_id': f'{family}:{name}', 'kind': 'native', 'family': family,
+                'display_attribution': name, 'imported_count': count, **more}
 
     render_sources({'policy': {'automatic': True}, 'sections': {}, 'scope': {}, 'watcher': None, 'pending_unknown': False,
                     'complete': True, 'needs_action': True, 'sources': [

@@ -64,6 +64,11 @@ class NativeMemoryProvider:
             )
         return False
 
+    def named_workspace(self, source_ref: str) -> str | None:
+        """The workspace name a reference was minted with, or None for a source that had no workspace."""
+        name = source_ref.removeprefix(f'{self.family}:').rpartition('@')[0]
+        return name if name and name != 'unregistered' else None
+
     def source_ref(
         self,
         *,

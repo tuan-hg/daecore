@@ -6,6 +6,7 @@ from typing import Any
 
 from daecore import exit_codes
 from daecore.sync.result import LaneResult
+from daecore.sync.workspace_repair import workspace_repair
 
 
 def catch_up_all(*, refresh: Callable[[Any | None], int],
@@ -21,25 +22,6 @@ def catch_up_all(*, refresh: Callable[[Any | None], int],
     lanes.extend(_catch_up_workspaces(refresh, on_wait))
     lanes.extend(_catch_up_native())
     return lanes
-
-
-def _repair(detail: str, entry, registry) -> str | None:
-    """What clears a workspace's catch-up state: a sync again only where one can."""
-    from daecore.workspace.scope import display_label
-
-    if detail == 'current':
-        return None
-    if detail in {'index-fault', 'contract'}:
-        return 'daecore refresh --all'
-    if detail == 'missing':
-        return 'restore its folder, or run `daecore add <new folder>` if it moved'
-    if detail == 'inaccessible':
-        return 'give your account access to its folder, then run `daecore sync`'
-    if detail == 'removing':
-        return f'daecore remove {display_label(entry, registry)}'
-    if detail == 'incomplete':
-        return 'daecore sources -v'
-    return 'daecore sync'
 
 
 def _check_in_turn(serving, workspace, model, on_wait) -> str:
@@ -146,7 +128,7 @@ def _catch_up_workspaces(refresh: Callable[[Any | None], int],
             except Exception as exc:  # noqa: BLE001 - a failed workspace never suppresses its neighbors
                 detail = str(exc)
             lanes.append(LaneResult(lane_id=scope, family='corpus', source_ref=entry.source_ref, ok=detail == 'current',
-                                    detail=detail, repair=_repair(detail, entry, registry)))
+                                    detail=detail, repair=workspace_repair(detail, entry, registry)))
     return lanes
 
 
