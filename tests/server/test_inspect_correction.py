@@ -279,6 +279,34 @@ def test_a_check_the_undo_could_not_finish_leaves_the_view_unchecked(served, mon
     assert _view(tools, done['correction_id'])['undo'] == {'state': 'unchecked', 'note': str(raised)}
 
 
+def test_an_undo_that_cannot_check_every_file_in_time_changes_nothing(served, monkeypatch):
+    """The call's own deadline stops the check, wherever it is reading, before the service would end itself."""
+    import time
+
+    from daecore.request_deadline import REPLY_RESERVE
+    from daecore.server.tool_runtime import request_deadline
+    from daecore.storage.index import document_reads
+
+    def endless(conn, *_arguments, **_keywords):
+        conn.execute('WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM n) SELECT SUM(v) FROM n').fetchone()
+
+    tools, _base, store = served
+    old = store.remember('Use port 3001.').record
+    done = _correct(tools, 'replace', old.id, 'The port policy changed.', new_content='Use port 3002.')
+    read = document_reads.read_document_by_id
+    monkeypatch.setattr(document_reads, 'read_document_by_id', endless)
+    with request_deadline(time.perf_counter(), REPLY_RESERVE + 1.5):
+        stopped = _revert(tools, done['correction_id'])
+    assert stopped['error']['code'] == 'correction_isolation_unavailable' and stopped['error']['retryable']
+    assert 'nothing was changed' in stopped['error']['message'] and not store.get(old.id).is_current
+    with request_deadline(time.perf_counter(), REPLY_RESERVE + 1.5):
+        assert _view(tools, done['correction_id'])['undo'] == {'state': 'unchecked', 'note': stopped['error']['message']}
+
+    # With time to read every file, the same call undoes it.
+    monkeypatch.setattr(document_reads, 'read_document_by_id', read)
+    assert _revert(tools, done['correction_id'])['outcome'] == 'reverted' and store.get(old.id).is_current
+
+
 def test_frozen_update_reads_leave_the_reference_check_open(served):
     from types import SimpleNamespace
 

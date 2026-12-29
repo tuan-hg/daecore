@@ -1,0 +1,1 @@
+Fixed `revert_correction` running past its time limit when many files are indexed, which could end the Daecore service without saying whether the undo had happened. It now stops in time and changes nothing.

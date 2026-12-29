@@ -85,15 +85,22 @@ def test_documents_are_parsed_only_when_they_can_name_a_requested_memory(monkeyp
     assert parsed == [texts[0][4], texts[1][4]]
 
 
-def test_the_proof_keeps_the_call_s_deadline_and_has_no_clock_of_its_own(tmp_path, monkeypatch):
+def test_the_proof_stops_in_time_for_its_call_to_answer_and_has_no_clock_of_its_own(tmp_path):
     import time
+
+    from daecore.request_deadline import REPLY_RESERVE, RequestDeadline, bind_deadline
 
     store = SimpleNamespace(correction_index_path=tmp_path / 'index.db', database=object())
     # Outside a call nothing limits the proof's time.
     with dependencies.dependency_scope(store) as (_references, deadline):
         assert deadline is None
-    # Inside one, reading every source and the proof under the writer lock share the call's deadline.
-    call = SimpleNamespace(deadline_monotonic=time.monotonic() + 3600, active=True)
-    monkeypatch.setattr(dependencies, 'current_operation_context', lambda: call)
-    with dependencies.dependency_scope(store) as (_references, deadline):
-        assert deadline == call.deadline_monotonic
+    # Inside one, reading every source and the proof under the writer lock share the call's deadline, less the
+    # time its reply takes.
+    expected = time.monotonic() + 3600.0 - REPLY_RESERVE
+    with bind_deadline(RequestDeadline(time.perf_counter(), 3600.0)):
+        with dependencies.dependency_scope(store) as (_references, deadline):
+            assert deadline == pytest.approx(expected, abs=REPLY_RESERVE / 2)
+    with bind_deadline(RequestDeadline(time.perf_counter() - 3600.0, 3600.0)):
+        with pytest.raises(dependencies.CorrectionIsolationError) as stopped, dependencies.dependency_scope(store):
+            pytest.fail('a proof with no time left reached the writer lock')
+    assert (stopped.value.code, stopped.value.retryable) == ('correction_isolation_unavailable', True)

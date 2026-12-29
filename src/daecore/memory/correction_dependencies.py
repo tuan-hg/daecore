@@ -24,6 +24,7 @@ from daecore.memory.records.cancellation import dependency_commitments
 from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES, MemoryEventType
 from daecore.memory.records.correction_history import reference_fields as keys
 from daecore.operations.context import current_operation_context
+from daecore.request_deadline import wait_allowance
 from daecore.time_utils import format_time
 
 
@@ -44,13 +45,16 @@ class CorrectionIsolationError(ValueError):
 def require_proof_budget(deadline):
     context = current_operation_context()
     if (deadline is not None and time.monotonic() >= deadline) or context is not None and not context.active:
-        raise CorrectionIsolationError('The dependency check did not complete before its deadline; retry it.',
-                                       unavailable=True, retryable=True)
+        raise CorrectionIsolationError(
+            'Checking every indexed file for what relies on the replacement did not finish before the deadline, so '
+            'nothing was changed. Retry once; if it stops again, the index is too large to undo this in one call: '
+            'correct the memory instead.', unavailable=True, retryable=True)
 
 
-def _proof_deadline(context):
-    """The call's own deadline; a proof run outside a call has none."""
-    return context.deadline_monotonic if context is not None else None
+def _proof_deadline():
+    """When a proof must stop for its call to answer in time; one run outside a call has no limit."""
+    allowance = wait_allowance()
+    return None if allowance is None else time.monotonic() + allowance
 
 
 def _shortest_spelling(target_id):
@@ -124,7 +128,7 @@ def source_dependencies(texts, *, deadline):
 def source_view(texts):
     """A dependency proof over ``texts``, a source view's complete units, read once under the current call's
     deadline; the view is closed once read."""
-    deadline = _proof_deadline(current_operation_context())
+    deadline = _proof_deadline()
     with closing(texts) as units:
         references = source_dependencies(units, deadline=deadline)
     yield references, deadline
@@ -148,7 +152,7 @@ def _pinned_sources(store, *, wait_for_lease=True):
     from daecore.storage.index.generations.lease import GenerationLeaseHeldError, generation_lease
     from daecore.storage.index.pointer import index_exists
 
-    deadline = _proof_deadline(current_operation_context())
+    deadline = _proof_deadline()
     wait = 0.0
     if wait_for_lease:
         wait = SOURCE_LEASE_WAIT_SECONDS if deadline is None else min(SOURCE_LEASE_WAIT_SECONDS,
@@ -163,6 +167,7 @@ def _pinned_sources(store, *, wait_for_lease=True):
             except CorrectionIsolationError:
                 raise
             except Exception as exc:
+                require_proof_budget(deadline)  # A read the deadline stopped is no damaged snapshot.
                 # This read boundary cannot establish absence with an unreadable
                 # retained snapshot. No mutation has begun, and no text is omitted.
                 raise CorrectionIsolationError(
