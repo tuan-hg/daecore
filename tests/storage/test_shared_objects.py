@@ -181,6 +181,25 @@ def test_windows_within_one_hold_link_in_one_commit_or_none(catalog):
             catalog._conn.set_trace_callback(None)
 
 
+def test_other_writers_never_wait_for_the_references_to_be_read(catalog, monkeypatch):
+    from daecore.storage.index import shared_objects
+
+    monkeypatch.setattr(shared_objects, '_LINK_TURN_WINDOWS', 2)
+    with catalog.create_root() as source, catalog.create_root() as target:
+        payloads = [b'payload %d' % number for number in range(5)]
+        references, waiting = source.put(payloads), []
+
+        def slowly_read():
+            for reference in references:
+                waiting.append(catalog._conn.in_transaction)
+                yield [reference]
+            waiting.append(catalog._conn.in_transaction)
+
+        target.link_batches(slowly_read())
+        assert waiting == [False] * 6
+        assert target.read(references) == payloads
+
+
 def test_a_long_link_frees_the_catalog_between_holds(catalog, monkeypatch):
     """Other catalog writers wait at most 5 s, so a long copy commits in turns and pauses between them; a missing
     reference undoes only its own turn, and earlier turns stay with the root until it is collected."""

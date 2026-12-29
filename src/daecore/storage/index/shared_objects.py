@@ -31,7 +31,8 @@ from daecore.storage.index.errors import SchemaMismatchError
 BATCH_ROWS = 512
 # Linking a large index's references takes minutes, while other catalog writers wait at most 5 s for the write lock.
 # Windows therefore share one commit for at most the hold, then the lock stays free for longer than SQLite's
-# longest busy-retry step (100 ms), so a waiting writer gets its turn.
+# longest busy-retry step (100 ms), so a waiting writer gets its turn. One turn reads about 4 MB of references ahead.
+_LINK_TURN_WINDOWS = 256
 _LINK_HOLD_SECONDS = 1.0
 _LINK_YIELD_SECONDS = 0.15
 _COLLECTION_BYTES = 8 << 20
@@ -729,30 +730,36 @@ class Root:
         self.link_batches((references,))
 
     def link_batches(self, batches: Iterable[Iterable[bytes]]) -> None:
-        """Protect a descriptor's references, reading one bounded window at a time.
+        """Protect a descriptor's references, a bounded number of windows at a time.
 
-        Windows share a transaction for up to ``_LINK_HOLD_SECONDS``. A missing reference rolls back its own
-        transaction's links; links committed before it stay with the root until the root is collected, as with any
-        interrupted root.
+        The windows are read while others can write, because a read can be slow. A turn then links them in one
+        transaction of up to ``_LINK_HOLD_SECONDS``. A missing reference rolls back its own transaction's links; links
+        committed before it stay with the root until the root is collected, as with any interrupted root.
         """
         self._check()
         windows = (keys for keys in map(_reference_window, batches) if keys)
-        keys = next(windows, None)
-        while keys is not None:
-            with self._catalog._transaction() as conn:
-                release = time.monotonic() + _LINK_HOLD_SECONDS
-                while keys is not None:
-                    placeholders = ','.join('?' for _ in keys)
-                    count = conn.execute(f'SELECT count(*) FROM objects WHERE digest IN ({placeholders})', keys).fetchone()[0]
-                    if count != len(set(keys)):
-                        raise SchemaMismatchError('Shared retrieval payload is missing; rebuild the search index.')
-                    conn.execute('INSERT OR IGNORE INTO root_objects(root,digest) '
-                                 f'SELECT ?,digest FROM objects WHERE digest IN ({placeholders})', (self.identity, *keys))
-                    keys = next(windows, None)
-                    if time.monotonic() >= release:
-                        break
-            if keys is not None:
+        turn = list(islice(windows, _LINK_TURN_WINDOWS))
+        while turn:
+            linked = self._link_turn(turn)
+            turn = turn[linked:] or list(islice(windows, _LINK_TURN_WINDOWS))
+            if turn:
                 time.sleep(_LINK_YIELD_SECONDS)
+
+    def _link_turn(self, turn: list[list[bytes]]) -> int:
+        """Link windows in one transaction until its time is up, and return how many were linked."""
+        with self._catalog._transaction() as conn:
+            release, linked = time.monotonic() + _LINK_HOLD_SECONDS, 0
+            for keys in turn:
+                placeholders = ','.join('?' for _ in keys)
+                count = conn.execute(f'SELECT count(*) FROM objects WHERE digest IN ({placeholders})', keys).fetchone()[0]
+                if count != len(set(keys)):
+                    raise SchemaMismatchError('Shared retrieval payload is missing; rebuild the search index.')
+                conn.execute('INSERT OR IGNORE INTO root_objects(root,digest) '
+                             f'SELECT ?,digest FROM objects WHERE digest IN ({placeholders})', (self.identity, *keys))
+                linked += 1
+                if time.monotonic() >= release:
+                    break
+        return linked
 
     def read(self, references: Iterable[bytes]) -> list[bytes]:
         """Read a bounded batch in request order, refusing missing or corrupt bytes."""
