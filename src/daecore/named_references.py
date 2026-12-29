@@ -89,7 +89,8 @@ _FENCE = re.compile(r'^[ \t]*(?:>[ \t]?)*(?P<fence>`{3,}(?=[^`\n]*$)|~{3,}).*?'
 
 
 def _known_file(value: str) -> bool:
-    return value in _FILE_NAMES or PurePosixPath(value).suffix.lower() in _FILE_SUFFIXES
+    # Asked of every word: a path is taken apart only for one with a dot.
+    return value in _FILE_NAMES or '.' in value and PurePosixPath(value).suffix.lower() in _FILE_SUFFIXES
 
 
 def _selectors(value: str) -> list[tuple[int, int]]:
@@ -184,9 +185,9 @@ def _blank(value: str, pattern, group: int = 0) -> str:
 
 def _blank_globs_and_selectors(value: str) -> str:
     """Leave out patterns such as *.py, which name no one file, and what a test selector adds to its file."""
-    globs = [match.span() for match in _PATH_TOKEN.finditer(value)
-             if any(char in match.group() for char in '*?') and any(char in match.group() for char in './\\')]
-    value = _mask(value, globs)
+    if '*' in value or '?' in value:
+        value = _mask(value, [match.span() for match in _PATH_TOKEN.finditer(value)
+                              if any(char in match.group() for char in '*?') and any(char in match.group() for char in './\\')])
     return _mask(value, _selectors(value))
 
 
