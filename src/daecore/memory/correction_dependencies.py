@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import time
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from hashlib import sha256
 
 from daecore.documents.spelled_ids import MEMORY_SPELLING, decoded_text, shortest_spelling
@@ -44,9 +44,8 @@ def require_proof_budget(deadline):
     context = current_operation_context()
     if (deadline is not None and time.monotonic() >= deadline) or context is not None and not context.active:
         raise CorrectionIsolationError(
-            'Checking every indexed file for what relies on the replacement did not finish before the deadline, so '
-            'nothing was changed. Retry once; if it stops again, the index is too large to undo this in one call: '
-            'correct the memory instead.', unavailable=True, retryable=True)
+            'Checking what relies on the replacement did not finish before the deadline, so nothing was changed. '
+            'Retry once; if it stops again, correct the memory instead.', unavailable=True, retryable=True)
 
 
 def _proof_deadline():
@@ -117,6 +116,39 @@ def source_dependencies(texts, *, deadline):
     return references
 
 
+def _indexed_dependencies(connection, *, deadline):
+    """``source_dependencies`` over a pinned index, reading for each target only the documents that spell it."""
+    from daecore.storage.index.document_reads import document_texts_spelling
+
+    read = {}
+
+    def references(target):
+        spelling = shortest_spelling(target)
+        if spelling not in read:
+            with _whole_snapshot(deadline):
+                read[spelling] = source_dependencies(document_texts_spelling(connection, spelling), deadline=deadline)
+        return read[spelling](target)
+
+    return references
+
+
+@contextmanager
+def _whole_snapshot(deadline):
+    """Refuse the proof when the retained snapshot cannot be read whole."""
+    try:
+        yield
+    except CorrectionIsolationError:
+        raise
+    except Exception as exc:
+        require_proof_budget(deadline)  # A read the deadline stopped is no damaged snapshot.
+        # This read boundary cannot establish absence with an unreadable
+        # retained snapshot. No mutation has begun, and no text is omitted.
+        raise CorrectionIsolationError(
+            'The retained source snapshot could not be read completely; repair or rebuild the index first.',
+            unavailable=True,
+        ) from exc
+
+
 @contextmanager
 def source_view(texts):
     """A dependency proof over ``texts``, a source view's complete units, read once under the current call's
@@ -141,7 +173,7 @@ def _pinned_sources(store, *, wait_for_lease=True):
     A broken published pointer or unreadable retained document refuses the proof.
     """
     from daecore.storage.index.connections import open_db_readonly
-    from daecore.storage.index.document_reads import retained_document_texts
+    from daecore.storage.index.document_reads import require_whole_documents
     from daecore.storage.index.generations.lease import GenerationLeaseHeldError, generation_lease
     from daecore.storage.index.pointer import index_exists
 
@@ -151,22 +183,14 @@ def _pinned_sources(store, *, wait_for_lease=True):
         wait = SOURCE_LEASE_WAIT_SECONDS if deadline is None else min(SOURCE_LEASE_WAIT_SECONDS,
                                                                       max(0.0, deadline - time.monotonic()))
     try:
-        with generation_lease(store.correction_index_path, wait_seconds=wait):
+        with generation_lease(store.correction_index_path, wait_seconds=wait), ExitStack() as held:
             references = source_dependencies((), deadline=deadline)
-            try:
+            with _whole_snapshot(deadline):
                 if index_exists(store.correction_index_path):
-                    with closing(open_db_readonly(store.correction_index_path, allow_wal=True, require_current_schema=True, deadline=deadline)) as connection:
-                        references = source_dependencies(retained_document_texts(connection), deadline=deadline)
-            except CorrectionIsolationError:
-                raise
-            except Exception as exc:
-                require_proof_budget(deadline)  # A read the deadline stopped is no damaged snapshot.
-                # This read boundary cannot establish absence with an unreadable
-                # retained snapshot. No mutation has begun, and no text is omitted.
-                raise CorrectionIsolationError(
-                    'The retained source snapshot could not be read completely; repair or rebuild the index first.',
-                    unavailable=True,
-                ) from exc
+                    connection = held.enter_context(closing(open_db_readonly(
+                        store.correction_index_path, allow_wal=True, require_current_schema=True, deadline=deadline)))
+                    require_whole_documents(connection)
+                    references = _indexed_dependencies(connection, deadline=deadline)
             require_proof_budget(deadline)
             yield references, deadline
     except GenerationLeaseHeldError as exc:

@@ -80,6 +80,33 @@ def test_record_opening_uses_retained_parser_order_without_search_passages(conn,
     assert documents.read_record_opening(conn, doc_id, maximum=maximum) == expected
 
 
+def test_the_files_that_spell_a_memory_are_found_without_reading_the_others(conn):
+    from daecore.documents.spelled_ids import decoded_text, shortest_spelling
+
+    target, other = 'mem_' + '0123456789abcdef' * 4, 'mem_' + 'f' * 64
+    short = target[:20]
+    texts = [f'Use {short} here.\n', f'[a]({short.replace("_", "%5F")})\n', f'[a]({short.replace("_", "&#95;")})\n',
+             f'[a]({short.replace("_", chr(92) + "_")})\n', f'See {target} and {other}.\n', f'Only {other[:16]}.\n',
+             'mem_0123456 is too short.\n', 'No memory is named.\n']
+    for number, text in enumerate(texts):
+        _write(conn, _document(text, path=f'{number}.md'))
+    _write(conn, replace(_document(None, path='rows.jsonl'), record_units=('First', f'uses {short}')))
+
+    def spelling(memory):
+        found = list(documents.document_texts_spelling(conn, shortest_spelling(memory)))
+        every = [unit for unit in documents.retained_document_texts(conn)
+                 if any(shortest_spelling(memory) in decoded_text(text) for *_rest, text in [unit])]
+        named = {unit[1] for unit in every}
+        assert {unit[1] for unit in found} == named and set(every) <= set(found)
+        return named
+
+    assert (len(spelling(target)), len(spelling(other)), spelling('mem_' + 'e' * 64)) == (6, 2, set())
+    # The names follow the file: an edit that drops the memory, and a removal.
+    _write(conn, _document('Nothing now.\n', path='0.md'))
+    document_writers.delete_document(conn, 'ws-a', '1.md')
+    assert len(spelling(target)) == 4
+
+
 @pytest.mark.parametrize('at_once', [4, 1 << 18])
 def test_words_no_passage_holds_are_kept_with_the_file(conn, monkeypatch, at_once):
     monkeypatch.setattr(document_writers, '_CUT_CHARACTERS', at_once)

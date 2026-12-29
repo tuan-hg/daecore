@@ -126,3 +126,21 @@ def test_a_call_that_names_one_item_does_not_read_the_rest(statements, served):
     # A tool added later needs its own named call above, or a reason here why it has none.
     without_one = {'recall': 'ranks the whole index', 'recent_context': 'lists by time', 'health': 'counts everything'}
     assert {tool for tool, _ in calls.values()} | without_one.keys() >= set(served.tools) - set(write_audit_tools())
+
+
+def test_an_undo_reads_only_the_files_that_spell_the_memory(served):
+    """Undo must know every file that names the replacement, and most files name no memory at all."""
+    from daecore.documents.spelled_ids import shortest_spelling
+    from daecore.storage.index.document_reads import document_texts_spelling
+
+    plain = _remember(served, 'The plain note stands.')
+    _fill(served)
+    with closing(connections.open_db(served.base)) as conn:
+        _write(conn, WS, 'names.md', f'# Names\n\nSee {plain[:20]} for the note.\n')
+        conn.commit()
+        statements = []
+        conn.set_trace_callback(statements.append)
+        found = [text for *_, text in document_texts_spelling(conn, shortest_spelling(plain))]
+        conn.set_trace_callback(None)
+        assert len(found) == 1 and plain[:20] in found[0]
+        assert statements and all(_steps(conn, sql) < OTHERS for sql in statements if ' FROM ' in sql)

@@ -1,1 +1,1 @@
-Fixed `revert_correction` running past its time limit when many files are indexed, which could end the Daecore service without saying whether the undo had happened. It now stops in time and changes nothing.
+Fixed `revert_correction` running past its time limit when many files are indexed, which could end the Daecore service without saying whether the undo had happened. It now reads only the files that name the memory, and changes nothing if it still runs out of time.

@@ -325,31 +325,48 @@ def _record_document_texts(conn, document: StoredDocument) -> Iterator[tuple[str
     yield from record_dependency_texts(document.id, _record_units(conn, document.id))
 
 
+def require_whole_documents(conn) -> None:
+    """Refuse an index holding a passage without its document, which a read of its documents would leave out."""
+    if conn.execute(
+        'SELECT 1 FROM (SELECT DISTINCT workspace_id, source_path FROM chunks WHERE memory_id IS NULL) c '
+        'WHERE NOT EXISTS (SELECT 1 FROM documents d WHERE d.workspace_id=c.workspace_id '
+        'AND d.source_path=c.source_path) LIMIT 1',
+    ).fetchone():
+        raise ValueError('a retained source passage has no document')
+
+
 def retained_document_texts(conn) -> Iterator[tuple[str, str, StoredFormat, str, str]]:
     """Complete retained source units: unit ID, document ID, format, digest, text.
 
-    A passage without its document cannot be silently excluded. One SQL
-    snapshot and shared-payload lease cover the entire traversal, including
+    One SQL snapshot and shared-payload lease cover the entire traversal, including
     text documents whose exact body is stored independently of their passages.
     """
     with _one_snapshot(conn, protect_payloads=True):
-        if conn.execute(
-            'SELECT 1 FROM chunks c WHERE c.memory_id IS NULL AND NOT EXISTS ('
-            'SELECT 1 FROM documents d WHERE d.workspace_id=c.workspace_id '
-            'AND d.source_path=c.source_path) LIMIT 1',
-        ).fetchone():
-            raise ValueError('a retained source passage has no document')
-        from daecore.documents.record_units import text_dependency_texts
+        require_whole_documents(conn)
+        yield from _document_units(conn, 'SELECT id FROM documents ORDER BY id')
 
-        for (identity,) in conn.execute('SELECT id FROM documents ORDER BY id'):
-            # A text document's links count too: a native hyperlink keeps its destination outside the text.
-            document = read_document_by_id(conn, identity, include_text=True)
-            if document is None or document.format != 'records' and document.text is None:
-                raise ValueError('a retained source could not be read completely')
-            units = (_record_document_texts(conn, document) if document.format == 'records'
-                     else text_dependency_texts(document.id, document.text, document.links))
-            for unit, digest, text in units:
-                yield unit, document.id, document.format, digest, text
+
+def document_texts_spelling(conn, spelling: str) -> Iterator[tuple[str, str, StoredFormat, str, str]]:
+    """``retained_document_texts`` of the documents alone that spell a memory ID starting with ``spelling``."""
+    with _one_snapshot(conn, protect_payloads=True):
+        # 'g' follows every hexadecimal digit, so the range ends after every longer spelling.
+        yield from _document_units(
+            conn, 'SELECT DISTINCT document_id FROM document_memory_names WHERE spelling >= ? AND spelling < ? '
+            'ORDER BY document_id', (spelling, spelling + 'g'))
+
+
+def _document_units(conn, identities: str, params: tuple = ()) -> Iterator[tuple[str, str, StoredFormat, str, str]]:
+    from daecore.documents.record_units import text_dependency_texts
+
+    for (identity,) in conn.execute(identities, params):
+        # A text document's links count too: a native hyperlink keeps its destination outside the text.
+        document = read_document_by_id(conn, identity, include_text=True)
+        if document is None or document.format != 'records' and document.text is None:
+            raise ValueError('a retained source could not be read completely')
+        units = (_record_document_texts(conn, document) if document.format == 'records'
+                 else text_dependency_texts(document.id, document.text, document.links))
+        for unit, digest, text in units:
+            yield unit, document.id, document.format, digest, text
 
 
 def read_document(
@@ -458,6 +475,7 @@ __all__ = [
     'document_links_of',
     'document_membership',
     'document_payload_membership',
+    'document_texts_spelling',
     'entry_from_row',
     'link_from_row',
     'member_place',
@@ -469,5 +487,6 @@ __all__ = [
     'read_document_link_prefixes',
     'read_document_text',
     'read_record_opening',
+    'require_whole_documents',
     'retained_document_texts',
 ]
