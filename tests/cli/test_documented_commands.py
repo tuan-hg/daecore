@@ -1,5 +1,5 @@
-"""The documentation names only commands and options the CLI has, lists every host guide and every agent tool, gives
-agents one setup prompt and marks collapsed sections."""
+"""The documentation names only commands and options the CLI has, lists every host guide and every agent tool, and
+marks collapsed sections."""
 from __future__ import annotations
 
 import re
@@ -138,17 +138,6 @@ def test_every_host_guide_follows_the_shared_layout():
         assert headings[-3] == 'Troubleshooting', (path.name, headings)
         assert headings[-2].startswith('Remove Daecore from '), (path.name, headings)
         assert headings[-1] == 'Related pages', (path.name, headings)
-
-
-_SETUP_PROMPT = re.compile(r'^```text\n(Install and set up Daecore.*?)^```', re.MULTILINE | re.DOTALL)
-
-
-def test_the_readme_and_install_guide_give_agents_the_same_setup_prompt():
-    """Readers copy the agent setup prompt from either page, so a change to one copy must reach the other."""
-    readme, guide = (_SETUP_PROMPT.findall((ROOT / name).read_text(encoding='utf-8'))
-                          for name in ('README.md', 'docs/install.md'))
-    assert len(readme) == 1
-    assert guide == readme
 
 
 _CLOSED_SECTION = re.compile(r'<details(?![^>]*\bopen\b)[^>]*>\s*<summary>(.*?)</summary>', re.DOTALL)

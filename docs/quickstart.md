@@ -41,8 +41,8 @@ irm https://raw.githubusercontent.com/tuan-hg/daecore/main/install.ps1 | iex
 Then open a new terminal and continue with `daecore setup` in step 2.
 
 To install uv or pipx yourself, see
-[other ways to install](install.md#other-ways-to-install). An agent or a script
-can also [do the setup for you](install.md#agent-assisted-and-unattended-setup).
+[other ways to install](install.md#other-ways-to-install). A script can use
+[unattended setup](install.md#unattended-setup).
 
 ## 2. Install the release and run setup
 

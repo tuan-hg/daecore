@@ -1,10 +1,10 @@
 # Installing, updating and removing
 
 The [quickstart](quickstart.md) installs Daecore with one command. This guide
-covers the other ways to install it, setup by an agent or a script, updates,
-switching installers and removal.
+covers the other ways to install it, setup from a script, updates, switching
+installers and removal.
 
-**On this page:** [Other ways to install](#other-ways-to-install) · [Agent or script](#agent-assisted-and-unattended-setup) · [Updating](#updating) · [Switching installers](#switching-installers) · [Uninstalling](#uninstalling)
+**On this page:** [Other ways to install](#other-ways-to-install) · [Unattended setup](#unattended-setup) · [Updating](#updating) · [Switching installers](#switching-installers) · [Uninstalling](#uninstalling)
 
 ## Other ways to install
 
@@ -54,35 +54,13 @@ methods and PATH problems.
 
 Then [install the release and run setup](quickstart.md#2-install-the-release-and-run-setup).
 
-## Agent-assisted and unattended setup
+<a name="agent-assisted-and-unattended-setup"></a>
 
-An agent that can run local commands can help with installation. Paste:
+## Unattended setup
 
-```text
-Install and set up Daecore (https://github.com/tuan-hg/daecore) on this
-machine. Daecore is a local memory that my AI agents share. Follow its
-quickstart, and these steps where they say more:
-https://raw.githubusercontent.com/tuan-hg/daecore/main/docs/quickstart.md
-
-1. Skip this step if `daecore --version` works. Otherwise install the
-   `daecore` command as the quickstart describes, with uv unless I already
-   use pipx. If your shell then cannot find `daecore`, its PATH is stale:
-   run the command by its full path, and do not install it again.
-2. Ask me which supported agents to connect (`daecore setup --help` lists them),
-   tell me what setup will change, and wait for my approval.
-3. Run setup with one `--host` per agent, such as
-   `daecore setup --host claude --host codex --yes`. Leave memory sync
-   and workspaces for me to decide later.
-4. Setup downloads large models, so give it a long timeout. If it is cut
-   off or does not finish, do what any `fix:` line says and run the same
-   command again; it continues from the steps that finished.
-5. Report whether setup ended with "Ready on this device", and any check
-   that did not pass. Then tell me to start a new session in each connected
-   agent and ask it to call Daecore's `health` tool.
-```
-
-Your agent's approval and sandbox rules still apply. For a script or an agent
-running tools, this approves setup for the agents it detects:
+Setup asks which agents to connect and shows what it will change, so run it yourself
+when you can. A script cannot answer those questions. This command approves setup for
+every agent app that Daecore detects:
 
 ```bash
 daecore setup --host detected --yes
