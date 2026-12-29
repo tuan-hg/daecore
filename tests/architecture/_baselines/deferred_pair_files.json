@@ -101,6 +101,7 @@
   "retrieval/build/build_plan.py",
   "retrieval/build/precommit.py",
   "retrieval/build/source_selection.py",
+  "retrieval/build/workspaces.py",
   "retrieval/name_history.py",
   "retrieval/name_scan.py",
   "retrieval/rebuild.py",
@@ -201,6 +202,8 @@
   "workspace/config_transaction.py",
   "workspace/files.py",
   "workspace/intake.py",
+  "workspace/intake_settings.py",
+  "workspace/moved_folder.py",
   "workspace/project_membership.py",
   "workspace/settings_writes.py"
  ],

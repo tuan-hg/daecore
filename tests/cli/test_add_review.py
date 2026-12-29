@@ -81,7 +81,7 @@ def test_document_review_key_binds_the_displayed_lines_and_build(tmp_path, monke
 def test_add_review_previews_native_copies_without_decoding_and_yes_skips_review(tmp_path, monkeypatch, capsys):
     from daecore.config import authority_config_path
     from daecore.document_extraction.session import ExtractionSession
-    from daecore.workspace import intake
+    from daecore.workspace import intake_review
 
     root = tmp_path / 'papers'
     root.mkdir()
@@ -96,7 +96,7 @@ def test_add_review_previews_native_copies_without_decoding_and_yes_skips_review
     assert 'only for exact copies' in output and 'daecore sources --review' in output
     assert not load_registry().workspaces
     # A noninteractive registration never measures even an obviously flagged text.
-    monkeypatch.setattr(intake, 'review_intake', lambda *_: pytest.fail('unexpected preview'))
+    monkeypatch.setattr(intake_review, 'review_intake', lambda *_: pytest.fail('unexpected preview'))
     second = tmp_path / 'text'
     make_workspace(second, doc_name='short.md', body='A short note.')
     assert add_folder(second) == exit_codes.OK
@@ -132,21 +132,21 @@ def test_saved_review_lines_only_remove_flagged_files(tmp_path, monkeypatch, cap
 
 
 def test_add_refuses_to_save_when_the_excluded_listing_changed_during_review(tmp_path, monkeypatch, capsys):
-    from daecore.workspace import intake
+    from daecore.workspace import intake_review
 
     root = tmp_path / 'review'
     root.mkdir()
     (root / 'draft.md').write_text('Short draft.')
     guide = root / 'guide.md'
     guide.write_text('The team reviews the release instructions before every build. ' * 10)
-    inspect = intake.review_intake
+    inspect = intake_review.review_intake
 
     def lose_guide(*args):
         report = inspect(*args)
         guide.unlink()
         return report
 
-    monkeypatch.setattr(intake, 'review_intake', lose_guide)
+    monkeypatch.setattr(intake_review, 'review_intake', lose_guide)
     monkeypatch.setattr(sys.stdin, 'isatty', lambda: True)
     monkeypatch.setattr('builtins.input', lambda *_: 'n')
     with model_free_release_stack():
@@ -238,12 +238,12 @@ def test_add_that_is_not_approved_adds_nothing(tmp_path, monkeypatch, capsys, st
 def test_the_review_shows_a_row_only_for_what_the_look_found(tmp_path, monkeypatch, capsys, found):
     """A look that finds nothing adds no row before the question; files it could not check show under their own
     label, never as suggestions."""
-    from daecore.workspace import intake
+    from daecore.workspace import intake_review
 
     root = tmp_path / 'repo-review'
     make_workspace(root, doc_name='guide.md', body='# Guide\n\n' + 'The team reviews these steps before every release. ' * 8)
     looked = []
-    real = intake.review_intake
+    real = intake_review.review_intake
 
     def look(*args):
         report = real(*args)
@@ -252,7 +252,7 @@ def test_the_review_shows_a_row_only_for_what_the_look_found(tmp_path, monkeypat
             report['unexamined'] = 2
         return report
 
-    monkeypatch.setattr(intake, 'review_intake', look)
+    monkeypatch.setattr(intake_review, 'review_intake', look)
     monkeypatch.setattr(sys, 'stdin', SimpleNamespace(isatty=lambda: True))
     monkeypatch.setattr('builtins.input', lambda *_: 'n')
     assert cmd_add(SimpleNamespace(path=str(root), yes=False)) == exit_codes.FAILED
@@ -264,12 +264,12 @@ def test_the_review_shows_a_row_only_for_what_the_look_found(tmp_path, monkeypat
 
 def test_an_interactive_preview_shows_the_plan_without_reading_the_files(tmp_path, monkeypatch, capsys):
     """`--dry-run` answers with the review's short summary and never measures the files, even at a terminal."""
-    from daecore.workspace import intake
+    from daecore.workspace import intake_review
 
     root = tmp_path / 'repo-preview'
     make_workspace(root, doc_name='guide.md', body='# Guide\n\nThe team reviews these steps before every release.\n')
     monkeypatch.setattr(sys, 'stdin', SimpleNamespace(isatty=lambda: True))
-    monkeypatch.setattr(intake, 'review_intake', lambda *_: pytest.fail('a preview measured the files'))
+    monkeypatch.setattr(intake_review, 'review_intake', lambda *_: pytest.fail('a preview measured the files'))
     assert cmd_add(SimpleNamespace(path=str(root), yes=False, dry_run=True)) == exit_codes.OK
     out = capsys.readouterr().out
     assert 'Files 1 to index' in ' '.join(out.split()) and 'Suggestions' not in out

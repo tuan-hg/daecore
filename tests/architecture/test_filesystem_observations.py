@@ -18,7 +18,7 @@ SAFETY_OWNERS = (
     'memory/canonical/', 'memory/store.py', 'memory/forget.py',
     'memory/native_import/', 'memory/assurance_provider.py',
     'operations/rollback_snapshot.py', 'operations/tree_snapshot.py', 'security/key_material/', 'security/posture.py',
-    'workspace/registry.py', 'workspace/recovery.py', 'workspace/reattach.py', 'workspace/intake.py',
+    'workspace/registry.py', 'workspace/recovery.py', 'workspace/reattach.py', 'workspace/intake', 'workspace/moved_folder.py',
     'retrieval/build/', 'retrieval/assurance_provider/', 'retrieval/rebuild.py',
     'retrieval/workspace_resolution.py', 'retrieval/watch_specs.py', 'parsers/__init__.py',
     'daemon/activation.py', 'daemon/candidate_checks.py', 'daemon/update/', 'daemon/release_notices.py',

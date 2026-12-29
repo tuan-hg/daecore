@@ -14,7 +14,7 @@ from daecore.config import Config
 from daecore.retrieval.build import candidate_start
 from daecore.retrieval.build.candidate_start import CandidateRequest, LedgerStart
 from daecore.retrieval.build.loss_checks import EmptyRebuildError, LossNotProven
-from daecore.retrieval.build.workspaces import CandidateWorkspace
+from daecore.retrieval.build.workspaces import CandidateWorkspace, WorkspaceApproval
 from daecore.retrieval.index_state import derived_index_artifacts_exist, memory_only_index_exists
 
 if TYPE_CHECKING:
@@ -190,7 +190,6 @@ class _PlanInputs:
         """Return each workspace under its current policy and the approvals given for them. When a build is approved, a
         workspace without an approval joins ``unavailable``; one listed there is taken without a config."""
         from daecore.config import resolve_workspace_policy
-        from daecore.workspace.intake import WorkspaceApproval
 
         workspaces, selections = [], {}
         for key in workspace_ids:

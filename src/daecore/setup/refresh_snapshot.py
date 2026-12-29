@@ -14,7 +14,12 @@ from daecore import exception_text
 from daecore._atomic_file import atomic_write_bytes
 from daecore.operation_files.work_area import WorkArea
 from daecore.paths import home
-from daecore.retrieval.build.workspaces import Approval, CandidateWorkspace, check_approval
+from daecore.retrieval.build.workspaces import (
+    Approval,
+    CandidateWorkspace,
+    WorkspaceApproval,
+    check_approval,
+)
 from daecore.subprocesses import python_module_command, run_captured
 
 
@@ -48,7 +53,6 @@ def _registry_from_payload(payload: dict[str, Any]):
 def _resolve_request(request_path: Path, output_root: Path) -> None:
     """Export the approved membership without opening its documents."""
     from daecore.config import config_from_authority, resolve_workspace_policy
-    from daecore.workspace.intake import WorkspaceApproval
 
     request = json.loads(request_path.read_text(encoding='utf-8'))
     registry = _registry_from_payload(request['registry'])
@@ -225,7 +229,6 @@ def _load_frozen_refresh_inputs(
     root = manifest_path.parent
     configs: dict[str, Any] = {}
     from daecore.config import parse_authority_document
-    from daecore.workspace.intake import WorkspaceApproval
 
     authority_text = manifest.get('authority')
     if not isinstance(authority_text, str):

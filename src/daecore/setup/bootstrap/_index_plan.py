@@ -134,7 +134,7 @@ def index_review(plan) -> tuple[str, ...]:
 
 def _workspace_review(entry, approved, authority) -> list[str]:
     from daecore.config import resolve_workspace_policy
-    from daecore.workspace.intake import intake_review_lines, review_intake
+    from daecore.workspace.intake_review import intake_review_lines, review_intake
 
     if not approved.selection.files:
         return []

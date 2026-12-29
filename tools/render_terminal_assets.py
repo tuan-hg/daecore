@@ -110,7 +110,7 @@ def record_ingestion(sample: dict, columns: int) -> list[tuple[str, int]]:
     plan is typed here, with the recorded counts."""
     from types import SimpleNamespace
 
-    from daecore.cli.commands import add as command
+    from daecore.cli.commands import add_screen
 
     recording = Recording('daecore add "C:/projects/cedar"', columns)
     stream, files, passages = recording.stream, sample['files'], sample['passages']
@@ -123,12 +123,12 @@ def record_ingestion(sample: dict, columns: int) -> list[tuple[str, int]]:
     # A historical rebuild is not a first-add benchmark. Keep timing
     # out of this illustration rather than inventing a faster result.
     with (patch('daecore.term.lifecycle.fmt_secs', return_value=''), patch('daecore.term.running.fmt_clock', return_value=''),
-          command._flow(SimpleNamespace(), root, False, stream) as flow):
+          add_screen.add_flow(root, False, stream) as flow):
         for kind, label in (('preflight', 'Reading the folder'), ('resolved', 'Checking its files')):
             flow.stage(kind, label, detail=root)
             recording.run([ProgressEvent(label, note=root)] * 4, 180)
-        command._render_plan(plan, {'agent_memory': command._agent_memory_note()}, stream, report)
-        command._ask(plan, report, flow, stream, assume_yes=False, input_fn=recording.answer)
+        add_screen.render_plan(plan, stream, report)
+        add_screen.Question(stream, assume_yes=False, input_fn=recording.answer).ask(flow, plan, report)
         flow.stage('apply', 'Adding the workspace', detail='cedar', settled='Workspace added')
         flow.stage('verify', 'Indexing its files', detail='cedar')
         recording.run(found(files, 6), 160)

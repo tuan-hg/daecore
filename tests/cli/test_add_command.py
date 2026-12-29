@@ -35,7 +35,7 @@ def test_public_intake_preview_never_provisions_or_runs_recovery(tmp_path, monke
 
     for target in ('daecore.workspace.config_transaction.recover_config_transaction',
                    'daecore.workspace.reattach.recover_reattach',
-                   'daecore.workspace.intake.perform_workspace_intake',
+                   'daecore.workspace.intake_settings.perform_workspace_intake',
                    'daecore.retrieval.rebuild.rebuild_index',
                    'daecore.retrieval.embedders.make_embedder',
                    'daecore.cli.dispatch._maybe_capture_drift', 'daecore.cli.dispatch._maybe_release_notice'):

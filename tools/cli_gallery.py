@@ -325,7 +325,7 @@ def prompts():
 def add():
     """`daecore add` at a terminal: the short review, its one question answered, the build's result line for the
     new workspace, then the verdict. The plan is typed here; the screen is the command's own."""
-    from daecore.cli.commands import add as command
+    from daecore.cli.commands import add_screen
     from daecore.retrieval.build.workspace_progress import WorkspaceProgress
     from daecore.retrieval.ledger_comparison import SweepResult
 
@@ -333,10 +333,10 @@ def add():
     plan = SimpleNamespace(entry=SimpleNamespace(display_name='atlas', workspace_id='ws-0a1b2c3d', git_remote=None),
                            registry=SimpleNamespace(workspaces=()), is_update=False, document_count=124)
     report = {'groups': [], 'copies_only': 0, 'unexamined': 0, 'not_fully_compared': []}
-    with command._flow(SimpleNamespace(), root, False, sys.stdout) as flow:
+    with add_screen.add_flow(root, False, sys.stdout) as flow:
         flow.stage('resolved', 'Checking its files', detail=root)
-        command._render_plan(plan, {'agent_memory': command._agent_memory_note()}, sys.stdout, report)
-        command._ask(plan, report, flow, sys.stdout, assume_yes=False, input_fn=_answer_yes)
+        add_screen.render_plan(plan, sys.stdout, report)
+        add_screen.Question(sys.stdout, assume_yes=False, input_fn=_answer_yes).ask(flow, plan, report)
         flow.stage('apply', 'Adding the workspace', detail='atlas', settled='Workspace added')
         flow.stage('verify', 'Indexing its files', detail='atlas')
         with WorkspaceProgress('atlas', 1, 1, root, stream=sys.stdout) as watch:
@@ -354,15 +354,15 @@ def add():
 def add_moved():
     """`daecore add` on a folder that holds the files of a workspace whose own folder is gone: what it recognized,
     its question and the move's verdict."""
-    from daecore.cli.commands import add as command
+    from daecore.cli.commands import add_screen
     from daecore.workspace.reattach import Likeness, ReattachPlan
 
     old, new = r'C:\Users\person\atlas', r'E:\work\atlas'
     plan = ReattachPlan('ws-0a1b2c3d', 'atlas', old, new, {}, {}, (), Likeness(121, 124))
-    with command._flow(SimpleNamespace(), new, False, sys.stdout) as flow:
+    with add_screen.add_flow(new, False, sys.stdout) as flow:
         flow.stage('resolved', 'Checking its files', detail=new)
-        command._render_plan(plan, {}, sys.stdout)
-        command._ask(plan, None, flow, sys.stdout, assume_yes=False, input_fn=_answer_yes)
+        add_screen.render_plan(plan, sys.stdout)
+        add_screen.Question(sys.stdout, assume_yes=False, input_fn=_answer_yes).ask(flow, plan, None)
         flow.stage('apply', 'Moving the workspace', detail=new)
         flow.finish('ready', detail=f'it now lives at {new} (986 passages)')
 

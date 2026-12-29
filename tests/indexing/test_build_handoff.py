@@ -186,8 +186,7 @@ def test_a_published_build_clears_only_the_watcher_pauses_it_repaired(tmp_path, 
 def test_empty_publication_requires_the_override_in_each_build_mode(tmp_path, monkeypatch, mode):
     from daecore.config import load_authority_document, resolve_workspace_policy
     from daecore.retrieval.build.loss_checks import EmptyRebuildError
-    from daecore.retrieval.build.workspaces import CandidateWorkspace
-    from daecore.workspace.intake import WorkspaceApproval
+    from daecore.retrieval.build.workspaces import CandidateWorkspace, WorkspaceApproval
 
     config = _project(tmp_path)
     registry = load_registry()
@@ -260,8 +259,11 @@ def test_a_refresh_the_settings_require_starts_cold_unless_it_continues_a_stoppe
 
 def test_maintenance_rechecks_the_approved_rules_after_its_precommit_hook(tmp_path):
     from daecore.config import load_authority_document, resolve_workspace_policy
-    from daecore.retrieval.build.workspaces import ApprovalStale, CandidateWorkspace
-    from daecore.workspace.intake import WorkspaceApproval
+    from daecore.retrieval.build.workspaces import (
+        ApprovalStale,
+        CandidateWorkspace,
+        WorkspaceApproval,
+    )
 
     config = _project(tmp_path)
     from tests._helpers.git import run_git
@@ -351,8 +353,11 @@ def test_a_scoped_request_selects_the_predecessor_after_it_acquires_the_lease(tm
 
 def test_an_approval_from_another_root_cannot_authorize_a_build(tmp_path):
     from daecore.config import load_authority_document, resolve_workspace_policy
-    from daecore.retrieval.build.workspaces import ApprovalStale, CandidateWorkspace
-    from daecore.workspace.intake import WorkspaceApproval
+    from daecore.retrieval.build.workspaces import (
+        ApprovalStale,
+        CandidateWorkspace,
+        WorkspaceApproval,
+    )
 
     config = _project(tmp_path)
     other = tmp_path / 'other'
@@ -372,8 +377,7 @@ def test_an_approval_from_another_root_cannot_authorize_a_build(tmp_path):
 
 def test_an_approved_build_leaves_a_workspace_without_an_approval_as_it_is(tmp_path):
     from daecore.config import load_authority_document, resolve_workspace_policy
-    from daecore.retrieval.build.workspaces import CandidateWorkspace
-    from daecore.workspace.intake import WorkspaceApproval
+    from daecore.retrieval.build.workspaces import CandidateWorkspace, WorkspaceApproval
     from tests.indexing.test_ledger_candidate import _passage_ids
 
     config = _project(tmp_path)

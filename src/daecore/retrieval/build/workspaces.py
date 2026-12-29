@@ -79,7 +79,7 @@ class Approval:
     @classmethod
     def listed(cls, policy, survey) -> Approval:
         """The approval of what ``survey``, a look under ``policy``, lists."""
-        return cls(policy.policy_hash, tuple(sorted(tuple(item) for item in survey.ignore_files)),
+        return cls(policy.policy_hash, _ignore_evidence(survey),
                    {key: (seen.lane, seen.source_name, seen.spelling, survey.selectors.get(key, ()))
                     for key, seen in survey.files.items()},
                    dict(survey.declared_matches), dict(survey.anchors))
@@ -113,27 +113,66 @@ class Approval:
         return hashlib.sha256(canonical_json(self.export()).encode('utf-8')).hexdigest()
 
 
+@dataclass(frozen=True)
+class WorkspaceApproval:
+    """An approved listing bound to the registration and directory that supplied it."""
+
+    workspace_id: str
+    root_path: str
+    root_identity: str
+    selection: Approval
+
+    @classmethod
+    def listed(cls, workspace: CandidateWorkspace) -> WorkspaceApproval:
+        from daecore.workspace.filesystem import root_identity
+
+        identity = root_identity(workspace.root)
+        survey = workspace.survey()
+        if not survey.complete or not identity or root_identity(workspace.root) != identity:
+            raise ApprovalStale(f'{workspace.workspace_id}: cannot approve an incomplete or changing workspace')
+        return cls(workspace.workspace_id, workspace.entry.root_path, identity, Approval.listed(workspace.policy, survey))
+
+    def validate(self, entry) -> None:
+        from daecore.workspace.filesystem import root_identity
+        from daecore.workspace.identity import root_key
+
+        same = (entry is not None and self.workspace_id == entry.workspace_id
+                and root_key(self.root_path) == root_key(entry.root_path))
+        if not same or root_identity(Path(entry.root_path)) != self.root_identity:
+            raise ApprovalStale('approved workspace identity does not match its registry entry')
+
+
 def _restored_ignore_files(listed: list) -> tuple:
     ignores = tuple((path, local, digest) for path, local, digest in listed)
-    if not all(isinstance(path, str) and type(local) is bool and (digest is None or is_sha256(digest))
-               for path, local, digest in ignores):
+    if not all(_is_ignore_file(*item) for item in ignores):
         raise ValueError('invalid ignore file')
     return ignores
 
 
+def _is_ignore_file(path, local, digest) -> bool:
+    return isinstance(path, str) and type(local) is bool and (digest is None or is_sha256(digest))
+
+
 def _restored_anchors(listed: dict, matches: dict) -> dict:
     anchors = {name: (path, kind) for name, (path, kind) in listed.items()}
-    counted = all(type(n) is int and n >= 0 and name in anchors for name, n in matches.items())
-    if not counted or not all(isinstance(path, str) and kind in ('file', 'folder', 'missing', 'unlistable')
-                              for path, kind in anchors.values()):
+    known = all(_is_anchor(*anchor) for anchor in anchors.values())
+    if not known or not all(name in anchors and _is_count(n) for name, n in matches.items()):
         raise ValueError('invalid declaration')
     return anchors
+
+
+def _is_anchor(path, kind) -> bool:
+    return isinstance(path, str) and kind in ('file', 'folder', 'missing', 'unlistable')
+
+
+def _is_count(value) -> bool:
+    return type(value) is int and value >= 0
 
 
 def _restored_files(listed: dict, matches: dict) -> dict:
     files = {}
     for key, (lane, owner, spelling, selectors) in listed.items():
-        if not isinstance(selectors, list) or any(name not in matches for name in selectors):
+        if not isinstance(selectors, list) or not all(name in matches for name in selectors):
             raise ValueError('invalid selecting declarations')
         if not _inside_workspace(key) or not _is_selection(lane, owner, spelling, selectors):
             raise ValueError('invalid file selection')
@@ -156,22 +195,33 @@ def check_approval(workspace: CandidateWorkspace, approval: Approval):
     """Look at the workspace again, reading no file, and raise ``ApprovalStale`` unless the approval still describes
     it; return the look."""
     survey = workspace.survey()
-    faults = []
-    if '.' in survey.inaccessible:
-        faults.append('its folder cannot be listed')
-    if approval.policy_sha256 != workspace.policy.policy_hash:
-        faults.append('its rules changed')
-    if tuple(sorted(tuple(item) for item in survey.ignore_files)) != approval.ignore_files:
-        faults.append('an ignore file changed')
-    # A file another declaration now owns is built under its owner now, as any build would build it.
-    faults += [f'declaration {name!r} selects no file now' for name, count in approval.declared_matches.items()
-               if count and not survey.declared_matches.get(name) and name not in survey.unlisted_declarations
-               and not survey.missing_file_anchor(name, approval.anchors)]
-    if faults:
+    if faults := [*_rule_faults(workspace, approval, survey), *_emptied_declarations(approval, survey)]:
         more = f' (and {len(faults) - 5} more)' if len(faults) > 5 else ''
         raise ApprovalStale(f'the approval of {workspace.workspace_id} no longer describes it: '
                             f'{"; ".join(faults[:5])}{more}')
     return survey
 
 
-__all__ = ['Approval', 'ApprovalStale', 'CandidateWorkspace', 'check_approval']
+def _rule_faults(workspace: CandidateWorkspace, approval: Approval, survey):
+    if '.' in survey.inaccessible:
+        yield 'its folder cannot be listed'
+    if approval.policy_sha256 != workspace.policy.policy_hash:
+        yield 'its rules changed'
+    if _ignore_evidence(survey) != approval.ignore_files:
+        yield 'an ignore file changed'
+
+
+def _emptied_declarations(approval: Approval, survey):
+    """The declarations that selected files and select none now. A file another declaration now owns is built under
+    its owner now, as any build would build it."""
+    for name in (name for name, count in approval.declared_matches.items() if count):
+        selects = survey.declared_matches.get(name) or name in survey.unlisted_declarations
+        if not selects and not survey.missing_file_anchor(name, approval.anchors):
+            yield f'declaration {name!r} selects no file now'
+
+
+def _ignore_evidence(survey) -> tuple:
+    return tuple(sorted(tuple(item) for item in survey.ignore_files))
+
+
+__all__ = ['Approval', 'ApprovalStale', 'CandidateWorkspace', 'WorkspaceApproval', 'check_approval']

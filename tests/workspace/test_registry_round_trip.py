@@ -46,15 +46,13 @@ def test_invalid_serialized_registry_cannot_replace_valid_state(monkeypatch):
 
 def test_multiline_evidence_selector_stays_inside_its_authority_comment(tmp_path):
     import tomllib
-    from types import SimpleNamespace
 
-    from daecore.workspace.intake import preview_workspace_intake
+    from daecore.config import packaged_authority_template_bytes
+    from daecore.workspace.intake_settings import with_workspace_section
 
     entry = _entry(name='repo\n#[injected]\r\x1b', root=str(tmp_path / 'source'))
-    rendered = preview_workspace_intake(
-        entry, declared_config=SimpleNamespace(sources=(), discovery=None),
-        registry=Registry(workspaces=(entry,)), ignore_patterns=(),
-    ).payload.decode('utf-8')
+    rendered = with_workspace_section(
+        packaged_authority_template_bytes(), entry, Registry(workspaces=(entry,))).decode('utf-8')
     payload = tomllib.loads(rendered)
     assert set(payload['workspace']) == {entry.workspace_id}
     assert f'# Evidence: daecore sources --workspace {entry.workspace_id}' in rendered
