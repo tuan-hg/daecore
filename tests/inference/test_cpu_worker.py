@@ -7,14 +7,19 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import time
+from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 import pytest
 
+from daecore import read_posture
 from daecore.inference import execution
 from daecore.inference.sessions import model_worker as worker
 from daecore.inference.sessions import worker_process
+from daecore.inference.sessions.locked_session import LockedSession
 from tests._helpers.model_memory import held_sessions, wait_until_released
 from tests._helpers.model_queue import busy_model_queue
 
@@ -159,3 +164,173 @@ def test_a_cpu_call_waits_its_turn_without_spending_its_watchdog(counting_model)
     finally:
         session.close()
         warm.close()
+
+
+@pytest.fixture
+def two_sessions(counting_model):
+    sessions = [worker.create_resident_session(counting_model, providers=[CPU], intra_op_threads=1) for _ in range(2)]
+    try:
+        assert [_count(session, 1) for session in sessions] == [1., 1.]
+        yield sessions
+    finally:
+        for session in sessions:
+            session.close()
+        wait_until_released(held_sessions())
+
+
+def test_unused_models_give_back_their_memory_and_the_next_run_loads_them(two_sessions):
+    generation, held = two_sessions[0].execution_identity[1], held_sessions()
+    recovery = worker.recovery_snapshot(CPU)
+    assert not worker.unload_unused_cpu_models(3600), 'they ran a moment ago'
+    assert held_sessions() == held
+
+    assert worker.unload_unused_cpu_models(0)
+    assert worker.cpu_models_unused_for() is None
+    wait_until_released(held)
+    assert not worker.unload_unused_cpu_models(0)
+
+    assert [_count(session, 3) for session in two_sessions] == [3., 3.]
+    assert {session.execution_identity[1] for session in two_sessions} == {generation + 1}
+    # Neither the stop nor the start is a crash that a later fault would add to.
+    after = worker.recovery_snapshot(CPU)
+    assert (after['history'], after['attempts'], after['state']) == (recovery['history'], recovery['attempts'], 'ready')
+
+
+def test_only_model_work_counts_as_use(two_sessions):
+    begun = time.monotonic()
+    _count(two_sessions[0], 2)
+    unused = worker.cpu_models_unused_for()
+    last_use = time.monotonic() - unused
+    assert last_use >= begun
+    two_sessions[0].device_memory()
+    assert worker.cpu_models_unused_for() >= unused, 'reading the memory would keep the models loaded'
+
+
+def test_models_stay_loaded_while_another_model_has_the_queue(two_sessions):
+    identities, held = [session.execution_identity for session in two_sessions], held_sessions()
+    with busy_model_queue(execution.MODEL_SCHEDULER):
+        assert not worker.unload_unused_cpu_models(0)
+    assert [session.execution_identity for session in two_sessions] == identities
+    assert held_sessions() == held
+
+
+def test_runs_that_meet_an_unload_all_answer(two_sessions):
+    done, wrong = threading.Event(), []
+
+    def keep_asking(session):
+        while not done.is_set():
+            try:
+                if (answer := _count(session, 2)) != 2.:
+                    wrong.append(answer)
+            except Exception as exc:  # noqa: BLE001 - any failure of a run is what this test looks for
+                wrong.append(exc)
+            time.sleep(.01)
+
+    askers = [threading.Thread(target=keep_asking, args=(session,)) for session in two_sessions]
+    for asker in askers:
+        asker.start()
+    try:
+        unloads, until = 0, time.monotonic() + 40
+        while unloads < 4 and time.monotonic() < until:
+            unloads += worker.unload_unused_cpu_models(0)
+            time.sleep(.005)
+    finally:
+        done.set()
+        for asker in askers:
+            asker.join(20)
+    assert unloads == 4, 'too few unloads found a free turn'
+    assert wrong == [] and worker.recovery_snapshot(CPU)['failure'] is None
+
+
+def test_closing_an_unloaded_session_is_no_fault_and_starts_no_process(two_sessions):
+    closed, kept = two_sessions
+    generation = kept.execution_identity[1]
+    assert worker.unload_unused_cpu_models(0)
+    closed.close()
+    # Loading what was unloaded waits for that close, and leaves out what its owner has closed since.
+    worker.load_unloaded_models()
+    assert worker.recovery_snapshot(CPU)['failure'] is None
+    assert len(held_sessions()) == 1 and kept.execution_identity[1] == generation + 1
+    with pytest.raises(ValueError, match='closed'):
+        _count(closed, 1)
+
+
+def test_a_read_during_an_update_finds_the_models_that_were_unloaded(two_sessions, tmp_path):
+    from daecore.server.lifecycle import ServingContext
+    from tests._helpers.serving_index import config_for_index
+
+    assert worker.unload_unused_cpu_models(0)
+    with read_posture.observation_read(True), pytest.raises(RuntimeError, match='cannot construct'):
+        _count(two_sessions[0], 2)
+    serving = ServingContext(config_for_index(tmp_path / 'index.db'))
+    serving.prepare_frozen_reads(timeout=60.)
+    serving.close()
+    with read_posture.observation_read(True):
+        assert [_count(session, 2) for session in two_sessions] == [2., 2.]
+
+
+def test_an_update_starts_when_the_unloaded_models_cannot_load(two_sessions, tmp_path, monkeypatch, capsys):
+    from daecore._exclusive_lock import ExecutionQueueLockError
+    from daecore.server.lifecycle import ServingContext
+    from tests._helpers.reranking import RerankerSession, serving_reranker
+    from tests._helpers.serving_index import config_for_index
+
+    scorer = RerankerSession()
+    scorer.session = LockedSession(two_sessions[0])
+    reranker = serving_reranker(monkeypatch, scorer)
+    assert not reranker.unloaded
+    assert worker.unload_unused_cpu_models(0)
+    serving = ServingContext(config_for_index(tmp_path / 'index.db'))
+    with monkeypatch.context() as faulty:
+        faulty.setattr(worker, 'load_unloaded_models', mock.Mock(side_effect=ExecutionQueueLockError('native', 13, 5)))
+        serving.prepare_frozen_reads(timeout=60.)
+    assert 'its models did not load' in capsys.readouterr().err
+    assert reranker.unloaded, 'a frozen search must see that this model cannot score'
+    serving.prepare_frozen_reads(timeout=60.)
+    serving.close()
+    assert not reranker.unloaded
+
+
+@pytest.fixture
+def idle_service():
+    from daecore.daemon_process import services
+
+    stop, threads = threading.Event(), []
+
+    def start(seconds):
+        threads.append(services.start_idle_model_unload(seconds, stop_event=stop))
+        return threads[-1]
+
+    yield start
+    stop.set()
+    for thread in filter(None, threads):
+        thread.join(10)
+        assert not thread.is_alive()
+
+
+def test_the_service_unloads_unused_models_by_itself(two_sessions, idle_service):
+    held = held_sessions()
+    assert idle_service(0) is None, 'zero keeps them loaded'
+    idle_service(.5)
+    wait_until_released(held)
+    assert _count(two_sessions[0], 2) == 2.
+    # It goes on looking after the first time.
+    wait_until_released(held_sessions())
+
+
+@pytest.mark.parametrize('reason', ['gpu profile', 'maintenance'])
+def test_the_service_keeps_models_that_something_else_needs(two_sessions, monkeypatch, idle_service, reason):
+    from daecore.daemon import quiescence
+    from daecore.inference import profile
+
+    held, unused_for, looks = held_sessions(), worker.cpu_models_unused_for, threading.Semaphore(0)
+    monkeypatch.setattr(worker, 'cpu_models_unused_for', lambda: (looks.release(), unused_for())[1])
+    if reason == 'gpu profile':
+        cuda = SimpleNamespace(profile=profile.profile_for_mode('cuda'))
+        monkeypatch.setattr(profile, 'active_profile', lambda: cuda)
+    else:
+        quiescence.get_quiescence_controller().request_quiescence('an update is about to begin')
+    idle_service(.1)
+    # The last look has begun, so every earlier one has decided. At least one of them found the models due.
+    assert all(looks.acquire(timeout=10) for _ in range(6))
+    assert held_sessions() == held

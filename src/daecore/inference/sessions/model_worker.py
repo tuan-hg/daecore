@@ -34,6 +34,7 @@ from ._worker_protocol import ModelWorkerCrashed, ModelWorkerError, _valid_secon
 # client owns its process, its recovery and its queued releases. Both take turns in the user's one model queue.
 _GPU_WORKER = _WorkerClient(worker_main=worker_process.serve, provider='GPU')
 _CPU_WORKER = _WorkerClient(worker_main=worker_process.serve, provider=CPU_PROVIDER)
+_SESSIONS: weakref.WeakSet = weakref.WeakSet()
 
 
 def _worker_for(providers) -> _WorkerClient:
@@ -63,6 +64,22 @@ def restart_model_workers() -> None:
     for client in (_GPU_WORKER, _CPU_WORKER):
         client.shutdown()
         client.recovery = WorkerRecovery(client, time.monotonic)
+
+
+def cpu_models_unused_for() -> float | None:
+    """How many seconds the CPU worker has built and run no model, or None while it does not run."""
+    return _CPU_WORKER.unused_seconds()
+
+
+def unload_unused_cpu_models(idle_seconds: float) -> bool:
+    """Stop the CPU worker if it has run no model for ``idle_seconds``. The next use of a model loads it again."""
+    return _CPU_WORKER.unload_unused(idle_seconds)
+
+
+def load_unloaded_models() -> None:
+    """Load every open model again that was unloaded for lack of use."""
+    for session in list(_SESSIONS):
+        session.load_unloaded()
 
 
 def needs_session_rebuild(exc: BaseException, provider: str) -> bool:
@@ -142,7 +159,21 @@ class WorkerSession:
         self._finalizer = weakref.finalize(self, _release_remote_session, self._worker, self._owned)
         # At interpreter exit the client ends the whole process. A finalizer must not start cleanup threads then.
         self._finalizer.atexit = False
+        _SESSIONS.add(self)
         self._create_remote()
+
+    @property
+    def unloaded(self) -> bool:
+        """Whether this session ended because nothing used its worker. It is no fault: the next run builds it again."""
+        return self._generation is not None and self._generation <= self._worker.unloaded_generation
+
+    @property
+    def _must_build(self) -> bool:
+        return self._rebuild_required or self.unloaded
+
+    def load_unloaded(self) -> None:
+        if self._finalizer.alive and self.unloaded:
+            self._create_remote()
 
     def _require_open(self) -> None:
         if not self._finalizer.alive:
@@ -156,14 +187,14 @@ class WorkerSession:
 
         Queued releases finish first, because their cleanup needs a turn in the model queue of its own.
         """
-        if not self._rebuild_required:
+        if not self._must_build:
             return self._session_id
         provider = self._requested_providers[0]
         self._worker.prepare_construction(provider, self._model_path)
         with self._admission('create_session') as ticket, request_lock(
             self._state_lock, provider=provider, availability_wait=False,
         ):
-            if not self._rebuild_required:
+            if not self._must_build:
                 return self._session_id
             return self._create_once(ticket)
 
@@ -264,7 +295,7 @@ class WorkerSession:
             return None  # no time to measure; the owner plans one conservative row
         try:
             with self._turn('session_memory') as ticket:
-                if self._rebuild_required:
+                if self._must_build:
                     return None  # nothing to measure until the next use builds a session
                 reading = self._call('session_memory', {}, ticket=ticket)
         except AcceleratorError:
@@ -300,7 +331,7 @@ class WorkerSession:
     def _run_current(self, output_names, feeds, *, build):
         """Run on the current session, building or joining its replacement first."""
         while True:
-            if self._rebuild_required:
+            if self._must_build:
                 build()
             try:
                 return self._run_checked(output_names, feeds)
@@ -309,7 +340,7 @@ class WorkerSession:
 
     def _run_checked(self, output_names, feeds):
         with self._turn('run_session') as ticket:
-            if self._rebuild_required:
+            if self._must_build:
                 raise _SessionRetired
             result = self._call(
                 'run_session', {'output_names': output_names, 'feeds': feeds, 'final_batch': final_inference_batch()},
@@ -377,7 +408,10 @@ __all__ = [
     "WorkerSession",
     "ModelWorkerCrashed",
     "ModelWorkerError",
+    "cpu_models_unused_for",
     "create_resident_session",
+    "load_unloaded_models",
     "recovery_snapshot",
     "restart_model_workers",
+    "unload_unused_cpu_models",
 ]

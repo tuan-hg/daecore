@@ -216,6 +216,8 @@ def test_shared_proxy_registers_interactive_work_before_its_instance_lock():
     order = []
 
     class Client:
+        unloaded_generation = 0
+
         def request(self, operation, payload, *, ticket, **kwargs):
             with MODEL_SCHEDULER.execute(ticket.identity):
                 order.append(payload['feeds']['label'])

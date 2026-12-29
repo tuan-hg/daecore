@@ -210,7 +210,8 @@ class ModelResidency:
             with self._singleton_lock:
                 self._ensure_open()
                 peer = self._sharing_peer(key)
-            sharing = {'share_with': peer} if peer is not None and peer.execution_identity is not None else {}
+            lent = peer is not None and (peer.execution_identity is not None or getattr(peer, 'unloaded', False))
+            sharing = {'share_with': peer} if lent else {}
             # The managed encoder also checks the staged path, model, thread count and runtime before it accepts the peer.
             view = embedders.make_embedder(model_id=model_id, providers=providers, **sharing)
             self._build_views[key] = view

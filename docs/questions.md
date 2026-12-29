@@ -134,6 +134,11 @@ last app disconnects. To keep it running, set
 [`keep_running`](configuring.md#installation-wide-tables). To pause Daecore, run
 `daecore disable`; your memories stay, and `daecore enable` turns it back on.
 
+While an app stays connected, a computer that runs the search models on its processor
+unloads them after 30 minutes without use. That frees about 1 GB of memory. The next
+search loads them again and takes a few seconds longer. To change the time, set
+[`model_idle_minutes`](configuring.md#installation-wide-tables).
+
 ### Why does Task Manager show several Daecore entries?
 
 Each does a separate job. On Windows 11, expand the **Daecore** group to see

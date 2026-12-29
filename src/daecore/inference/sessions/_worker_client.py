@@ -354,6 +354,24 @@ class _WorkerClient(_WorkerTransport):
                 if self._releases and self._releases[0] is task:
                     self._releases.popleft()
 
+    def unload_unused(self, idle_seconds: float) -> bool:
+        """Stop the worker if it has run no model for ``idle_seconds``; the next use of a session starts it again.
+
+        Only its exit returns the memory: after closing the sessions alone, most of it stays in the process. Recovery
+        hears nothing of a stop on purpose. False when another model is running or waiting.
+        """
+        try:
+            with execution.MODEL_SCHEDULER.dispatch(provider=self.provider, operation='idle unload', background_timeout=0.), \
+                    self._lock:
+                unused = self.unused_seconds()
+                if self._closing or unused is None or unused < idle_seconds:
+                    return False
+                self.unloaded_generation = self._generation
+                self._discard_locked(terminate=True)
+                return True
+        except AcceleratorError:
+            return False
+
     def shutdown(self) -> None:
         with self._io_lock:
             if self._closing:

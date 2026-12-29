@@ -462,7 +462,8 @@ def _build_config(
         query_log_cfg = QueryLogConfig(enabled=resolve_setting(data, 'query_log.enabled'))
         search_cfg = SearchConfig(results=resolve_setting(data, 'search.results'))
         updates_cfg = UpdatesConfig(check=resolve_setting(data, 'updates.check'))
-        resources_cfg = ResourcesConfig(gpu_reserve_mb=resolve_setting(data, 'resources.gpu_reserve_mb'))
+        resources_cfg = ResourcesConfig(gpu_reserve_mb=resolve_setting(data, 'resources.gpu_reserve_mb'),
+                                        model_idle_minutes=resolve_setting(data, 'resources.model_idle_minutes'))
     except ConfigError:
         raise
     except ValueError as exc:

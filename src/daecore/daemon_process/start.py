@@ -70,6 +70,13 @@ def _start_noncritical_daemon_services(
     if stop_event.is_set():
         return
     try:
+        services.start_idle_model_unload(config.resources.model_idle_minutes * 60, stop_event=stop_event)
+    except Exception as exc:  # noqa: BLE001 — background tasks fail independently
+        daemon_note('warn', 'idle model unload startup skipped', detail=str(exc))
+
+    if stop_event.is_set():
+        return
+    try:
         from daecore.assurance.access import resolve_assurance_home
 
         services.start_assurance_monitor(

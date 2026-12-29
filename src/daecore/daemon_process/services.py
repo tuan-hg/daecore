@@ -136,6 +136,53 @@ def start_scheduler(
     return scheduler
 
 
+def start_idle_model_unload(idle_seconds: float, *, stop_event):
+    """Unload the models of a computer that runs them on its processor once nothing has used them for a while.
+
+    An agent can stay connected all day, and its models would hold their memory all that time. The thread sleeps
+    until they can be due, so it does not wake a quiet service.
+    """
+    if idle_seconds <= 0:
+        return None
+
+    def watch():
+        wait = idle_seconds
+        while not stop_event.wait(wait):
+            wait = idle_seconds
+            try:
+                wait = _unload_models_when_unused(idle_seconds)
+            except Exception as exc:  # noqa: BLE001 - models that stay loaded are looked at again
+                _log.warning('daecore idle models: %s', exception_text.diagnostic_text(exc))
+
+    thread = threading.Thread(target=watch, name='daecore-idle-models', daemon=True)
+    thread.start()
+    return thread
+
+
+def _unload_models_when_unused(idle_seconds: float) -> float:
+    """Unload them if they are due and return the seconds until the next look."""
+    from daecore.daemon.quiescence import background_mutation_unit
+    from daecore.inference.hardware import CPU_PROVIDER
+    from daecore.inference.profile import active_profile
+    from daecore.inference.sessions.model_worker import (
+        cpu_models_unused_for,
+        unload_unused_cpu_models,
+    )
+
+    unused = cpu_models_unused_for()
+    if unused is not None and unused < idle_seconds:
+        return idle_seconds - unused
+    # On a GPU profile the CPU models only stand in for a failed device and are released when it works again.
+    if unused is None or any(role.provider != CPU_PROVIDER for role in active_profile().profile.placements):
+        return idle_seconds
+    # Not admitted during maintenance, whose frozen reads need the models that are loaded.
+    with background_mutation_unit('daemon-scheduler', trace_routine_lifecycle=False) as admitted:
+        if admitted and unload_unused_cpu_models(idle_seconds):
+            _log.info('daecore idle models: unloaded after %.0f minutes without use', unused / 60)
+            return idle_seconds
+    return min(_SHORTEST_WAKE_SEC, idle_seconds)
+
+
 def _admitted_task(unit, callback):
     """Wrap a task so it runs only while background work is admitted, and stays due otherwise."""
     from daecore.daemon.quiescence import background_mutation_unit

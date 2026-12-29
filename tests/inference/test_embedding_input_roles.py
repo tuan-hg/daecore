@@ -179,6 +179,25 @@ def test_separate_planning_views_keep_native_inputs_and_one_footprint(embedding)
     assert original_session.execution_identity is None
     wait_until_released(before)
 
+
+def test_both_views_say_that_their_model_was_unloaded_until_the_next_use(embedding):
+    from daecore.inference.roles.embedding import ManagedTextEmbedding
+    from daecore.inference.sessions import model_worker
+
+    watcher = ManagedTextEmbedding(
+        embedding.input_spec, providers=['CPUExecutionProvider'], threads=1,
+        specific_model_path=str(embedding.model.model_path.parent), share_with=embedding,
+    )
+    assert not embedding.unloaded and not watcher.unloaded
+    assert model_worker.unload_unused_cpu_models(0)
+    assert embedding.unloaded and watcher.unloaded and embedding.execution_identity is None
+    np.testing.assert_array_equal(list(watcher.embed(['x'])), [[sum(embedding.row('passage', X))]])
+    assert not embedding.unloaded and not watcher.unloaded and len(held_sessions()) == 1
+    watcher.close()
+    embedding.close()
+    assert not embedding.unloaded, 'a closed view has nothing to load'
+
+
 @pytest.mark.parametrize('kwargs', [{'input_role': 'unknown'}, {'batch_size': 0}, {'batch_size': True}])
 def test_invalid_input_geometry_is_refused(embedding, kwargs):
     with pytest.raises(ValueError):

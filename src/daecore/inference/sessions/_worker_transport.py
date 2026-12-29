@@ -1,6 +1,7 @@
 """Child process ownership, native watchdogs and socket response validation."""
 from __future__ import annotations
 
+import math
 import socket
 import threading
 import time
@@ -19,6 +20,9 @@ from ._worker_protocol import (
     ModelWorkerError,
     _valid_seconds,
 )
+
+# What counts as using a worker. Reading its memory or releasing a session does not.
+_MODEL_WORK = frozenset({'create_session', 'run_session'})
 
 
 def _worker_bootstrap(connection, reserve_mb: int, worker_main) -> None:
@@ -43,6 +47,8 @@ class _WorkerTransport:
         self._generation = 0
         self._quarantined = False
         self._instance = uuid.uuid4().hex
+        self._used_at = time.monotonic()
+        self.unloaded_generation = 0  # the last one stopped for lack of use, 0 before any
 
 
     @property
@@ -57,6 +63,12 @@ class _WorkerTransport:
         process = self._process
         return (generation == self._generation and not self._quarantined
                 and process is not None and process.is_alive())
+
+
+    def unused_seconds(self) -> float | None:
+        """How long a running worker has built and run no model, or None without one. Waits for no lock."""
+        process = self._process
+        return time.monotonic() - self._used_at if process is not None and process.is_alive() else None
 
 
     def _start_locked(self, *, deadline: float) -> None:
@@ -316,6 +328,10 @@ class _WorkerTransport:
 
     def _execute_locked(self, call):
         operation = call.operation
+        if operation == 'release_session' and (call.generation or math.inf) <= self.unloaded_generation:
+            return None, call.generation  # the session ended with its worker
+        if operation in _MODEL_WORK:
+            self._used_at = time.monotonic()
         message = {
             "operation": operation,
             "ticket": call.ticket,
@@ -354,5 +370,7 @@ class _WorkerTransport:
             outcome = 'completed'
             return response.get("result"), self._generation
         finally:
+            if operation in _MODEL_WORK:
+                self._used_at = time.monotonic()
             if call.budget is None and not call.quiet:
                 record_background_hold(call.provider, operation, held, outcome=outcome, batch=call.batch_hold)

@@ -44,7 +44,9 @@ Continue with the deep dives on [storage](storage.md),
 - **Child processes.** The embedding model and the reranker run in model
   workers, one for GPU sessions and one for CPU sessions, so a crash inside a
   model library ends a worker and not the service. Search, indexing and the
-  publication of saved memory all use them. Indexing sends PDF, Word,
+  publication of saved memory all use them. When the CPU runs every model, the
+  service stops that worker after 30 minutes without use, and the next use
+  starts it again. Indexing sends PDF, Word,
   PowerPoint and HTML files to a decoder, a child process that the operating
   system confines: it reads only its own program files and, on Windows, what
   the system grants to every app; it cannot write files, reach the network or

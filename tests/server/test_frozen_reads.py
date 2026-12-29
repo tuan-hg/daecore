@@ -660,6 +660,25 @@ def test_health_counts_at_the_updates_grant_in_its_pinned_store(frozen_world, se
         assert packet['recall_returns']['returned_in_last_30_days'] == 1
 
 
+def test_a_search_during_an_update_waits_when_the_unloaded_model_did_not_load(frozen_world):
+    from daecore.server.lifecycle import ServingWarming
+
+    frozen_world.model.unloaded = True
+    with pytest.raises(ServingWarming, match='embedder'):
+        frozen_world.view.embed('Rebuild the cache')
+    assert frozen_world.model.calls == []
+
+
+def test_a_search_during_an_update_waits_when_the_unloaded_reranker_did_not_load(frozen_world):
+    from daecore.server.lifecycle import ServingWarming
+
+    assert frozen_world.view.query_searcher() is not None
+    frozen_world.reranker.session = SimpleNamespace(unloaded=True)
+    with pytest.raises(ServingWarming, match='reranker'):
+        frozen_world.view.query_searcher()
+    assert frozen_world.searcher.reranker.status == 'warm', 'an unload is no fault'
+
+
 @pytest.mark.parametrize('tool', ['browse', 'health'])
 def test_serialization_and_publication_share_the_tool_deadline(frozen_world, monkeypatch, tool):
     import threading

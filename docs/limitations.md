@@ -29,6 +29,10 @@ Search on the CPU can be much slower than on a fast GPU:
   within the default 30-second tool limit reranks only the top 25 of them, or
   keeps the first-stage (fusion) order when even those do not fit; the reply
   says which. Two overlapping searches on the CPU wait for each other.
+- After 30 minutes without use the models are unloaded, so the next search takes
+  a few seconds longer and can reach that limit sooner. If other programs have
+  taken the memory by then, searches match words only until enough is free.
+  [`model_idle_minutes`](configuring.md#installation-wide-tables) changes the time.
 - The CPU profile reranks with the same model, with a relevance mapping
   measured on the CPU's own scores.
 - While a GPU's reranker cannot serve, search reranks on the CPU at the CPU's

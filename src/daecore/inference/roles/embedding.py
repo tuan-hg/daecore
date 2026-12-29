@@ -244,6 +244,11 @@ class ManagedTextEmbedding:
             return None
         return self._contract, native.identity, token
 
+    @property
+    def unloaded(self) -> bool:
+        """Whether its encoder was unloaded for lack of use. Another view may still share it: the next use loads it."""
+        return not self._closed and getattr(self._native.encoder.model, 'unloaded', False)
+
     def close(self):
         self._native.close_view(self)
 

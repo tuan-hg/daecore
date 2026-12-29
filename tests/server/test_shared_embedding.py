@@ -151,6 +151,16 @@ def test_a_retired_worker_cannot_supply_the_other_view(serving, first):
     assert [encoder.closed for encoder in encoders] == [1, 1]
 
 
+def test_a_build_shares_the_serving_encoder_that_was_unloaded_for_lack_of_use(serving):
+    context, _, encoders = serving
+    query, build = context._get_model(), _automatic_build(context)
+    encoders[0].execution_identity, encoders[0].unloaded = None, True
+    assert query.unloaded and build.session().unloaded
+    assert len(encoders) == 1, 'a second copy of the model would take its memory twice'
+    build.release()
+    assert encoders[0].closed == 0
+
+
 @pytest.mark.parametrize('mismatch', ['realization', 'chain', 'paused'])
 def test_build_does_not_borrow_an_ineligible_serving_view(serving, monkeypatch, mismatch):
     context, active, encoders = serving

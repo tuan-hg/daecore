@@ -172,8 +172,10 @@ class FrozenReads:
     def query_searcher(self):
         from daecore.server.lifecycle import ServingWarming
 
-        if self._searcher is not None and self._searcher.reranker.status == 'cold':
-            raise ServingWarming('reranker')
+        if self._searcher is not None:
+            reranker = self._searcher.reranker
+            if reranker.status == 'cold' or reranker.unloaded:
+                raise ServingWarming('reranker')
         return self._searcher
 
     def embed(self, text):
@@ -181,7 +183,7 @@ class FrozenReads:
         from daecore.retrieval.searcher import query_variant_pairs
         from daecore.server.lifecycle import ServingWarming
 
-        if self._model is None:
+        if self._model is None or getattr(self._model, 'unloaded', False):
             raise ServingWarming('embedder')
         # This bounded cache is memory-only and bound to the retained session.
         # The ordinary serving entry point could construct a cold replacement.

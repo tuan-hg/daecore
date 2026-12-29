@@ -60,7 +60,8 @@ def test_empty_settings_use_catalogue_and_dataclass_defaults() -> None:
     assert asdict(config.query_log) == {'enabled': defaults['query_log.enabled']}
     assert asdict(config.search) == {'results': defaults['search.results']}
     assert asdict(config.updates) == {'check': defaults['updates.check']}
-    assert asdict(config.resources) == {'gpu_reserve_mb': defaults['resources.gpu_reserve_mb']}
+    assert asdict(config.resources) == {'gpu_reserve_mb': defaults['resources.gpu_reserve_mb'],
+                                        'model_idle_minutes': defaults['resources.model_idle_minutes']}
     assert setup == SetupConfig()
     assert asdict(config.daemon) == {'keep_running': defaults['daemon.keep_running']}
     assert asdict(config.posture) == {'trusted_principals': tuple(defaults['posture.trusted_principals'])}

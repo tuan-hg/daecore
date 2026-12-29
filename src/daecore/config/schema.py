@@ -154,6 +154,7 @@ class UpdatesConfig:
 @dataclass(frozen=True)
 class ResourcesConfig:
     gpu_reserve_mb: int = SETTINGS_BY_KEY['resources.gpu_reserve_mb'].default
+    model_idle_minutes: int = SETTINGS_BY_KEY['resources.model_idle_minutes'].default
 
 
 @dataclass(frozen=True)

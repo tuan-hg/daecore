@@ -126,7 +126,7 @@ def test_post_bind_service_construction_never_blocks_the_listener(monkeypatch):
         thread.join(timeout=30.0)
 
 
-@pytest.mark.parametrize('failed_service', ['scheduler', 'assurance', 'convergence'])
+@pytest.mark.parametrize('failed_service', ['scheduler', 'idle model', 'assurance', 'convergence'])
 @pytest.mark.parametrize('stderr_state', ['open', 'closed', 'broken-pipe', 'missing'])
 def test_post_bind_service_failures_do_not_skip_independent_services(
     tmp_path, monkeypatch, capsys, failed_service, stderr_state,
@@ -135,16 +135,19 @@ def test_post_bind_service_failures_do_not_skip_independent_services(
 
     import daecore.daemon_process.services as daemon_services
 
-    calls = []
+    calls, idle_seconds = [], []
 
     def service(name):
-        def start(*_args, **_kwargs):
+        def start(*args, **_kwargs):
             calls.append(name)
+            if name == 'idle model':
+                idle_seconds.extend(args)
             if name == failed_service:
                 raise RuntimeError('service unavailable')
         return start
 
     monkeypatch.setattr(daemon_services, 'start_scheduler', service('scheduler'))
+    monkeypatch.setattr(daemon_services, 'start_idle_model_unload', service('idle model'))
     monkeypatch.setattr(daemon_services, 'start_assurance_monitor', service('assurance'))
     monkeypatch.setattr(daemon_services, 'start_drift_monitor', service('convergence'))
     monkeypatch.setattr(
@@ -158,10 +161,11 @@ def test_post_bind_service_failures_do_not_skip_independent_services(
                 'missing': None,
             }[stderr_state])
         daemon_start._start_noncritical_daemon_services(
-            config=SimpleNamespace(), master_key=b'key',
+            config=SimpleNamespace(resources=SimpleNamespace(model_idle_minutes=30)), master_key=b'key',
             stop_event=threading.Event(),
         )
-    assert calls == ['scheduler', 'assurance', 'convergence']
+    assert calls == ['scheduler', 'idle model', 'assurance', 'convergence']
+    assert idle_seconds == [30 * 60]
     captured = capsys.readouterr()
     assert captured.out == ''
     if stderr_state == 'open':

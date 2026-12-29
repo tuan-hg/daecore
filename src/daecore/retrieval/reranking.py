@@ -245,6 +245,11 @@ class RerankerLifetime:
             return 'off'
         return 'cold'
 
+    @property
+    def unloaded(self) -> bool:
+        """Whether its model was unloaded for lack of use. The next call loads it, which a frozen read cannot do."""
+        return getattr(getattr(self._session, 'session', None), 'unloaded', False)
+
     def prepare(self, *, cache_wait: bool = False) -> RerankDegradation | None:
         """Build the session when due.
 

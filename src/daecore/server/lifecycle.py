@@ -372,16 +372,33 @@ class ServingContext:
         return getattr(self._searcher, 'embedding_contract', None)
 
     def prepare_frozen_reads(self, *, timeout: float) -> None:
-        """Acquire the published reader without loading models, then settle work.
+        """Acquire the published reader, then settle work.
 
-        The handshake has already drained requests and background mutations.
+        No model starts here, but one unloaded for lack of use is loaded again,
+        because a frozen read cannot do that. The handshake has already drained
+        requests and background mutations.
         A generation reopen may preload RAM caches; wait for that work and any
         late admitted body before pinning the update-start representation.
         Idle supervisors stay alive; their work must pass the quiescence gate.
         """
         deadline = time.monotonic() + timeout
         self.searcher(allow_build=False)
+        self._load_unloaded_models(seconds=timeout / 2)
         self._work.wait_idle(timeout=max(0.0, deadline - time.monotonic()), include_supervisors=False)
+
+    @staticmethod
+    def _load_unloaded_models(*, seconds: float) -> None:
+        """Without its models the view still opens, and a search answers there as it does while the service starts."""
+        from daecore._exclusive_lock import ExecutionQueueLockError
+        from daecore.inference.execution import inference_request
+        from daecore.inference.failures import AcceleratorError
+        from daecore.inference.sessions.model_worker import load_unloaded_models
+
+        try:
+            with inference_request(deadline=time.perf_counter() + seconds):
+                load_unloaded_models()
+        except (AcceleratorError, ExecutionQueueLockError) as exc:
+            stderr_note(f'daecore: search waits for the end of the update, because its models did not load ({exc})')
 
     def capture_read_effect(self):
         # Response construction runs on the event loop. Capture without

@@ -84,6 +84,13 @@ SETTINGS_CATALOGUE = (
         'to use and its recent peak. Zero adds no fixed reserve.', minimum=0,
     ),
     Setting(
+        'resources.model_idle_minutes', int, 30, 'restart',
+        'Minutes without a search, a save or indexing after which Daecore unloads its models on a '
+        'computer where they run on the processor. The next search loads them again and takes a few '
+        'seconds longer. Zero keeps them loaded. On a graphics card they always stay loaded.',
+        minimum=0, maximum=10080,
+    ),
+    Setting(
         'posture.trusted_principals', list, [], 'restart',
         'Accounts deliberately given access to the Daecore home.', listed=False,
     ),
