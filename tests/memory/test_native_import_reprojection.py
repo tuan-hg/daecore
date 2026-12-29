@@ -104,19 +104,20 @@ def _start_pending_reconnect(mirror, monkeypatch):
 def _observe_replay(mirror, monkeypatch):
     enqueued, reads = [], []
     enqueue = mirror.store.database.enqueue_projection
-    read_text = type(mirror.marker).read_text
+    read_bytes = type(mirror.marker).read_bytes
 
     def queue(record_id, op='upsert'):
         enqueued.append((record_id, op))
         return enqueue(record_id, op)
 
-    def read(path, *args, **kwargs):
+    def read(path):
+        raw = read_bytes(path)
         if path == mirror.marker:
             reads.append(True)
-        return read_text(path, *args, **kwargs)
+        return raw
 
     monkeypatch.setattr(mirror.store.database, 'enqueue_projection', queue)
-    monkeypatch.setattr(type(mirror.marker), 'read_text', read)
+    monkeypatch.setattr(type(mirror.marker), 'read_bytes', read)
     return enqueued, reads
 
 
