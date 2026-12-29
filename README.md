@@ -146,11 +146,14 @@ for each question, without an agent.
 | BM25, the benchmark's keyword search | 52.6% | 64.3% | 73.8% | 68.4% |
 | OpenAI embeddings | 31.7% | 44.3% | 52.1% | 45.8% |
 
-Hit@3 shows how often a search was successful, with at least one right document in the
-top 3. Recall@10 shows how thorough it was. It is the share of a question's right documents
-that made it into the top 10, and the leaderboard's own measure.
+Daecore returns passages, the parts of a document that fit the question. The benchmark
+scores whole documents, so each document counts once, at its first passage.
 
-Daecore's first three results held a right document more often than BM25's first ten. Half
+Hit@3 shows how often a search was successful, with at least one right document among the
+first three. Recall@10 shows how thorough it was. It is the share of a question's right
+documents among the first ten, and the leaderboard's own measure.
+
+Daecore's first three documents included a right one more often than BM25's first ten. Half
 of the searches finished within 1.35 seconds on a desktop PC with an NVIDIA RTX 3060 Ti.
 
 **[See the full EnterpriseRAG-Bench breakdown](https://github.com/tuan-hg/daecore/blob/main/docs/benchmarks/enterprise-rag-bench.md)**

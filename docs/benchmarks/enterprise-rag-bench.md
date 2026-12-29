@@ -16,6 +16,9 @@ wrote the documents.
 
 ## Results
 
+Daecore returns passages, the parts of a document that fit the question. The benchmark
+scores whole documents, so each document counts once, at its first passage.
+
 | 470 questions | Recall@1 | Recall@3 | Recall@5 | Recall@10 | Hit@1 | Hit@3 | Hit@5 | Hit@10 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | **Daecore** | **59.7%** | **71.4%** | **75.3%** | **79.1%** | **69.4%** | **78.9%** | **81.3%** | **83.4%** |
