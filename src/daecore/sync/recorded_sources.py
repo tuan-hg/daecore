@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 from daecore.workspace.identity import root_key
 
 if TYPE_CHECKING:
-    from daecore.sync.discovery import DiscoveredNativeSource
+    from daecore.sync.discovered_source import DiscoveredNativeSource
 
 
 @dataclass(frozen=True)

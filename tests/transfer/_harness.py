@@ -1206,9 +1206,9 @@ def _commit_whole_note(store, record, event) -> None:
 
 
 def _codex_source(memories: Path):
-    from types import SimpleNamespace
+    from daecore.memory.native_import import NativeMemorySource
 
-    return SimpleNamespace(
+    return NativeMemorySource(
         kind='codex',
         consent_key=CODEX_CONSENT_KEY,
         workspace_id=None,
@@ -1226,9 +1226,9 @@ def _claude_source(
     workspace_id: str,
     consent_key: str = CLAUDE_CONSENT_KEY,
 ):
-    from types import SimpleNamespace
+    from daecore.memory.native_import import NativeMemorySource
 
-    return SimpleNamespace(
+    return NativeMemorySource(
         kind='claude-code',
         consent_key=consent_key,
         workspace_id=workspace_id,

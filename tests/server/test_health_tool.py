@@ -913,6 +913,7 @@ def test_health_marks_citations_into_a_disconnected_source_unresolved_until_reco
     from daecore.evidence_identity import EvidenceKind, derive
     from daecore.memory import index_projection
     from daecore.memory.consent import consent_state, record_import_complete
+    from daecore.memory.native_import import NativeMemorySource
     from daecore.memory.records.citations import (
         CitationTarget,
         DocumentTarget,
@@ -945,8 +946,8 @@ def test_health_marks_citations_into_a_disconnected_source_unresolved_until_reco
 
     root = tmp_path / 'codex' / 'memories'
     root.mkdir(parents=True)
-    source = SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None, path=root,
-                             files=(), segment_key='', readable=True, scan_complete=True)
+    source = NativeMemorySource(kind='codex', consent_key='imported:codex', workspace_id=None, path=root,
+                                files=(), segment_key='', readable=True, scan_complete=True)
     persist_native_discovery([source], complete_scan=True)
     grant_install_sources([source])
     assert record_import_complete([source], imported_count=0)

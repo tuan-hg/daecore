@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from daecore.memory.native_import import NativeMemorySource
 from daecore.source_identity import SOURCE_ID_PREFIX, is_native_source_id
 from daecore.sync.identity import consent_identity_fields, mint_native_source_ref
 from daecore.workspace.identity import (
@@ -103,7 +105,7 @@ def test_snapshot_keeps_healthy_rows_when_two_persisted_refs_collide(
 ):
     from daecore.daemon.sync_policy import SyncPolicy
     from daecore.sync import snapshot
-    from daecore.sync.discovery import DiscoveredNativeSource
+    from daecore.sync.discovered_source import DiscoveredNativeSource
 
     rows = tuple(
         DiscoveredNativeSource(
@@ -185,7 +187,7 @@ def test_full_discovery_watermark_survives_restart_and_partial_scans(
     from daecore.time_utils import parse_time
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-    source = SimpleNamespace(
+    source = NativeMemorySource(
         kind='codex',
         consent_key='imported:codex',
         workspace_id=None,
@@ -225,7 +227,7 @@ def test_partial_discovery_replaces_a_case_only_path_alias(
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
     monkeypatch.setattr('daecore.workspace.identity._FOLD_ROOT_CASE', True)
     path = str(tmp_path / 'Codex' / 'Memories')
-    source = SimpleNamespace(
+    source = NativeMemorySource(
         kind='codex',
         consent_key='imported:codex',
         workspace_id=None,
@@ -236,7 +238,7 @@ def test_partial_discovery_replaces_a_case_only_path_alias(
         segment_key='',
     )
     persist_native_discovery([source], complete_scan=True)
-    alias = SimpleNamespace(**{**vars(source), 'path': Path(path.swapcase())})
+    alias = replace(source, path=Path(path.swapcase()))
 
     persist_native_discovery([alias], complete_scan=False)
 
@@ -252,14 +254,14 @@ def test_a_partial_scan_of_every_source_path_judges_its_completeness(
     from daecore.sync.discovery import persist_native_discovery, read_native_discovery
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-    source = SimpleNamespace(
+    source = NativeMemorySource(
         kind='codex', consent_key='imported:codex', workspace_id=None,
         path=tmp_path / 'codex' / 'memories', files=(), readable=True,
         scan_complete=was_complete, segment_key='',
     )
     persist_native_discovery([source], complete_scan=True)
 
-    rescanned = SimpleNamespace(**{**vars(source), 'scan_complete': not was_complete})
+    rescanned = replace(source, scan_complete=not was_complete)
     persist_native_discovery([rescanned], complete_scan=False)
 
     assert read_native_discovery()[0].scan_complete is (not was_complete)
@@ -271,7 +273,7 @@ def test_unrecognized_items_persist_and_a_partial_scan_keeps_the_other_folders(t
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
 
     def folder(name, *unrecognized):
-        return SimpleNamespace(
+        return NativeMemorySource(
             kind='codex', consent_key='imported:codex', workspace_id=None,
             path=tmp_path / 'codex' / name, files=(), readable=True, scan_complete=True,
             segment_key=name, unrecognized=unrecognized,
@@ -302,7 +304,7 @@ def test_a_partial_scan_keeps_a_missing_consented_path_incomplete(tmp_path, monk
     sources = []
     for name in ('present', 'missing'):
         (tmp_path / name).mkdir()
-        sources.append(SimpleNamespace(
+        sources.append(NativeMemorySource(
             kind=kind, consent_key='imported:codex' if kind == 'codex' else 'imported:claude-code:workspace',
             workspace_id=None if kind == 'codex' else 'ws-test',
             path=tmp_path / name, files=(), segment_key=name, readable=True, scan_complete=True,
@@ -327,7 +329,7 @@ def test_a_partial_scan_of_some_paths_keeps_an_unseen_incomplete_path(tmp_path, 
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
     first, second = (
-        SimpleNamespace(
+        NativeMemorySource(
             kind='codex', consent_key='imported:codex', workspace_id=None,
             path=tmp_path / name, files=(), readable=True,
             scan_complete=complete, segment_key=name,
@@ -363,7 +365,7 @@ def test_discovery_refuses_identity_fields_it_could_not_have_minted(
     )
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
-    source = SimpleNamespace(
+    source = NativeMemorySource(
         kind='codex',
         consent_key='imported:codex',
         workspace_id=None,

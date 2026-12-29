@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextlib import contextmanager
 from contextvars import copy_context
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -19,6 +20,7 @@ from daecore.memory.consent import (
     consent_state,
     record_import_complete,
 )
+from daecore.memory.native_import import NativeMemorySource
 from daecore.sync.consent import (
     apply_connect,
     apply_disconnect,
@@ -35,7 +37,7 @@ _REMOVE_MIRROR = 'daecore.memory.native_import.remove_native_mirror'
 def _source(tmp_path):
     root = tmp_path / 'codex' / 'memories'
     root.mkdir(parents=True)
-    return SimpleNamespace(
+    return NativeMemorySource(
         kind='codex',
         consent_key='imported:codex',
         workspace_id=None,
@@ -137,7 +139,7 @@ def test_reconnecting_reads_the_folders_that_exist_now(tmp_path, monkeypatch):
     store = source.path.with_name('memories_v2')
     store.mkdir()
     persist_native_discovery(
-        [SimpleNamespace(**{**vars(source), 'path': store, 'segment_key': 'memories_v2'})],
+        [replace(source, path=store, segment_key='memories_v2')],
         complete_scan=True,
     )
 
@@ -326,7 +328,7 @@ def test_first_discovery_and_consent_share_one_identity_under_concurrent_publica
             assert release.wait(timeout=5)
         return value
 
-    monkeypatch.setattr(discovery, 'consent_identity_fields', pause_first_identity)
+    monkeypatch.setattr('daecore.sync.scan_rows.consent_identity_fields', pause_first_identity)
     monkeypatch.setattr('daecore.sync.consent.entries.consent_identity_fields', pause_first_identity)
     writers = {
         'discovery': lambda: discovery.persist_native_discovery([source], complete_scan=True),
@@ -583,9 +585,10 @@ def _workspace_source(tmp_path, monkeypatch, workspace_id, *, renamed):
     from daecore.workspace.identity import mint_workspace_source_ref
 
     _wire_home(tmp_path, monkeypatch)
-    source = _source(tmp_path)
-    source.kind, source.consent_key = 'claude-code', 'imported:claude-code:C--workspace'
-    source.workspace_id = workspace_id
+    source = replace(
+        _source(tmp_path), kind='claude-code', workspace_id=workspace_id,
+        consent_key='imported:claude-code:C--workspace',
+    )
     grant_install_sources([source], names={workspace_id: 'old-name'})
     persist_native_discovery([source], complete_scan=True, workspace_display={workspace_id: renamed})
     workspace = SimpleNamespace(
@@ -647,10 +650,8 @@ def test_incomplete_source_scan_is_not_reported_as_already_current(
     source = _source(tmp_path)
     grant_install_sources([source])
     assert record_import_complete([source], imported_count=0) is True
-    incomplete_fields = {**vars(source), 'scan_complete': False}
-    incomplete = SimpleNamespace(**incomplete_fields)
     persist_native_discovery(
-        [incomplete],
+        [replace(source, scan_complete=False)],
         complete_scan=True,
     )
 

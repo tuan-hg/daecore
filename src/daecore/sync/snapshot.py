@@ -19,11 +19,8 @@ from daecore.memory.consent import (
 )
 from daecore.memory.native_folders import waiting_folders
 from daecore.memory.native_providers import provider_for_kind
-from daecore.sync.discovery import (
-    DiscoveredNativeSource,
-    NativeDiscoveryError,
-    read_native_discovery,
-)
+from daecore.sync.discovered_source import DiscoveredNativeSource
+from daecore.sync.discovery import NativeDiscoveryError, read_native_discovery
 from daecore.sync.recorded_sources import (
     RecordedSource,
     found_but_unconnected,
