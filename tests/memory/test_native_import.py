@@ -193,41 +193,28 @@ def test_one_unreadable_file_marks_scan_incomplete_without_hiding_source(
     assert [item.path for item in refreshed.files] == [good]
 
 
-def test_claude_discovery_with_project_root_selects_exact_project_dir(
-    tmp_path, monkeypatch,
-):
+def test_claude_discovery_places_a_subfolder_project_in_its_workspace(tmp_path, monkeypatch):
     from daecore.workspace.registry import WorkspaceEntry
     from tests._helpers.workspace_registry import register_workspace
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     project = tmp_path / 'Test User' / 'sample-app'
-    requested_root = project / 'docs'
-    requested_root.mkdir(parents=True)
+    (project / 'docs').mkdir(parents=True)
     register_workspace(WorkspaceEntry(
         workspace_id='ws-sample', display_name='sample-app',
         root_path=str(project),
     ))
-    matching_memory = (
-        fake_home / '.claude' / 'projects'
-        / _claude_project_dir_name(requested_root) / 'memory'
-    )
-    matching_memory.mkdir(parents=True)
-    (matching_memory / 'feedback_rules.md').write_text('Project-specific rule.', encoding='utf-8')
-    other_memory = fake_home / '.claude' / 'projects' / 'C--Other-Project' / 'memory'
-    other_memory.mkdir(parents=True)
-    (other_memory / 'feedback_rules.md').write_text('Other project.', encoding='utf-8')
+    projects = fake_home / '.claude' / 'projects'
+    for name in (_claude_project_dir_name(project / 'docs'), 'C--Other-Project'):
+        (projects / name / 'memory').mkdir(parents=True)
+        (projects / name / 'memory' / 'feedback_rules.md').write_text('A rule.', encoding='utf-8')
 
-    sources = discover_native_memory_sources(
-        fake_home, project_root=requested_root,
-    )
+    other, sample = sorted(discover_native_memory_sources(fake_home), key=lambda source: str(source.workspace_id))
 
-    assert len(sources) == 1
-    assert sources[0].kind == SOURCE_CLAUDE
-    # Attribution resolves through the workspace registry from project_root —
-    # the registered ws-id, never a git URL or decoded path.
-    assert sources[0].workspace_id == 'ws-sample'
-    assert sources[0].path == matching_memory.resolve()
-    assert sources[0].segment_key == 'docs'
+    # Attribution resolves through the workspace registry to the registered id, never a git URL or decoded path.
+    assert (other.workspace_id, other.segment_key) == (None, '')
+    assert (sample.workspace_id, sample.segment_key) == ('ws-sample', 'docs')
+    assert sample.path == (projects / _claude_project_dir_name(project / 'docs') / 'memory').resolve()
 
 
 def test_import_persists_provenance_and_attribution_and_no_declared_type(tmp_path, monkeypatch):
@@ -299,7 +286,7 @@ def test_import_reattributes_prior_claude_records_when_root_registered(
         workspace_id='ws-sample', display_name='sample-app',
         root_path=str(project),
     ))
-    repaired_source = discover_native_memory_sources(fake_home, project_root=project)[0]
+    repaired_source = discover_native_memory_sources(fake_home)[0]
     repaired = import_native_memory_sources(cfg, [repaired_source])
 
     records = MemoryStore(cfg).list_records(include_inactive=True)
@@ -376,9 +363,7 @@ def test_global_discovery_attributes_each_project_to_its_own_workspace(
 ):
     """A global sweep must not stamp every project with one caller's workspace.
 
-    Attribution came from the passed-in `project_root`, so discovering all
-    projects at once (project_root=None) resolved every source to None and a
-    re-import would strip provenance from records that already had it.
+    A re-import would otherwise strip provenance from records that already had it.
     """
     from daecore.memory import native_import as ni
 
@@ -527,17 +512,6 @@ def test_workspace_claude_directories_share_consent_and_reconcile_together(
     assert {source.workspace_id for source in sources} == {'ws-daecore'}
     assert len({source.consent_key for source in sources}) == 1
     assert {source.segment_key for source in sources} == {'', 'docs'}
-    scoped_sources = [
-        source
-        for source in discover_native_memory_sources(
-            fake_home,
-            project_root=workspace_root,
-        )
-        if source.kind == SOURCE_CLAUDE
-    ]
-    assert {source.path for source in scoped_sources} == {
-        source.path for source in sources
-    }
 
     grant_install_sources(sources, names={'ws-daecore': 'daecore'})
     rows = persist_native_discovery(

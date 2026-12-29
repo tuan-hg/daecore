@@ -4,12 +4,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 from dataclasses import replace
 from pathlib import Path
 
 from daecore import file_probe, file_read
 from daecore.memory import consent as _consent
+from daecore.memory.native_import.claude_projects import WorkspaceRoots
 from daecore.memory.native_import.contracts import NativeMemorySource
 from daecore.memory.native_import.folder_scan import (
     DiscoveryBudget,
@@ -26,21 +26,16 @@ _MAX_CLAUDE_SETTINGS_BYTES = 4 * 1024 * 1024
 def discover_claude(
     root: Path,
     *,
-    project_root: Path | None,
     include_empty: bool,
     registry: object | None = None,
     budget: DiscoveryBudget | None = None,
 ) -> list[NativeMemorySource]:
     claude_home = claude_config_home(root)
     budget = budget or DiscoveryBudget.production()
-    sources = _discover_claude_sources(
-        claude_home / 'projects',
-        project_root=project_root,
-        include_empty=include_empty,
-        registry=registry,
-        budget=budget,
+    sources = _project_sources(
+        claude_home / 'projects', WorkspaceRoots.registered(registry), include_empty=include_empty, budget=budget,
     )
-    custom = None if project_root is not None else _claude_custom_folder(claude_home, root)
+    custom = _claude_custom_folder(claude_home, root)
     if custom is None:
         return sources
     custom_key = root_key(custom)
@@ -98,214 +93,57 @@ def _claude_custom_folder(claude_home: Path, user_home: Path) -> Path | None:
         return None
 
 
-def _discover_claude_sources(
-    projects_root: Path,
-    *,
-    project_root: Path | None,
-    include_empty: bool,
-    registry: object | None = None,
-    budget: DiscoveryBudget | None = None,
+def _project_sources(
+    projects_root: Path, roots: WorkspaceRoots, *, include_empty: bool, budget: DiscoveryBudget,
 ) -> list[NativeMemorySource]:
+    """One source folder for each project Claude keeps memory for."""
     if not file_probe.path_is_dir(projects_root):
         return []
-    registered_workspaces = _claude_project_workspaces(registry)
-    expected_project_dir = (
-        _encode_claude_project_dir(project_root) if project_root is not None else None
-    )
-    target_workspace_id = (
-        _workspace_containing_path(project_root, registered_workspaces)
-        if project_root is not None
-        else None
-    )
-    workspace_consent_keys = _claude_workspace_consent_keys(
-        registered_workspaces,
-    )
+    connected = _claude_workspace_consent_keys(roots)
     sources: list[NativeMemorySource] = []
-    budget = budget or DiscoveryBudget.production()
-    budget.consume(projects_root, directories=1)
-    project_dirs = []
-    with os.scandir(projects_root) as entries:
-        for entry in entries:
-            if entry.is_dir():
-                budget.consume(projects_root, directories=1)
-                project_dirs.append(Path(entry.path))
-            else:
-                budget.consume(projects_root, files=1)
-    for project_dir in sorted(project_dirs):
-        encoded_project = project_dir.name
-        workspace = _workspace_for_claude_project(
-            encoded_project,
-            registered_workspaces,
-        )
-        if (
-            target_workspace_id is not None
-            and (workspace is None or workspace[0] != target_workspace_id)
-        ):
-            continue
-        if (
-            target_workspace_id is None
-            and expected_project_dir is not None
-            and encoded_project.lower() != expected_project_dir.lower()
-        ):
-            continue
+    for project_dir in _project_dirs(projects_root, budget):
         memory_dir = project_dir / 'memory'
         if not file_probe.path_is_dir(memory_dir):
             continue
-        workspace_id = workspace[0] if workspace is not None else None
-        consent_segment = workspace[1] if workspace is not None else encoded_project
-        persisted = workspace_consent_keys.get(workspace_id or '')
-        consent_key = (
-            persisted[0]
-            if persisted is not None
-            else f'imported:{SOURCE_CLAUDE}:{consent_segment}'
-        )
-        proposed_segment = workspace[2] if workspace is not None else ''
-        segment_key = (
-            _persisted_segment_for_path(
-                persisted[1], memory_dir, default=proposed_segment,
-            )
-            if persisted is not None
-            else proposed_segment
-        )
-        source = refresh_native_memory_source(NativeMemorySource(
-            kind=SOURCE_CLAUDE,
-            path=memory_dir,
-            files=(),
-            workspace_id=workspace_id,
-            consent_key=consent_key,
-            segment_key=segment_key,
-        ), budget=budget)
+        source = refresh_native_memory_source(_placed(memory_dir, roots, connected), budget=budget)
         if source.files or include_empty:
             sources.append(source)
     _reject_segment_collisions(sources)
     return sources
 
 
-def _encode_claude_project_dir(project_root: Path) -> str:
-    """Claude Code's folder name for a project: every other character becomes a dash.
-
-    Claude shortens names over 200 characters with a hash of its own, so those
-    keep their memory but match no workspace.
-    """
-    return re.sub(r'[^a-zA-Z0-9]', '-', str(Path(project_root).expanduser().resolve()))
-
-
-def _claude_project_workspaces(
-    registry: object | None = None,
-) -> tuple[tuple[str, Path, str], ...]:
-    """Registered roots prepared for Claude project-dir attribution.
-
-    A global sweep visits every consented project dir at once, so attribution
-    has to follow the dir being scanned rather than one caller-supplied root —
-    resolving against a single root would stamp every project with that root's
-    workspace, or with None when there is no root at all.
-
-    The encoded root is kept beside the real root. Exact matches are cheap;
-    nested projects are verified against real descendants before inheriting a
-    workspace, because Claude's encoding is lossy and a string-prefix match
-    alone can confuse a sibling path with a child path.
-    """
-    from daecore.workspace.registry import load_registry
-
-    if registry is not None:
-        return _workspace_attribution_rows(registry)
-    try:
-        return _workspace_attribution_rows(load_registry())
-    except Exception:  # noqa: BLE001 — durable consent preserves prior attribution
-        return ()
+def _project_dirs(projects_root: Path, budget: DiscoveryBudget) -> list[Path]:
+    budget.consume(projects_root, directories=1)
+    folders = []
+    with os.scandir(projects_root) as entries:
+        for entry in entries:
+            if entry.is_dir():
+                budget.consume(projects_root, directories=1)
+                folders.append(Path(entry.path))
+            else:
+                budget.consume(projects_root, files=1)
+    return sorted(folders)
 
 
-def _workspace_attribution_rows(
-    registry: object,
-) -> tuple[tuple[str, Path, str], ...]:
-    entries = [
-        (
-            _encode_claude_project_dir(Path(entry.root_path)).lower(),
-            Path(entry.root_path).expanduser().resolve(),
-            entry.workspace_id,
-        )
-        for entry in registry.workspaces
-        if entry.root_path
-    ]
-    return tuple(sorted(entries, key=lambda item: len(item[0]), reverse=True))
+def _placed(
+    memory_dir: Path, roots: WorkspaceRoots, connected: dict[str, tuple[str, dict[str, str]]],
+) -> NativeMemorySource:
+    """The folder with its workspace, consent unit and segment."""
+    project = memory_dir.parent.name
+    place = roots.place(project)
+    workspace_id = place.workspace_id if place is not None else None
+    segment = place.relative if place is not None else ''
+    consent_key = f'imported:{SOURCE_CLAUDE}:{place.root_name if place is not None else project}'
+    if workspace_id in connected:
+        consent_key, segments = connected[workspace_id]
+        segment = _persisted_segment_for_path(segments, memory_dir, default=segment)
+    return NativeMemorySource(
+        kind=SOURCE_CLAUDE, path=memory_dir, files=(), workspace_id=workspace_id,
+        consent_key=consent_key, segment_key=segment,
+    )
 
 
-def _workspace_for_claude_project(
-    encoded_project: str,
-    workspaces: tuple[tuple[str, Path, str], ...],
-) -> tuple[str, str, str] | None:
-    """Resolve a Claude directory to workspace id, root key, and relative cwd."""
-    target = encoded_project.lower()
-    for encoded_root, root, workspace_id in workspaces:
-        if target == encoded_root:
-            return workspace_id, _encode_claude_project_dir(root), ''
-        if target.startswith(f'{encoded_root}-'):
-            descendant = _encoded_descendant(root, target)
-            if descendant is not None:
-                relative = descendant.relative_to(root.resolve()).as_posix()
-                return workspace_id, _encode_claude_project_dir(root), relative
-    return None
-
-
-def _workspace_containing_path(
-    path: Path,
-    workspaces: tuple[tuple[str, Path, str], ...],
-) -> str | None:
-    """Return the deepest registered workspace containing one real path."""
-    try:
-        resolved = path.expanduser().resolve()
-    except OSError:
-        return None
-    owners: list[tuple[int, str]] = []
-    for _encoded_root, root, workspace_id in workspaces:
-        try:
-            resolved.relative_to(root.resolve())
-        except (OSError, ValueError):
-            continue
-        owners.append((len(root.parts), workspace_id))
-    return max(owners)[1] if owners else None
-
-
-def _encoded_descendant(root: Path, target: str) -> Path | None:
-    """Return the real descendant whose Claude encoding is ``target``.
-
-    Only branches whose encoded path is a prefix of the target are visited, so
-    this does not turn native-memory discovery into a recursive workspace scan.
-    """
-    try:
-        resolved_root = root.resolve()
-    except OSError:
-        return None
-    pending = [resolved_root]
-    seen = {resolved_root}
-    while pending:
-        current = pending.pop()
-        try:
-            children = current.iterdir()
-        except OSError:
-            continue
-        for child in children:
-            try:
-                if not file_probe.path_is_dir(child):
-                    continue
-                resolved = child.resolve()
-                resolved.relative_to(resolved_root)
-            except (OSError, ValueError):
-                continue
-            if resolved in seen:
-                continue
-            seen.add(resolved)
-            encoded = _encode_claude_project_dir(resolved).lower()
-            if encoded == target:
-                return resolved
-            if target.startswith(f'{encoded}-'):
-                pending.append(resolved)
-    return None
-
-
-def _claude_workspace_consent_keys(
-    workspaces: tuple[tuple[str, Path, str], ...],
-) -> dict[str, tuple[str, dict[str, str]]]:
+def _claude_workspace_consent_keys(roots: WorkspaceRoots) -> dict[str, tuple[str, dict[str, str]]]:
     """Persist one Claude source identity per registered workspace.
 
     A Claude directory may have been connected before its root was absorbed.
@@ -322,25 +160,11 @@ def _claude_workspace_consent_keys(
             continue
         workspace_id = entry.get('workspace_id')
         if not isinstance(workspace_id, str) or not workspace_id:
-            source_paths = entry.get('source_paths')
-            if not isinstance(source_paths, list) or not source_paths or not workspaces:
+            places = [roots.place(Path(path).parent.name) for path in entry['source_paths']]
+            owners = {place.workspace_id if place is not None else None for place in places}
+            if len(owners) != 1 or None in owners:
                 continue
-            resolved = []
-            for source_path in source_paths:
-                if not isinstance(source_path, str) or not source_path:
-                    resolved = []
-                    break
-                owner = _workspace_for_claude_project(
-                    Path(source_path).parent.name,
-                    workspaces,
-                )
-                if owner is None:
-                    resolved = []
-                    break
-                resolved.append(owner[0])
-            if not resolved or len(set(resolved)) != 1:
-                continue
-            workspace_id = resolved[0]
+            [workspace_id] = owners
         candidates.setdefault(workspace_id, []).append((
             consent_key,
             str(entry.get('source_ref') or consent_key),

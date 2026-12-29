@@ -21,7 +21,6 @@ class _Discoverer(Protocol):
         self,
         root: Path,
         *,
-        project_root: Path | None,
         include_empty: bool,
         registry: object | None,
         budget: DiscoveryBudget,
@@ -31,7 +30,6 @@ class _Discoverer(Protocol):
 def discover_native_memory_sources(
     home_dir: Path | None = None,
     *,
-    project_root: Path | None = None,
     include_empty: bool = False,
     registry: object | None = None,
 ) -> list[NativeMemorySource]:
@@ -42,7 +40,6 @@ def discover_native_memory_sources(
     for provider in NATIVE_MEMORY_PROVIDERS:
         sources.extend(_DISCOVERERS[provider.kind](
             root,
-            project_root=project_root,
             include_empty=include_empty,
             registry=registry,
             budget=budget,

@@ -18,12 +18,11 @@ from daecore.memory.native_providers import SOURCE_CODEX
 def discover_codex(
     root: Path,
     *,
-    project_root: Path | None,
     include_empty: bool,
     registry: object | None = None,
     budget: DiscoveryBudget | None = None,
 ) -> list[NativeMemorySource]:
-    del project_root, registry
+    del registry
     override = os.environ.get('CODEX_HOME')
     codex_home = Path(override).expanduser() if override else root / '.codex'
     # Codex versions its store by folder, so a new sibling is a new layout.

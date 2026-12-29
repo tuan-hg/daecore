@@ -52,7 +52,7 @@ SUPPRESSED = frozenset({
 DIRECTORY_ENTRIES = {
     ('operations/tree_snapshot.py', '_describe_entry', 'child'),
     ('relay_support/spawn_records.py', 'sweep_spawn_artifacts', 'entry'),
-    ('memory/native_import/claude.py', '_discover_claude_sources', 'entry'),
+    ('memory/native_import/claude.py', '_project_dirs', 'entry'),
 }
 
 
