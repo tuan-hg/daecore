@@ -499,19 +499,17 @@ def test_working_set_beyond_the_code_budget_is_reported_as_blocked(native_text_s
 
 
 def test_a_full_replacement_resets_the_capacity_latch(native_text_searcher, monkeypatch):
-    from daecore.storage.index.search_atoms import advance_search_revision
-
     searcher = native_text_searcher
     _put(searcher, 'a.md', 'budget text')
     monkeypatch.setattr(dense.DENSE_CACHE, 'capacity', 8)
     assert searcher._dense_retrieve([1., 0., 0.], 1)
     assert dense.capacity_snapshot(searcher._dense_cache_owner)['blocked'] is True
     monkeypatch.setattr(dense.DENSE_CACHE, 'capacity', dense.DENSE_CACHE_BYTES)
-    advance_search_revision(searcher.conn)
+    searcher.conn.execute("INSERT INTO search_scope_revisions VALUES('codes', 1)")
     searcher.conn.commit()
     assert searcher._dense_retrieve([1., 0., 0.], 1)
     snapshot = dense.capacity_snapshot(searcher._dense_cache_owner)
-    assert snapshot['blocked'] is False
+    assert snapshot['blocked'] is False and snapshot['budget_misses'] == 0
     assert native.BLOCK_ROWS <= snapshot['working_set_bytes'] <= native.BLOCK_ROWS + 8 * 1024
 
 

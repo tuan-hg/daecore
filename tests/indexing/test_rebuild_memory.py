@@ -133,7 +133,6 @@ def test_failure_after_live_commit_leaves_the_old_index_searchable_and_resumes(t
 
 
 def test_unaccounted_predecessor_change_refuses_the_switch(tmp_path, monkeypatch):
-    from daecore.storage.index import search_atoms
     from daecore.testing import crashpoints
 
     work = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
@@ -142,7 +141,7 @@ def test_unaccounted_predecessor_change_refuses_the_switch(tmp_path, monkeypatch
     def bypass(point):
         if point == 'build-memory-projection-committed':
             with closing(connections.open_db(original)) as conn:
-                search_atoms.advance_search_revision(conn)
+                conn.execute("UPDATE daecore_meta SET value=value+1 WHERE key='search_revision'")
                 conn.commit()
 
     monkeypatch.setattr(crashpoints, 'crashpoint', bypass)

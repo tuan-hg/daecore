@@ -4,8 +4,8 @@ import pytest
 
 from daecore.document_formats import PARSER_DOCUMENT_SUFFIXES
 from daecore.eligibility.discovery import DiscoveredFile, ExcludedPath, consider_discovered
-from daecore.eligibility.listings import walk_discovered
 from daecore.ignore_policy import WorkspaceIgnore
+from tests._helpers.lanes import discovered
 
 
 @pytest.mark.parametrize("suffix", [".adoc", ".markdown", ".mdx", ".org", ".rst"])
@@ -37,5 +37,5 @@ def test_declaration_only_formats_are_never_discovered(tmp_path, suffix, folder)
     assert decision.reason == f"unsupported discovery suffix {suffix.lower()!r}"
     assert suffix.lower() in PARSER_DOCUMENT_SUFFIXES
 
-    selected, _, coverage = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path))
-    assert coverage.complete and selected == []
+    survey = discovered(tmp_path)
+    assert survey.complete and not survey.files

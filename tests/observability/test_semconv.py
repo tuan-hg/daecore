@@ -10,12 +10,12 @@ from tests._helpers.sealed_logs import log_rows, pin_telemetry_key
 
 
 def test_registry_covers_current_event_surfaces() -> None:
-    from daecore.observability.semconv import LOG_SCHEMAS, known_event_names
+    from daecore.observability.semconv import LOG_SCHEMAS
 
-    assert 'read_audit' in known_event_names('mcp_events')
-    assert 'mcp_tool_timed_out' in known_event_names('mcp_events')
-    assert 'update.installed' in known_event_names('daemon_events')
+    known = {name: set(schema.events) for name, schema in LOG_SCHEMAS.items()}
+    assert {'read_audit', 'mcp_tool_timed_out', 'recall_return'} <= known['mcp_events']
     assert {
+        'update.installed',
         'maintenance.entered',
         'maintenance.fenced',
         'maintenance.cutover_started',
@@ -28,11 +28,9 @@ def test_registry_covers_current_event_surfaces() -> None:
         'lifecycle.final_detach',
         'lifecycle.stopped',
         'lifecycle.boot_stage',
-    } <= known_event_names('daemon_events')
-    assert 'native_memory_sync' in known_event_names('reindex_events')
-    assert 'watcher_sweep' in known_event_names('reindex_events')
-    assert 'recall_return' in known_event_names('mcp_events')
-    assert 'query_recorded' in known_event_names('queries')
+    } <= known['daemon_events']
+    assert {'native_memory_sync', 'watcher_sweep'} <= known['reindex_events']
+    assert 'query_recorded' in known['queries']
     # The adoption ledger is a keyed materialized summary, not an event log.
     assert 'adoption_ledger' not in LOG_SCHEMAS
 
@@ -60,7 +58,7 @@ def test_every_literal_daemon_event_name_and_level_is_valid() -> None:
     at runtime with a stderr note, so each literal one in source must be valid."""
     from pathlib import Path
 
-    from daecore.observability.semconv import known_event_names, validate_event_record
+    from daecore.observability.semconv import LOG_SCHEMAS, validate_event_record
 
     def level_is_valid(level: str) -> bool:
         return not validate_event_record('daemon_events', {
@@ -68,7 +66,7 @@ def test_every_literal_daemon_event_name_and_level_is_valid() -> None:
             'level': level, 'reason': 'probe',
         })
 
-    known = known_event_names('daemon_events')
+    known = LOG_SCHEMAS['daemon_events'].events
     found = list(_emitted_literals(Path(__file__).resolve().parents[2] / 'src' / 'daecore'))
     assert len(found) > 20
     assert [(where, kind) for where, kind, _level in found if kind is not None and kind not in known] == []

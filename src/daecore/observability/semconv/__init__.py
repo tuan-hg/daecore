@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .contracts import EventValidationIssue, EventVerificationReport
-from .schemas import LOG_SCHEMAS, QUERY_RESULT_SCHEMA_VERSION, known_event_names, log_name_for_path
+from .schemas import LOG_SCHEMAS, QUERY_RESULT_SCHEMA_VERSION, log_name_for_path
 from .validation import validate_event_record
 from .verification import event_snapshot, verify_event_logs
 
@@ -24,7 +24,6 @@ __all__ = [
     'EventValidationIssue',
     'EventVerificationReport',
     'event_snapshot',
-    'known_event_names',
     'log_name_for_path',
     'runtime_issues_for_path',
     'validate_event_record',

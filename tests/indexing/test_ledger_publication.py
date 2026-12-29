@@ -612,7 +612,6 @@ def _served_takes(workspaces, change: str) -> None:
     from dataclasses import replace
 
     from daecore.retrieval import file_ingest, sweep
-    from daecore.storage.index import search_atoms
 
     workspace = workspaces.workspace('ws-a')
     path = workspaces.roots['ws-a'] / 'docs' / 'a.md'
@@ -636,7 +635,7 @@ def _served_takes(workspaces, change: str) -> None:
                                                       policy_owed=workspace.policy.policy_hash))
         else:
             # As a memory saved meanwhile is projected into it.
-            search_atoms.advance_search_revision(conn)
+            conn.execute("UPDATE daecore_meta SET value=value+1 WHERE key='search_revision'")
         conn.commit()
 
 

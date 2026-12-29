@@ -598,13 +598,13 @@ def test_git_comparison_settings_changed_during_a_scan_make_it_incomplete(worksp
 
 
 def test_declared_alias_anchor_keeps_both_names_and_parser_resolution(workspace):
-    from daecore.eligibility.listings import expand_paths
+    from tests._helpers.lanes import declared
     from tests.core.test_rooted_file_read import _alias
 
     root, _ = workspace
-    actual = write(root, 'real/module.py')
+    write(root, 'real/module.py')
     _alias(root / 'alias', root / 'real')
     source = SourceConfig(name='code', path='alias', files=('*.py',))
     scan = observe(workspace, declared_sources=(source,), discovery_enabled=False)
     assert scan.complete and set(files(workspace, scan)) == {'alias/module.py', 'real/module.py'}
-    assert expand_paths('alias', ('*.py',), root) == [actual]
+    assert declared(root, 'alias', '*.py') == ['real/module.py']

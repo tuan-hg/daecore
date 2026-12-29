@@ -1,7 +1,7 @@
 """Semantic conventions for MCP continuity episodes."""
 from __future__ import annotations
 
-from daecore.observability.semconv import known_event_names, validate_event_record
+from daecore.observability.semconv import LOG_SCHEMAS, validate_event_record
 
 
 def test_registry_covers_all_continuity_phases() -> None:
@@ -10,7 +10,7 @@ def test_registry_covers_all_continuity_phases() -> None:
         "mcp_continuity.outage",
         "mcp_continuity.planned",
         "mcp_continuity.recovered",
-    } <= known_event_names("mcp_events")
+    } <= set(LOG_SCHEMAS["mcp_events"].events)
 
 
 def test_planned_event_requires_explicit_maintenance_lineage() -> None:

@@ -12,8 +12,8 @@ from daecore.config import (
     parse_authority_document,
     validate_authority_document,
 )
-from daecore.eligibility.listings import expand_paths
 from daecore.workspace.registry import Registry, WorkspaceEntry
+from tests._helpers.lanes import declared
 
 TEMPLATE = (
     Path(__file__).resolve().parents[2]
@@ -50,7 +50,4 @@ def test_commented_workspace_example_works_when_uncommented(tmp_path) -> None:
     for rel in ('docs/notes/a.md', 'docs/notes/deep/b.md', 'docs/notes/private/c.md', 'docs/notes/d.txt'):
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text('# Note\n', encoding='utf-8')
-    taken = expand_paths(source.path, source.files, tmp_path)
-    assert [path.relative_to(tmp_path).as_posix() for path in taken] == [
-        'docs/notes/a.md', 'docs/notes/deep/b.md',
-    ]
+    assert declared(tmp_path, source.path, *source.files) == ['docs/notes/a.md', 'docs/notes/deep/b.md']

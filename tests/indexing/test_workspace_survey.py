@@ -14,13 +14,11 @@ import pytest
 from daecore import filesystem_walk
 from daecore.config import load_authority_document, resolve_workspace_policy
 from daecore.eligibility.declared import selected_by
-from daecore.eligibility.listings import expand_paths, walk_discovered
 from daecore.eligibility.path_verdict import decide_path
 from daecore.eligibility.survey_walk import SurveyWalk, survey_workspace
 from daecore.filesystem_walk import (
     TraversalLimits,
     logical_path,
-    logical_relative_path,
     physical_path,
 )
 from daecore.ignore_policy import WorkspaceIgnore
@@ -231,12 +229,9 @@ def test_a_file_whose_details_cannot_be_read_is_unexamined_and_leaves_the_survey
         return real_stat(self, *args, **kwargs)
 
     monkeypatch.setattr(pathlib.Path, 'stat', stat)
-    _found, excluded, report = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, ()))
     survey = _survey(tmp_path)
 
-    # Existing routes still read the walk as complete and the file as left out; the survey never takes the
-    # unexamined file for one that is gone.
-    assert report.complete and [(item.rel_path, item.examined) for item in excluded] == [('notes/locked.md', False)]
+    # The survey never takes the unexamined file for one that is gone.
     assert set(survey.files) == {'notes/plan.md'} and set(survey.unexamined) == {'notes/locked.md'}
     assert not survey.complete
 
@@ -656,14 +651,8 @@ def test_each_declaration_takes_in_the_shared_walk_what_its_own_expansion_takes(
 
     survey = _survey(root, declarations)
 
-    expanded = {item.name: [logical_relative_path(path, root) for path in expand_paths(item.path, item.files, root)]
-                for item in declarations}
-    owners: dict[str, str] = {}
-    for item in declarations:
-        for key in expanded[item.name]:
-            owners.setdefault(key, item.name)
-    assert {key: seen.source_name for key, seen in survey.files.items() if seen.lane == 'declared'} == owners
-    assert survey.declared_matches == {name: len(keys) for name, keys in expanded.items()}
+    assert survey.declared_matches == {'all-docs': 5, 'guide': 1, 'nested': 1, 'linked': 1, 'built': 1, 'notes': 1, 'one': 1}
+    owners = {key: seen.source_name for key, seen in survey.files.items() if seen.lane == 'declared'}
     assert owners == {'docs/guide.md': 'all-docs', 'docs/sub/deep.md': 'all-docs', 'docs/sub/skip.md': 'all-docs',
                       'docs/table.csv': 'all-docs', 'elsewhere/x.md': 'all-docs', 'real/docs/linked.md': 'linked',
                       'build/out.md': 'built', 'notes/café.md': 'notes', 'top.md': 'one'}

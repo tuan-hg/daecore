@@ -496,19 +496,6 @@ def init_search_schema(conn) -> None:
     initialize_lexical(conn)
 
 
-def init_vector_view(conn) -> None:
-    conn.execute(_VECTOR_VIEW_DDL)
-    for statement in _VECTOR_TRIGGERS:
-        conn.execute(statement)
-
-
-def advance_search_revision(conn) -> None:
-    """Invalidate every vector block and code partition after full table replacement."""
-    conn.execute(_ADVANCE_SEARCH_REVISION)
-    conn.executemany("INSERT INTO search_scope_revisions VALUES(?, 1) "
-                     'ON CONFLICT(scope) DO UPDATE SET revision=revision+1', [('vectors',), ('codes',)])
-
-
 def search_revision(conn, *, workspace_ids=None, include_memory=True, include_vectors=True) -> int:
     """A monotone watermark for the populations this request can observe.
 

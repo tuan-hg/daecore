@@ -8,8 +8,8 @@ import pytest
 
 from daecore.eligibility.declared import within_declaration
 from daecore.eligibility.discovery import ExcludedPath, consider_discovered
-from daecore.eligibility.listings import walk_discovered
 from daecore.ignore_policy import WorkspaceIgnore
+from tests._helpers.lanes import declared, discovered
 
 _NOTE = '# Note\n\nThis note records a decision and the reason for it.\n'
 
@@ -35,12 +35,10 @@ _LAYERS = pytest.mark.parametrize(('gitignore', 'patterns'), [
 @_LAYERS
 def test_the_walk_and_one_path_leave_out_a_file_an_ignore_line_names(tmp_path, gitignore, patterns):
     root = _workspace(tmp_path / 'ws', gitignore=gitignore)
-    files, excluded, report = walk_discovered(root, ignore_rules=WorkspaceIgnore(root, patterns))
-    left_out = ExcludedPath('docs/secret.md', 'ignore policy excludes this file')
-    assert [item.rel_path for item in files] == ['docs/keep.md']
-    assert left_out in excluded and report.complete
-    assert consider_discovered(root, root / 'docs' / 'secret.md',
-                               ignore_rules=WorkspaceIgnore(root, patterns)) == left_out
+    survey = discovered(root, patterns)
+    assert survey.complete and list(survey.files) == ['docs/keep.md']
+    assert consider_discovered(root, root / 'docs' / 'secret.md', ignore_rules=WorkspaceIgnore(root, patterns)) == (
+        ExcludedPath('docs/secret.md', 'ignore policy excludes this file'))
 
 
 @_LAYERS
@@ -114,12 +112,11 @@ def test_a_declaration_can_select_only_its_file_or_inside_its_folder(tmp_path, d
     assert within_declaration(declared, tmp_path, tmp_path / path) is within
 
 
-def test_one_path_answers_what_the_declarations_and_the_walk_take(tmp_path):
+def test_one_path_answers_what_the_survey_takes(tmp_path):
     from types import SimpleNamespace
 
-    from daecore.eligibility.listings import expand_paths
     from daecore.eligibility.path_verdict import decide_path
-    from daecore.filesystem_walk import logical_relative_path
+    from daecore.eligibility.survey_walk import survey_workspace
 
     root = _workspace(tmp_path / 'ws', gitignore='secret.md\n')
     for rel, body in (('build/keep.md', _NOTE), ('build/generated.md', _NOTE), ('declared/a.md', _NOTE),
@@ -132,13 +129,9 @@ def test_one_path_answers_what_the_declarations_and_the_walk_take(tmp_path):
         SimpleNamespace(name='kept', path='build', files=('keep.md',)),
         SimpleNamespace(name='project', path='pyproject.toml', files=()),
     )
-    taken: dict[str, tuple[str, str | None]] = {}
-    for item in declarations:
-        for path in expand_paths(item.path, item.files, root):
-            taken.setdefault(logical_relative_path(path, root), ('declared', item.name))
-    walked, _excluded, _report = walk_discovered(root, ignore_rules=WorkspaceIgnore(root, ('build/',)))
-    for item in walked:
-        taken.setdefault(item.rel_path, ('discovered', None))
+    survey = survey_workspace(root, declarations=declarations, discovers=True,
+                              ignore_rules=WorkspaceIgnore(root, ('build/',)))
+    taken = {key: (seen.lane, seen.source_name) for key, seen in survey.files.items()}
 
     answered = {}
     for path in (path for path in root.rglob('*') if path.is_file() and '.git' not in path.relative_to(root).parts):
@@ -200,7 +193,6 @@ def test_a_file_reached_through_a_link_belongs_to_the_declaration_whose_link_sel
     Expansion resolves the link, so both select the one file and the first owns it, however it is spelled."""
     from types import SimpleNamespace
 
-    from daecore.eligibility.listings import expand_paths
     from daecore.eligibility.path_verdict import decide_path
 
     root = _workspace(tmp_path / 'ws')
@@ -211,7 +203,7 @@ def test_a_file_reached_through_a_link_belongs_to_the_declaration_whose_link_sel
         SimpleNamespace(name='through-link', path='docs', files=('linked/x.md',)),
         SimpleNamespace(name='by-name', path='real/x.md', files=()),
     )
-    assert [expand_paths(item.path, item.files, root) for item in declarations] == [[root / 'real' / 'x.md']] * 2
+    assert [declared(root, item.path, *item.files) for item in declarations] == [['real/x.md']] * 2
     for spelled in (root / 'real' / 'x.md', root / 'docs' / 'linked' / 'x.md'):
         verdict = decide_path(root, spelled, declarations=declarations, discovers=False, ignore_rules=None)
         assert (verdict.rel_path, verdict.owner, verdict.also) == ('real/x.md', 'through-link', ('by-name',))
@@ -236,15 +228,14 @@ def test_a_declaration_that_cannot_be_expanded_leaves_every_path_undecided(tmp_p
 def test_daecore_s_own_folder_in_another_case_is_never_selected(tmp_path):
     from types import SimpleNamespace
 
-    from daecore.eligibility.listings import expand_paths
     from daecore.eligibility.path_verdict import decide_path
 
     root = _workspace(tmp_path / 'ws')
     (root / '.Daecore').mkdir()
     (root / '.Daecore' / 'notes.md').write_text(_NOTE, encoding='utf-8')
     with pytest.raises(ValueError, match='never indexable'):
-        expand_paths('.Daecore', ('*',), root)
-    assert expand_paths('.', ('*.md',), root) == [root / 'docs' / 'keep.md', root / 'docs' / 'secret.md']
+        declared(root, '.Daecore', '*')
+    assert declared(root, '.', '*.md') == ['docs/keep.md', 'docs/secret.md']
     verdict = decide_path(root, root / '.Daecore' / 'notes.md',
                           declarations=(SimpleNamespace(name='all', path='.', files=('**/*.md',)),),
                           discovers=True, ignore_rules=WorkspaceIgnore(root, ()))

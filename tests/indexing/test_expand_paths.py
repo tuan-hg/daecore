@@ -12,13 +12,14 @@ from unittest import mock
 import pytest
 
 from daecore import filesystem_walk
-from daecore.eligibility import listings
+from daecore.eligibility import survey_walk
 from daecore.filesystem_walk import (
     TraversalIssue,
     TraversalReport,
     TraversalResult,
     WalkOutcome,
 )
+from tests._helpers.lanes import declared
 
 
 class ExpandPathTraversalTests(unittest.TestCase):
@@ -38,11 +39,11 @@ class ExpandPathTraversalTests(unittest.TestCase):
             repo = Path(tmp)
             (repo / "docs").mkdir()
             with mock.patch.object(
-                listings,
+                survey_walk,
                 "walk_shared",
                 return_value=(WalkOutcome(TraversalResult(files=(), report=report)),),
             ), self.assertRaisesRegex(ValueError, "outside"):
-                list(listings.expand_paths("docs", ("*",), repo))
+                declared(repo, "docs", "*")
 
     def test_declared_directory_alias_outside_repo_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -59,7 +60,7 @@ class ExpandPathTraversalTests(unittest.TestCase):
                 self.skipTest(f"directory symlinks are unavailable: {exc}")
 
             with self.assertRaisesRegex(ValueError, "outside"):
-                list(listings.expand_paths("docs", ("*.md",), repo))
+                declared(repo, "docs", "*.md")
 
     def test_anchored_files_lines_prune_folders_that_cannot_match(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -78,9 +79,9 @@ class ExpandPathTraversalTests(unittest.TestCase):
                 return real_scandir(path)
 
             with mock.patch.object(filesystem_walk.os, "scandir", guarded_scandir):
-                paths = list(listings.expand_paths(".", ("/projects/*/docs/*.md",), root))
+                paths = declared(root, ".", "/projects/*/docs/*.md")
 
-        self.assertEqual([path.name for path in paths], ["guide.md"])
+        self.assertEqual(paths, ["projects/app/docs/guide.md"])
 
     def test_a_double_star_line_matches_zero_or_more_folders(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -90,9 +91,9 @@ class ExpandPathTraversalTests(unittest.TestCase):
             (root / "a" / "sub" / "nested.md").write_text("a", encoding="utf-8")
             (root / "outside.md").write_text("a", encoding="utf-8")
 
-            paths = list(listings.expand_paths(".", ("/a/**/*.md",), root))
+            paths = declared(root, ".", "/a/**/*.md")
 
-        self.assertEqual(sorted(path.name for path in paths), ["nested.md", "top.md"])
+        self.assertEqual(paths, ["a/sub/nested.md", "a/top.md"])
 
     def test_a_line_with_a_slash_is_anchored_to_the_source_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -102,11 +103,11 @@ class ExpandPathTraversalTests(unittest.TestCase):
             (root / "docs" / "sub" / "note.md").write_text("a", encoding="utf-8")
             (root / "docs" / "nested" / "sub" / "deep.md").write_text("a", encoding="utf-8")
 
-            anchored = listings.expand_paths("docs", ("sub/*.md",), root)
-            anywhere = listings.expand_paths("docs", ("**/sub/*.md",), root)
+            anchored = declared(root, "docs", "sub/*.md")
+            anywhere = declared(root, "docs", "**/sub/*.md")
 
-        self.assertEqual([path.name for path in anchored], ["note.md"])
-        self.assertEqual(sorted(path.name for path in anywhere), ["deep.md", "note.md"])
+        self.assertEqual(anchored, ["docs/sub/note.md"])
+        self.assertEqual(anywhere, ["docs/nested/sub/deep.md", "docs/sub/note.md"])
 
     def test_files_lines_reach_long_windows_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -122,15 +123,12 @@ class ExpandPathTraversalTests(unittest.TestCase):
                 reachable_path.parent.mkdir(parents=True)
                 reachable_path.write_text("knowledge", encoding="utf-8")
 
-                paths = list(listings.expand_paths("docs", ("*.md",), root))
+                paths = declared(root, "docs", "*.md")
             finally:
                 if os.name == "nt":
                     shutil.rmtree(Path(f"\\\\?\\{root}"), ignore_errors=True)
 
-        self.assertEqual([path.name for path in paths], ["knowledge.md"])
-        from daecore.retrieval.build.source import normalize_source_path
-
-        self.assertNotIn("\\\\?\\", normalize_source_path(paths[0], root))
+        self.assertEqual(paths, [f"docs/{long_dir.name}/knowledge.md"])
 
 
 def _write(path: Path) -> Path:
@@ -139,15 +137,11 @@ def _write(path: Path) -> Path:
     return path
 
 
-def _taken(root: Path, path: str, *files: str) -> list[str]:
-    return [p.relative_to(root).as_posix() for p in listings.expand_paths(path, files, root)]
-
-
 def test_a_folder_source_takes_what_its_files_lines_match(tmp_path):
     for rel in ('a.md', 'b.txt', 'drafts/c.md', 'deep/d.md', 'deep/drafts/e.md'):
         _write(tmp_path / 'docs' / rel)
     # `drafts/**` holds a slash, so it is anchored to the source folder.
-    assert _taken(tmp_path, 'docs', '*.md', '!drafts/**') == [
+    assert declared(tmp_path, 'docs', '*.md', '!drafts/**') == [
         'docs/a.md', 'docs/deep/d.md', 'docs/deep/drafts/e.md',
     ]
 
@@ -156,22 +150,22 @@ def test_a_matched_folder_takes_everything_inside_it(tmp_path):
     for rel in ('notes/keep.md', 'notes/drafts/x.md', 'notes/y.md'):
         _write(tmp_path / 'docs' / rel)
     # As in git, a `!` line cannot drop a path inside a folder that is taken...
-    assert _taken(tmp_path, 'docs', 'notes/', '!notes/keep.md') == [
+    assert declared(tmp_path, 'docs', 'notes/', '!notes/keep.md') == [
         'docs/notes/drafts/x.md', 'docs/notes/keep.md', 'docs/notes/y.md',
     ]
     # ...so take the folder's contents and drop the exceptions.
-    assert _taken(tmp_path, 'docs', 'notes/*', '!notes/drafts/', '!notes/keep.md') == [
+    assert declared(tmp_path, 'docs', 'notes/*', '!notes/drafts/', '!notes/keep.md') == [
         'docs/notes/y.md',
     ]
 
 
 def test_a_folder_needs_files_and_a_file_takes_none(tmp_path):
-    note = _write(tmp_path / 'docs' / 'a.md')
+    _write(tmp_path / 'docs' / 'a.md')
     with pytest.raises(ValueError, match='is a folder; list the files'):
-        listings.expand_paths('docs', (), tmp_path)
+        declared(tmp_path, 'docs')
     with pytest.raises(ValueError, match='is a file'):
-        listings.expand_paths('docs/a.md', ('*',), tmp_path)
-    assert listings.expand_paths('docs/a.md', (), tmp_path) == [note]
+        declared(tmp_path, 'docs/a.md', '*')
+    assert declared(tmp_path, 'docs/a.md') == ['docs/a.md']
 
 
 def test_an_anchored_source_never_enters_folders_it_cannot_reach(tmp_path, monkeypatch):
@@ -179,16 +173,16 @@ def test_an_anchored_source_never_enters_folders_it_cannot_reach(tmp_path, monke
     _write(tmp_path / 'docs' / 'sub' / 'deeper' / 'x.md')
     _write(tmp_path / 'docs' / 'page.md' / 'inside.txt')
     asked: dict[str, bool] = {}
-    walk = listings.walk_shared
+    walk = survey_walk.walk_shared
 
     def recording_walk(root, rules, **options):
         rules = [dataclasses.replace(item, should_descend=lambda folder, descend=item.should_descend: asked.setdefault(
             folder, descend(folder))) for item in rules]
         return walk(root, rules, **options)
 
-    monkeypatch.setattr(listings, 'walk_shared', recording_walk)
+    monkeypatch.setattr(survey_walk, 'walk_shared', recording_walk)
     # A folder the line matches is entered and taken whole, as in git.
-    assert _taken(tmp_path, 'docs', '/*.md') == ['docs/page.md/inside.txt', 'docs/top.md']
+    assert declared(tmp_path, 'docs', '/*.md') == ['docs/page.md/inside.txt', 'docs/top.md']
     assert asked == {'page.md': True, 'sub': False}
 
 
@@ -200,4 +194,4 @@ def test_files_lines_follow_the_workspace_case_rule(tmp_path, ignore_case):
     flag = 'true' if ignore_case else 'false'
     (root / '.git' / 'config').write_text(f'[core]\n\tignorecase = {flag}\n', encoding='utf-8')
     _write(root / 'docs' / 'UPPER.MD')
-    assert _taken(root, 'docs', '*.md') == (['docs/UPPER.MD'] if ignore_case else [])
+    assert declared(root, 'docs', '*.md') == (['docs/UPPER.MD'] if ignore_case else [])

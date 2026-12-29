@@ -13,7 +13,7 @@ from daecore.storage.index import chunk_projection, connections, diagnostics, po
 from daecore.storage.index import key as index_key
 from daecore.storage.index.generations import artifacts, candidates, lease, publication, retention
 from daecore.storage.janitor import plan_prune
-from tests._helpers.index_diagnostics import write_diagnostic
+from tests._helpers.index_diagnostics import maintained, write_diagnostic
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
@@ -176,7 +176,7 @@ def test_detected_clock_anomalies_extend_the_deadline(tmp_path, clock, direction
     before = record.path.read_bytes()
     assert plan_prune(tmp_path, now=clock.wall) == []
     assert record.path.read_bytes() == before, 'preview cannot write clock observations'
-    outcomes = list(diagnostics.maintain(base))
+    outcomes = maintained(base)
     assert any('clock anomaly' in outcome.reason for outcome in outcomes)
     updated = diagnostics.record_for_primary(base, record.primary)
     assert updated.clock_extended
@@ -228,7 +228,7 @@ with lease.generation_lease(Path(sys.argv[1])):
         assert source.read_bytes() == b'original'
         assert Path(str(source) + '-shm').read_bytes() == b'original-shm'
     with lease.generation_lease(base):
-        assert list(diagnostics.maintain(base)) == []
+        assert maintained(base) == []
     complete = diagnostics.record_for_primary(base, record.primary)
     assert complete.value['state'] == 'retained' and complete.replacement is None
     assert complete.primary.read_bytes() == b'original'
@@ -445,7 +445,7 @@ def test_completion_receipt_retries_without_redeleting_or_losing_original_reason
     assert report['deleted'] == 1 and report['retained'] == 1
     assert not record.primary.exists() and diagnostics.record_for_primary(base, record.primary).value['state'] == 'retained'
     with lease.generation_lease(base):
-        assert list(diagnostics.maintain(base)) == []
+        assert maintained(base) == []
     completed = diagnostics.record_for_primary(base, record.primary)
     assert completed.value['state'] == 'removed' and completed.value['reason'] == record.value['reason']
     assert _cleanup(tmp_path)['deleted'] == 0

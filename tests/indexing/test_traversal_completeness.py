@@ -9,15 +9,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.eligibility.listings import expand_paths, walk_discovered
+from daecore.eligibility.declared import DeclaredWalk
 from daecore.eligibility.survey_walk import survey_workspace
 from daecore.filesystem_walk import (
     TraversalIncompleteError,
     TraversalLimits,
     logical_path,
     walk_files,
+    walk_shared,
 )
 from daecore.ignore_policy import WorkspaceIgnore
+from tests._helpers.lanes import discovered
 
 
 def _write_documents(root, count: int) -> None:
@@ -28,20 +30,14 @@ def _write_documents(root, count: int) -> None:
         )
 
 
-def test_convention_file_limit_returns_an_incomplete_counted_receipt(tmp_path):
+def test_convention_file_limit_leaves_the_survey_incomplete(tmp_path):
     _write_documents(tmp_path, 2)
 
-    candidates, excluded, traversal = walk_discovered(
-        tmp_path, ignore_rules=WorkspaceIgnore(tmp_path),
-        limits=TraversalLimits(files=1, directories=10),
-    )
+    survey = discovered(tmp_path, limits=TraversalLimits(files=1, directories=10))
 
-    assert len(candidates) == 1
-    assert traversal.complete is False
-    assert traversal.error == 'TraversalFileLimitExceeded'
-    assert traversal.files_seen == 2
-    assert traversal.files_returned == 1
-    assert any('file safety limit exceeded' in item.reason for item in excluded)
+    assert len(survey.files) == 1
+    assert (survey.complete, survey.error) == (False, 'TraversalFileLimitExceeded')
+    assert survey.unexamined == {'.': 'the walk stopped before it finished'}
 
 
 def test_directory_enumeration_is_bounded_before_sorting(tmp_path, monkeypatch):
@@ -85,15 +81,10 @@ def test_convention_directory_limit_is_not_reported_as_a_complete_empty_tree(tmp
     nested.mkdir(parents=True)
     (nested / 'knowledge.md').write_text('# Knowledge', encoding='utf-8')
 
-    candidates, _excluded, traversal = walk_discovered(
-        tmp_path, ignore_rules=WorkspaceIgnore(tmp_path),
-        limits=TraversalLimits(files=10, directories=1),
-    )
+    survey = discovered(tmp_path, limits=TraversalLimits(files=10, directories=1))
 
-    assert candidates == []
-    assert traversal.complete is False
-    assert traversal.error == 'TraversalDirectoryLimitExceeded'
-    assert traversal.directories_seen == 2
+    assert not survey.files
+    assert (survey.complete, survey.error) == (False, 'TraversalDirectoryLimitExceeded')
 
 
 
@@ -120,22 +111,23 @@ def test_declared_recursive_limit_raises_instead_of_returning_partial_files(
     tmp_path, monkeypatch,
 ):
     from daecore import filesystem_walk
-    from daecore.eligibility.listings import visit_source_files
 
     _write_documents(tmp_path, 2)
     monkeypatch.setattr(filesystem_walk, 'MAX_TRAVERSAL_FILES', 1)
 
+    visited = []
+    walk = DeclaredWalk('.', ('*.md',), tmp_path, visited.append)
     with pytest.raises(TraversalIncompleteError) as raised:
-        list(expand_paths('.', ('*.md',), tmp_path))
+        walk.finish(walk_shared(tmp_path, (walk.rules,), containment_root=tmp_path)[0])
 
     assert raised.value.report.complete is False
     assert raised.value.report.files_seen == 2
     # Declared members stream to their visitor instead of collecting in the walk's
     # result, so only the member within the limit arrives before the walk fails.
-    visited = []
-    with pytest.raises(TraversalIncompleteError):
-        visit_source_files('.', ('*.md',), tmp_path, visited.append)
     assert len(visited) == 1
+    source = SimpleNamespace(name='notes', path='.', files=('*.md',))
+    survey = survey_workspace(tmp_path, declarations=[source], discovers=False, ignore_rules=None)
+    assert not survey.complete and not survey.files and survey.unlisted_declarations == {'notes'}
 
 
 def test_unreadable_subtree_does_not_stop_sibling_enumeration(tmp_path, monkeypatch):

@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 
 from daecore.eligibility.discovery import ExcludedPath, consider_discovered
-from daecore.eligibility.listings import walk_discovered
 from daecore.eligibility.survey_walk import survey_workspace
 from daecore.ignore_policy import WorkspaceIgnore
+from tests._helpers.lanes import discovered
 
 
 def _write(path: Path, text: str) -> None:
@@ -39,11 +39,8 @@ def test_automatic_discovery_checks_the_resolved_alias_destination(tmp_path, ali
             (root / 'docs/public-alias.md').symlink_to(public)
         except OSError as exc:
             pytest.skip(f'file symlink unavailable: {exc}')
-    candidates, excluded, report = walk_discovered(root, ignore_rules=WorkspaceIgnore(root))
-    assert report.complete
-    assert [item.rel_path for item in candidates] == ['docs/public.md']
-    assert all('private' not in item.rel_path for item in candidates)
-    assert any('ignore policy' in item.reason for item in excluded)
+    survey = discovered(root)
+    assert survey.complete and list(survey.files) == ['docs/public.md']
     decision = consider_discovered(root, alias, ignore_rules=WorkspaceIgnore(root))
     assert isinstance(decision, ExcludedPath) and 'ignore policy' in decision.reason
 
@@ -55,11 +52,7 @@ def test_rejected_and_archived_narrative_results_remain_recallable(tmp_path):
         "# Rejected candidate\n\nThe arm regressed recall and must not be retried unchanged.",
     )
 
-    candidates, _excluded, _report = walk_discovered(root, ignore_rules=WorkspaceIgnore(root))
-
-    assert [candidate.rel_path for candidate in candidates] == [
-        "evaluation/_archive/candidate-rejected/verdict.md"
-    ]
+    assert list(discovered(root).files) == ["evaluation/_archive/candidate-rejected/verdict.md"]
 
 
 def test_evaluation_logs_and_plain_text_need_a_declared_source(tmp_path):
@@ -68,10 +61,9 @@ def test_evaluation_logs_and_plain_text_need_a_declared_source(tmp_path):
     _write(root / "eval" / "results" / "investigation.log", "Experiment conclusion\n\nDecision: retain the arm.")
     _write(root / "eval" / "results" / "notes.txt", "Narrative notes about the run.")
 
-    candidates, _excluded, report = walk_discovered(root, ignore_rules=WorkspaceIgnore(root))
+    survey = discovered(root)
 
-    assert report.complete
-    assert [candidate.rel_path for candidate in candidates] == ["eval/results/report.md"]
+    assert survey.complete and list(survey.files) == ["eval/results/report.md"]
 
 
 def test_the_survey_records_the_ignore_inputs_and_verdict_of_a_nested_folder(tmp_path):

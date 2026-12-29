@@ -550,10 +550,3 @@ _LOG_BY_FILENAME = {schema.filename: name for name, schema in LOG_SCHEMAS.items(
 
 def log_name_for_path(path: Path | str) -> str | None:
     return _LOG_BY_FILENAME.get(Path(path).name)
-
-
-def known_event_names(log_name: str) -> frozenset[str]:
-    schema = LOG_SCHEMAS.get(log_name)
-    if schema is None:
-        return frozenset()
-    return frozenset(schema.events)

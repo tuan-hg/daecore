@@ -278,19 +278,11 @@ def refresh_release_notice(
         lock.release()
 
 
-def _update_command(state: update_state.UpdateState | None) -> str:
+def _update_command(state: update_state.UpdateState) -> str:
     # Plain update takes the newest release, so a local tree has to be named.
-    if state is not None and state.source_kind == 'local':
+    if state.source_kind == 'local':
         return f'daecore update --source {state.source_path}'
     return 'daecore update'
-
-
-def notice_command() -> str:
-    """The command that reaches what a notice names."""
-    try:
-        return _update_command(update_state.read_update_state())
-    except update_state.UpdateStateError:
-        return _update_command(None)
 
 
 def _notice_target(state: update_state.UpdateState) -> str | None:
@@ -379,7 +371,6 @@ __all__ = [
     'ReleaseNotice',
     'VersionPollResult',
     'claim_human_release_notice',
-    'notice_command',
     'committed_revision',
     'poll_pypi_latest',
     'refresh_release_notice',

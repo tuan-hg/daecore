@@ -10,10 +10,9 @@ from __future__ import annotations
 import pytest
 
 from daecore.config import AuthorityConfigError, load_config
-from daecore.eligibility.listings import walk_discovered
-from daecore.ignore_policy import WorkspaceIgnore
 from daecore.workspace.registry import WorkspaceEntry
 from tests._authority_fixtures import write_authority
+from tests._helpers.lanes import discovered
 from tests._helpers.workspace_registry import register_workspace
 
 
@@ -54,9 +53,7 @@ def test_workspace_resolution_propagates_invalid_authority(
 def test_repo_daecoreignore_directory_is_inert(tmp_path):
     (tmp_path / ".daecoreignore").mkdir()
 
-    files, _, coverage = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path))
-
-    assert coverage.complete
+    assert discovered(tmp_path).complete
 
 
 def test_repo_daecoreignore_invalid_bytes_are_inert(tmp_path):
@@ -68,6 +65,6 @@ def test_repo_daecoreignore_invalid_bytes_are_inert(tmp_path):
         encoding="utf-8",
     )
 
-    files, _, coverage = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path))
+    survey = discovered(tmp_path)
 
-    assert coverage.complete and "docs/a.md" in {file.rel_path for file in files}
+    assert survey.complete and "docs/a.md" in survey.files

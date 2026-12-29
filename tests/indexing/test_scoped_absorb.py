@@ -595,7 +595,7 @@ def _corpus_row_ids(index_path: Path, workspace_id: str) -> set[str]:
 def _repoint_to_zero_match(root: Path) -> None:
     """Rewrite a workspace's stanza so its declared glob matches zero files.
 
-    expand_paths then returns empty WITHOUT raising — the exact reachable path
+    The survey then finds nothing WITHOUT raising — the exact reachable path
     the empty-result guard guards (a registered workspace whose source now
     resolves to no files). The workspace id is the root's directory name
     (this module's fixture convention).

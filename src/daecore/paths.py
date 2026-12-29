@@ -259,16 +259,6 @@ def store_presence() -> tuple[str, str | None]:
     return ("present", None) if found else ("absent", None)
 
 
-def store_on_disk() -> bool:
-    """Planner-facing bool over :func:`store_presence`: True only when a
-    store is provably present. A probe ``error`` reads as not-present here
-    because planners (reconcile eligibility, update currency) must never
-    act on a store they cannot read — surfacing the error is doctor's job,
-    via :func:`store_presence` directly.
-    """
-    return store_presence()[0] == "present"
-
-
 __all__ = [
     "home",
     "codex_config_home",
@@ -281,6 +271,5 @@ __all__ = [
     "import_job_directory",
     "import_state_path",
     "import_state_paths",
-    "store_on_disk",
     "store_presence",
 ]

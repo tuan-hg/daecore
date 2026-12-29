@@ -17,7 +17,7 @@ from daecore.storage.index import key as index_key
 from daecore.storage.index.generations import candidates, lease, publication
 from daecore.storage.index.pointer import catalog_paths
 from daecore.storage.index.shared_generations import collect_shared_storage
-from tests._helpers.index_diagnostics import write_diagnostic
+from tests._helpers.index_diagnostics import maintained, write_diagnostic
 from tests._helpers.processes import PROCESS_START
 from tests.storage.test_index_diagnostics import KEY, _candidate, _cleanup
 from tests.storage.test_index_diagnostics import clock as clock
@@ -102,7 +102,7 @@ with lease.generation_lease(Path(sys.argv[1])):
         assert catalog.execute('SELECT digest,data FROM objects ORDER BY digest').fetchall() == payloads
     if partial_move:
         with lease.generation_lease(base):
-            assert list(diagnostics.maintain(base)) == []
+            assert maintained(base) == []
         assert diagnostics.record_for_primary(base, record.primary).value['state'] == 'retained'
         assert not source.exists()
 
@@ -219,7 +219,7 @@ with lease.generation_lease(base):
     else:
         assert not record.primary.exists()
         with lease.generation_lease(base):
-            assert list(diagnostics.maintain(base)) == []
+            assert maintained(base) == []
     current = diagnostics.record_for_primary(base, record.primary)
     assert current.value['state'] == ('retained' if phase == 'retained' else 'removed')
     assert not list(diagnostics.record_directory(base).glob('*.pending.json'))

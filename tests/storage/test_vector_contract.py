@@ -4,7 +4,6 @@ import pytest
 from daecore.retrieval.searcher import embedding_compatibility_evidence
 from daecore.storage.index import connections, errors, metadata, profiles, vector_encoding
 from daecore.storage.index.chunk_projection import vector_schema_matches
-from daecore.storage.index.search_atoms import init_vector_view
 
 
 @pytest.mark.parametrize('peak', [float('nan'), float('inf'), -float('inf'), -1.0])
@@ -71,10 +70,13 @@ def test_missing_width_constraint_is_refused_by_both_read_guards(native_text_sea
 
     conn = native_text_searcher.conn
     stamp_build_contract_meta(conn, character_geometry())
+    dependents = conn.execute("SELECT sql FROM sqlite_master WHERE name='chunk_vectors' "
+                              "OR type='trigger' AND tbl_name='vec_chunks' ORDER BY type DESC").fetchall()
     conn.execute('DROP VIEW chunk_vectors')
     conn.execute('DROP TABLE vec_chunks')
     conn.execute('CREATE TABLE vec_chunks(rowid INTEGER PRIMARY KEY, embedding_ref BLOB NOT NULL)')
-    init_vector_view(conn)
+    for (statement,) in dependents:
+        conn.execute(statement)
     from daecore.storage.index.payloads import initialize_retention
 
     initialize_retention(conn)

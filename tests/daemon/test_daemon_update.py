@@ -923,15 +923,12 @@ def test_versions_outside_the_stable_grammar_order_by_their_leading_numbers(targ
 
 
 @pytest.mark.parametrize(('fields', 'command'), [
-    ({'source_kind': 'local', 'source_path': 'C:/tree', 'source_hash': 'a' * 64}, 'daecore update --source C:/tree'),
-    ({'source_kind': 'published'}, 'daecore update'),
+    ({'source_kind': 'local', 'source_path': 'C:/tree', 'source_hash': 'a' * 64, 'latest_revision': 'b' * 40},
+     'daecore update --source C:/tree'),
+    ({'source_kind': 'published', 'latest_version': '1.1.0'}, 'daecore update'),
 ])
 def test_a_notice_names_the_command_that_reaches_its_target(fields, command):
     update_state.write_update_state(update_state.UpdateState(
         installed_version='1.0.0', runtime_target='C:/runtime', **fields,
     ))
-    assert release_notices.notice_command() == command
-
-
-def test_a_notice_with_no_record_names_plain_update():
-    assert release_notices.notice_command() == 'daecore update'
+    assert release_notices.claim_human_release_notice(now=100.0).command == command

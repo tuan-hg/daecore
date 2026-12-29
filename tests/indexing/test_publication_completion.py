@@ -191,18 +191,18 @@ def test_doctor_reports_a_generation_the_installed_models_cannot_serve(tmp_path,
 
 
 def test_a_corpus_only_build_does_not_create_an_empty_memory_store(tmp_path):
-    from daecore.paths import store_on_disk
+    from daecore.paths import store_presence
     from daecore.reconcile import plan_current
 
     _root, cfg = _one_workspace(tmp_path)
 
     _build(cfg)
 
-    assert store_on_disk() is False
+    assert store_presence() == ('absent', None)
     # A fresh build owes no migration, and planning one never provisions an
     # empty memory authority.
     assert plan_current(cfg) == ()
-    assert store_on_disk() is False
+    assert store_presence() == ('absent', None)
 
 
 def test_completion_leaves_real_outbox_obligations_untouched(tmp_path):

@@ -11,7 +11,6 @@ def test_store_presence_errors_do_not_masquerade_as_absence(monkeypatch) -> None
     state, detail = paths.store_presence()
     assert state == "error"
     assert detail == "ACL denied"
-    assert paths.store_on_disk() is False
 
 
 def test_a_plaintext_served_index_is_exposed(tmp_path) -> None:

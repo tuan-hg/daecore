@@ -473,13 +473,6 @@ def maintenance_page(base: Path, *, deadline: float | None = None, limit: int | 
             advance_inventory(base, last)
 
 
-def maintain(base: Path, *, deadline: float | None = None):
-    """Retry owner progress without interpreting results as deletion authority."""
-    for result in maintenance_page(base, deadline=deadline):
-        if isinstance(result, WorkResult):
-            yield result
-
-
 def observe(base: Path, budget):
     """Project current diagnostic evidence without opening an index or writing."""
     from datetime import UTC, datetime
@@ -547,7 +540,7 @@ def observe(base: Path, budget):
 __all__ = [
     'Diagnostic', 'RETENTION_SECONDS', 'SCHEMA', 'advance_inventory', 'cleanup_cursor',
     'copied_diagnostic_changes', 'eligible_members', 'file_identity', 'finish_removal',
-    'maintain', 'maintenance_page', 'mark_replacement', 'observe', 'quarantine',
+    'maintenance_page', 'mark_replacement', 'observe', 'quarantine',
     'read_record', 'replacement_controls', 'record_directory', 'record_for_primary', 'records', 'resume_source',
     'retention_blocker', 'source_blocker',
 ]

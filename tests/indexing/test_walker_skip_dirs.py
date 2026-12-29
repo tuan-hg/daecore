@@ -16,9 +16,8 @@ from __future__ import annotations
 import pytest
 
 from daecore.config import packaged_default_ignore_patterns
-from daecore.eligibility.listings import walk_discovered
 from daecore.filesystem_walk import INTRINSIC_SKIP_DIRS
-from daecore.ignore_policy import WorkspaceIgnore
+from tests._helpers.lanes import discovered
 
 
 @pytest.mark.parametrize('name', [
@@ -73,8 +72,7 @@ def test_a_repo_copy_inside_a_sandbox_never_reaches_admission(tmp_path):
     sandbox.mkdir(parents=True)
     (sandbox / 'audit.md').write_text(body, encoding='utf-8')
 
-    candidates, _, _report = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
-    paths = [c.rel_path.replace('\\', '/') for c in candidates]
+    paths = list(discovered(tmp_path, packaged_default_ignore_patterns()).files)
 
     assert any(p.endswith('docs/audit.md') for p in paths)
     assert not any('stryker' in p for p in paths), (
@@ -95,7 +93,6 @@ def test_local_history_copies_do_not_multiply_a_document(tmp_path):
             '# Lessons\n\nReal content.\n' * 5, encoding='utf-8',
         )
 
-    candidates, _, _report = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
-    paths = [c.rel_path.replace('\\', '/') for c in candidates]
+    paths = list(discovered(tmp_path, packaged_default_ignore_patterns()).files)
 
     assert sum('lessons' in p for p in paths) == 1, paths

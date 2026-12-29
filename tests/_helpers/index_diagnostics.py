@@ -10,7 +10,13 @@ import time
 import uuid
 from pathlib import Path
 
+from daecore.operation_files.results import WorkResult
 from daecore.storage.index import diagnostics
+
+
+def maintained(base: Path) -> list[WorkResult]:
+    """What one page of upkeep settled, without the records it only visited."""
+    return [result for result in diagnostics.maintenance_page(base) if isinstance(result, WorkResult)]
 
 
 def write_diagnostic(base: Path, content: str = 'failed index', *, sidecars=None,

@@ -5,9 +5,8 @@ import subprocess
 from pathlib import Path
 
 from daecore.config import packaged_default_ignore_patterns
-from daecore.eligibility.listings import walk_discovered
 from daecore.filesystem_walk import INTRINSIC_SKIP_DIRS
-from daecore.ignore_policy import WorkspaceIgnore
+from tests._helpers.lanes import discovered
 
 
 def _seed(root: Path, layout: dict[str, str]) -> None:
@@ -23,8 +22,8 @@ def test_finds_md_files_under_docs(tmp_path):
         "docs/b.md": "# B",
         "docs/sub/c.md": "# C",
     })
-    cands, _, _report = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
-    assert {c.rel_path for c in cands} == {"docs/a.md", "docs/b.md", "docs/sub/c.md"}
+    survey = discovered(tmp_path, packaged_default_ignore_patterns())
+    assert set(survey.files) == {"docs/a.md", "docs/b.md", "docs/sub/c.md"}
 
 
 def test_skips_node_modules(tmp_path):
@@ -32,14 +31,11 @@ def test_skips_node_modules(tmp_path):
         "docs/x.md": "# x",
         "node_modules/lodash/README.md": "# lodash",
     })
-    cands, excluded, _report = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
-    paths = {c.rel_path for c in cands}
+    survey = discovered(tmp_path, packaged_default_ignore_patterns())
+    paths = set(survey.files)
     assert "docs/x.md" in paths
     assert "node_modules/lodash/README.md" not in paths
-    assert any(
-        e.rel_path == "node_modules" and "ignore policy" in e.reason
-        for e in excluded
-    )
+    assert "node_modules" in survey.pruned
 
 
 def test_skips_dot_git(tmp_path):
@@ -47,8 +43,8 @@ def test_skips_dot_git(tmp_path):
         "docs/y.md": "# y",
         ".git/HOOKS.md": "should not appear",
     })
-    cands, _, _report = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
-    assert ".git/HOOKS.md" not in {c.rel_path for c in cands}
+    survey = discovered(tmp_path, packaged_default_ignore_patterns())
+    assert ".git/HOOKS.md" not in set(survey.files)
     assert ".git" in INTRINSIC_SKIP_DIRS
 
 
@@ -73,8 +69,8 @@ def test_evaluation_folders_are_discovered_like_any_other_folder(tmp_path):
         "tests/data/decisions.md": "# fake decisions",
         "test/notes.md": "# fake notes",
     })
-    cands, _excluded, traversal = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
-    paths = {c.rel_path for c in cands}
+    survey = discovered(tmp_path, packaged_default_ignore_patterns())
+    paths = set(survey.files)
     assert {
         "docs/real.md",
         "docs/private/guide.md",
@@ -93,7 +89,7 @@ def test_evaluation_folders_are_discovered_like_any_other_folder(tmp_path):
         "eval/research/notes.txt",
         "logs/runtime.log",
     }.isdisjoint(paths)
-    assert traversal.complete is True
+    assert survey.complete
 
 
 def test_a_repository_gitignore_keeps_its_folders_out_of_discovery(tmp_path):
@@ -103,12 +99,9 @@ def test_a_repository_gitignore_keeps_its_folders_out_of_discovery(tmp_path):
         "eval/private/labels.md": "# private labels",
         "eval/results/report.md": "# measured verdict",
     })
-    cands, excluded, _traversal = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
-    assert {c.rel_path for c in cands} == {"eval/results/report.md"}
-    assert any(
-        e.rel_path == "eval/private" and "ignore policy" in e.reason
-        for e in excluded
-    )
+    survey = discovered(tmp_path, packaged_default_ignore_patterns())
+    assert set(survey.files) == {"eval/results/report.md"}
+    assert "eval/private" in survey.pruned
 
 
 def test_the_shipped_defaults_leave_evaluation_folders_alone():
@@ -130,7 +123,7 @@ def test_generic_content_directory_names_are_not_globally_pruned(tmp_path):
         },
     )
 
-    paths = {candidate.rel_path for candidate in walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))[0]}
+    paths = set(discovered(tmp_path, packaged_default_ignore_patterns()).files)
 
     assert paths == {
         f"docs/{name}/knowledge.md"
@@ -148,8 +141,8 @@ def test_a_repository_decides_about_its_own_build_folder(tmp_path):
         "src/build/decision.md": "# why we build this way",
         "src/build/report.html": "<h1>12 tests passed</h1>",
     })
-    cands, _, _report = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
-    assert {c.rel_path for c in cands} == {"src/build/decision.md"}
+    survey = discovered(tmp_path, packaged_default_ignore_patterns())
+    assert set(survey.files) == {"src/build/decision.md"}
 
 
 def test_takes_a_large_changelog_like_any_document(tmp_path):
@@ -157,9 +150,9 @@ def test_takes_a_large_changelog_like_any_document(tmp_path):
         "CHANGELOG.md": "- A change and its reason.\n" * 5_000,
         "docs/notes.md": "# notes",
     })
-    cands, excluded, _report = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
-    assert {c.rel_path for c in cands} == {"CHANGELOG.md", "docs/notes.md"}
-    assert not excluded
+    survey = discovered(tmp_path, packaged_default_ignore_patterns())
+    assert set(survey.files) == {"CHANGELOG.md", "docs/notes.md"}
+    assert not survey.pruned
 
 
 def test_excludes_empty_files(tmp_path):
@@ -167,8 +160,8 @@ def test_excludes_empty_files(tmp_path):
         "docs/empty.md": "",
         "docs/full.md": "# content",
     })
-    cands, _, _report = walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))
-    assert {c.rel_path for c in cands} == {"docs/full.md"}
+    survey = discovered(tmp_path, packaged_default_ignore_patterns())
+    assert set(survey.files) == {"docs/full.md"}
 
 
 def test_keeps_root_level_md(tmp_path):
@@ -176,7 +169,7 @@ def test_keeps_root_level_md(tmp_path):
         "README.md": "# r",
         "CONTRIBUTING.md": "# c",
     })
-    paths = {c.rel_path for c in walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))[0]}
+    paths = set(discovered(tmp_path, packaged_default_ignore_patterns()).files)
     assert "README.md" in paths
     assert "CONTRIBUTING.md" in paths
 
@@ -196,7 +189,7 @@ def test_discovers_convention_safe_extensions_only(tmp_path):
         "docs/f.ndjson": '{"q": "declared-only stream"}\n',
         "docs/g.py": "print('not indexable')",
     })
-    paths = {c.rel_path for c in walk_discovered(tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, packaged_default_ignore_patterns()))[0]}
+    paths = set(discovered(tmp_path, packaged_default_ignore_patterns()).files)
     assert {"docs/a.md", "docs/h.rst"} == paths
     assert {
         "docs/b.txt",
@@ -225,8 +218,7 @@ def _repository(root: Path) -> Path:
 
 
 def _discovered(root: Path, patterns: tuple[str, ...] = ()) -> set[str]:
-    candidates, _, _report = walk_discovered(root, ignore_rules=WorkspaceIgnore(root, patterns))
-    return {candidate.rel_path for candidate in candidates}
+    return set(discovered(root, patterns).files)
 
 
 def test_a_linked_worktree_inside_the_workspace_is_not_discovered(tmp_path):

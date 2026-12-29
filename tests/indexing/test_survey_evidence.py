@@ -59,10 +59,10 @@ def _denied(function: str, path):
         yield
 
 
-def _finish_denied(root, path, function: str, *declarations, discovers=False, strict=False) -> Survey:
+def _finish_denied(root, path, function: str, *declarations, discovers=False, strict=False, ignored=()) -> Survey:
     """Survey ``root`` when ``path`` is listed normally and then refuses to be looked at."""
-    walk = SurveyWalk(root, declarations=declarations, discovers=discovers, ignore_rules=WorkspaceIgnore(root, ()),
-                      strict=strict)
+    walk = SurveyWalk(root, declarations=declarations, discovers=discovers,
+                      ignore_rules=WorkspaceIgnore(root, ignored), strict=strict)
     outcomes = walk_shared(walk.root, walk.rules, containment_root=walk.root)
     with _denied(function, path):
         return walk.finish(outcomes)
@@ -324,19 +324,20 @@ def test_a_survey_that_outgrows_memory_holds_the_same_facts(tmp_path, monkeypatc
     def look() -> Survey:
         # One file in the last folder cannot be located, so that declaration's earlier files are taken back.
         return _finish_denied(root, root / 'notes/deep/note-4.md', 'realpath', *declarations,
-                              discovers=not declared)
+                              discovers=not declared, ignored=('/notes/note-3.md',))
 
     if not declared:
         (root / 'notes/deep/note-4.md').unlink()
     small = look()
+    # On Windows a folder that fits in one window takes a shortcut, which must apply the same ignore lines.
     for module in (survey_store, examination):
-        monkeypatch.setattr(module, 'WINDOW', 2)
+        monkeypatch.setattr(module, 'WINDOW', 2 if declared else 6)
     with spill_surveys_with(scratch):
         large = look()
 
     assert len(opened) == 1 and not isinstance(large.observations, dict)
     assert list(large.entries()) == list(small.entries()) and large.files == small.files
     assert dict(large.observations) == small.observations and dict(large.selectors) == small.selectors
-    assert len(large.observations) == len(small.observations) and len(small.files) == (5 if declared else 14)
+    assert len(large.observations) == len(small.observations) and len(small.files) == (5 if declared else 13)
     assert large.declared_matches == small.declared_matches == ({'docs': 5, 'both': 1} if declared else {})
     assert 'docs/gone.md' not in large.observations and ('docs/note-1.md' in large.selectors) == declared
