@@ -138,10 +138,10 @@ class _Preparation:
         )
 
     def _refuse_retained_elsewhere(self) -> None:
+        from daecore.daemon.uninstall_barrier import retained_home_conflict
         from daecore.daemon.uninstall_transaction import (
             TransactionIntegrityError,
             read_uninstall_transaction,
-            retained_home_conflict,
         )
         from daecore.paths import home
 

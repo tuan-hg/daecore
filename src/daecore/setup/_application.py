@@ -27,10 +27,7 @@ def apply_setup_plan(
     Pending or failed recovery always blocks, and standalone setup never opts
     into this exception.
     """
-    from daecore.daemon.uninstall_transaction import (
-        RecoveryStatus,
-        recover_uninstall_transaction,
-    )
+    from daecore.daemon.uninstall_barrier import RecoveryStatus, recover_uninstall_transaction
 
     recovery = recover_uninstall_transaction()
     blocked = recovery.status in {

@@ -202,10 +202,7 @@ def _run_install(opts: InstallOptions, *, flow, wizard=None) -> int:
 
 def _earlier_uninstall_settled(flow) -> bool:
     """Finish or undo an uninstall that stopped, and say what was undone, or why setup cannot go on."""
-    from daecore.daemon.uninstall_transaction import (
-        RecoveryStatus,
-        recover_uninstall_transaction,
-    )
+    from daecore.daemon.uninstall_barrier import RecoveryStatus, recover_uninstall_transaction
     from daecore.operations.runtime import yield_operation_admission
 
     flow.stage('preflight', 'Checking for an earlier uninstall')

@@ -135,7 +135,7 @@ def test_an_edit_beside_daecores_section_after_preparation_is_kept(project, inst
 
 def test_prepare_does_not_apply_recovery_for_an_earlier_operation(project, monkeypatch):
     monkeypatch.setattr(
-        "daecore.daemon.uninstall_transaction.recover_uninstall_transaction",
+        "daecore.daemon.uninstall_barrier.recover_uninstall_transaction",
         lambda: pytest.fail("new-plan preparation must not execute prior recovery"),
     )
     with term.lifecycle("install test", stream=io.StringIO()) as flow:

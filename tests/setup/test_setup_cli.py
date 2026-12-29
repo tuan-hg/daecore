@@ -756,14 +756,14 @@ def test_invalid_utf8_in_a_selected_host_is_a_failed_preflight(wired, capsys):
 
 
 def test_only_install_rebuild_may_apply_setup_behind_completed_uninstall(monkeypatch, tmp_path):
-    from daecore.daemon.uninstall_transaction import RecoveryResult, RecoveryStatus
+    from daecore.daemon.uninstall_barrier import RecoveryResult, RecoveryStatus
     from daecore.setup.execute import ApplyReport
 
     recovery = RecoveryResult(
         RecoveryStatus.UNINSTALLED, False, 'system was uninstalled', disposition='uninstalled',
     )
     monkeypatch.setattr(
-        'daecore.daemon.uninstall_transaction.recover_uninstall_transaction', lambda: recovery,
+        'daecore.daemon.uninstall_barrier.recover_uninstall_transaction', lambda: recovery,
     )
     released = []
     lease = SimpleNamespace(release=lambda: released.append(True))
@@ -977,7 +977,7 @@ def _nothing_to_change():
 
 
 def test_recovery_receipt_survives_a_standalone_setup_lifecycle(monkeypatch, capsys):
-    from daecore.daemon.uninstall_transaction import RecoveryResult, RecoveryStatus
+    from daecore.daemon.uninstall_barrier import RecoveryResult, RecoveryStatus
 
     recovery = RecoveryResult(
         RecoveryStatus.ROLLED_BACK,
@@ -987,7 +987,7 @@ def test_recovery_receipt_survives_a_standalone_setup_lifecycle(monkeypatch, cap
         applied=True,
     )
     monkeypatch.setattr(
-        'daecore.daemon.uninstall_transaction.recover_uninstall_transaction',
+        'daecore.daemon.uninstall_barrier.recover_uninstall_transaction',
         lambda: recovery,
     )
     resolved = _nothing_to_change()
@@ -1011,7 +1011,7 @@ def test_recovery_receipt_survives_a_standalone_setup_lifecycle(monkeypatch, cap
 def test_previously_completed_rollback_does_not_print_an_applied_receipt(
     monkeypatch, capsys,
 ):
-    from daecore.daemon.uninstall_transaction import RecoveryResult, RecoveryStatus
+    from daecore.daemon.uninstall_barrier import RecoveryResult, RecoveryStatus
 
     recovery = RecoveryResult(
         RecoveryStatus.ROLLED_BACK,
@@ -1021,7 +1021,7 @@ def test_previously_completed_rollback_does_not_print_an_applied_receipt(
         applied=False,
     )
     monkeypatch.setattr(
-        'daecore.daemon.uninstall_transaction.recover_uninstall_transaction',
+        'daecore.daemon.uninstall_barrier.recover_uninstall_transaction',
         lambda: recovery,
     )
     monkeypatch.setattr(

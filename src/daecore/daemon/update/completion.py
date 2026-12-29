@@ -102,7 +102,7 @@ def complete_service(journal: update_journal.Journal, timings, *, restart_servic
         verify_activated_daemon,
     )
     from daecore.daemon.spawn_guard import user_disabled_spawn_refusal
-    from daecore.daemon.uninstall_transaction import uninstall_blocks_startup
+    from daecore.daemon.uninstall_barrier import uninstall_blocks_startup
 
     completion = Completion()
     selected_profile = journal.selected_profile

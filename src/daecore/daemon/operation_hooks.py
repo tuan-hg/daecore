@@ -28,10 +28,7 @@ class _Barriers:
         return read_maintenance_status()
 
     def interrupted_uninstall(self) -> str | None:
-        from daecore.daemon.uninstall_transaction import (
-            RecoveryStatus,
-            inspect_uninstall_transaction,
-        )
+        from daecore.daemon.uninstall_barrier import RecoveryStatus, inspect_uninstall_transaction
 
         result = inspect_uninstall_transaction()
         if result.status not in {RecoveryStatus.PENDING, RecoveryStatus.FAILED}:

@@ -11,11 +11,9 @@ import pytest
 
 
 def staged_uninstall():
-    from daecore.daemon.uninstall_transaction import (
-        begin_uninstall_transaction,
-        build_uninstall_intent,
-    )
+    from daecore.daemon.uninstall_transaction import begin_uninstall_transaction
     from daecore.paths import home
+    from daecore.setup.uninstall_intent import build_uninstall_intent
 
     root = home().resolve()
     return begin_uninstall_transaction(

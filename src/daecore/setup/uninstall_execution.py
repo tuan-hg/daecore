@@ -304,7 +304,7 @@ class _ApprovedRun:
         return types.UninstallResult(True, _what_remains(purge, applied.runtime_left), runtime_left=applied.runtime_left)
 
     def _verified(self) -> bool:
-        from daecore.daemon.uninstall_transaction import (
+        from daecore.setup.uninstall_intent import (
             verify_host_postimages,
             verify_store_terminal_states,
         )
@@ -376,9 +376,7 @@ def _retain_failed_transaction(transaction, exc):
 
     if transaction is not None:
         try:
-            from daecore.daemon.uninstall_transaction import (
-                read_uninstall_transaction,
-            )
+            from daecore.daemon.uninstall_transaction import read_uninstall_transaction
 
             current_transaction = read_uninstall_transaction()
             if (
@@ -404,7 +402,7 @@ def recover_before_uninstall(system_home: Path, *, on_notice=None):
     its launcher, so a retry does not delete the code it is still running.
     ``on_notice`` learns only which work starts; the recovery's result says the rest.
     """
-    from daecore.daemon.uninstall_transaction import recover_uninstall_transaction
+    from daecore.daemon.uninstall_barrier import recover_uninstall_transaction
 
     def starting(notice: types.UninstallNotice) -> None:
         if on_notice is not None and notice.level == 'now':
@@ -424,7 +422,7 @@ def recover_committed_uninstall(record, checkpoint, *, leave_runtime=False, on_n
     chrome. The journal contains no host payload bytes; reconstruction uses
     the frozen pre/post hashes and fails closed on any third state.
     """
-    from daecore.daemon.uninstall_transaction import verify_store_terminal_states
+    from daecore.setup.uninstall_intent import verify_store_terminal_states
 
     intent = record.intent
     try:
@@ -447,7 +445,7 @@ def recover_committed_uninstall(record, checkpoint, *, leave_runtime=False, on_n
 
 def _committed_plan(intent, completed_steps) -> types.ApprovedUninstallPlan:
     """The plan the journal froze, or an error when what it approved is no longer there."""
-    from daecore.daemon.uninstall_transaction import reconstruct_host_plan
+    from daecore.setup.uninstall_intent import reconstruct_host_plan
 
     items = reconstruct_host_plan(intent)
     purge = bool(intent['purge'])
@@ -505,7 +503,7 @@ def _require_same_memory(intent, system_home: Path) -> None:
 
 
 def _verify_postconditions(intent, plan: types.ApprovedUninstallPlan, leave_runtime: bool) -> tuple[int, str]:
-    from daecore.daemon.uninstall_transaction import verify_host_postimages
+    from daecore.setup.uninstall_intent import verify_host_postimages
 
     hosts_ok, hosts_detail = verify_host_postimages(intent)
     if not hosts_ok:
@@ -518,8 +516,8 @@ def _verify_postconditions(intent, plan: types.ApprovedUninstallPlan, leave_runt
 
 
 def _purge_problem(intent, system_home: Path, leave_runtime: bool) -> str | None:
-    from daecore.daemon.uninstall_transaction import verify_store_terminal_states
     from daecore.paths import memory_store_dirs
+    from daecore.setup.uninstall_intent import verify_store_terminal_states
 
     if file_probe.path_exists(system_home) and not (leave_runtime and _holds_only_the_runtime(system_home)):
         return f'purge postcondition failed: {system_home} still exists'

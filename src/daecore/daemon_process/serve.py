@@ -73,7 +73,7 @@ def _settle_unfinished_uninstall() -> tuple[int | None, str | None]:
     """
     import json
 
-    from daecore.daemon.uninstall_transaction import (
+    from daecore.daemon.uninstall_barrier import (
         INSTALL_TRANSACTION_ENV_VAR,
         RecoveryStatus,
         completed_uninstall_allows_install_start,

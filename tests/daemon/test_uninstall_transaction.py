@@ -9,22 +9,26 @@ from pathlib import Path
 
 import pytest
 
-from daecore.daemon.uninstall_transaction import (
+from daecore.daemon.uninstall_barrier import (
     RecoveryStatus,
+    clear_completed_uninstall,
+    completed_uninstall_allows_install_start,
+    recover_uninstall_transaction,
+)
+from daecore.daemon.uninstall_transaction import (
     UninstallTransactionError,
     begin_uninstall_transaction,
-    build_uninstall_intent,
-    clear_completed_uninstall,
     commit_uninstall_transaction,
     complete_uninstall_transaction,
-    completed_uninstall_allows_install_start,
     read_uninstall_transaction,
-    reconstruct_host_plan,
-    recover_uninstall_transaction,
     uninstall_journal_path,
-    verify_host_postimages,
 )
 from daecore.setup.uninstall import apply_uninstall, resolve_uninstall_plan
+from daecore.setup.uninstall_intent import (
+    build_uninstall_intent,
+    reconstruct_host_plan,
+    verify_host_postimages,
+)
 from daecore.setup.uninstall_types import UninstallItem
 from tests._helpers.processes import kill_process_tree
 from tests.relay._spawn import capture_spawn_commands
@@ -150,7 +154,7 @@ def test_a_lock_fault_stops_recovery_and_stays_on_the_result_for_its_operator(
     import errno
 
     from daecore._exclusive_lock import LifecycleLockError
-    from daecore.daemon import uninstall_transaction
+    from daecore.daemon import uninstall_barrier
 
     commit_uninstall_transaction(begin_uninstall_transaction(_intent(tmp_path)))
     denial = OSError(errno.EACCES, 'denied')
@@ -160,7 +164,7 @@ def test_a_lock_fault_stops_recovery_and_stays_on_the_result_for_its_operator(
     def denied(*_args, **_kwargs):
         raise fault
 
-    monkeypatch.setattr(uninstall_transaction, 'acquire_lifecycle_lease', denied)
+    monkeypatch.setattr(uninstall_barrier, 'acquire_lifecycle_lease', denied)
     result = recover_uninstall_transaction(
         executor=lambda *_args, **_kwargs: pytest.fail('nothing runs without the lifecycle lease'),
     )
@@ -177,7 +181,7 @@ def test_recovery_without_the_lifecycle_lease_leaves_the_journal_untouched(
     import errno
 
     from daecore._exclusive_lock import LifecycleLockError
-    from daecore.daemon import uninstall_transaction
+    from daecore.daemon import uninstall_barrier
 
     committed = commit_uninstall_transaction(begin_uninstall_transaction(_intent(tmp_path)))
     fault = LifecycleLockError.from_fault('lifecycle lease', OSError(errno.EACCES, 'denied'))
@@ -185,7 +189,7 @@ def test_recovery_without_the_lifecycle_lease_leaves_the_journal_untouched(
     def denied(*_args, **_kwargs):
         raise fault
 
-    monkeypatch.setattr(uninstall_transaction, 'acquire_lifecycle_lease', denied)
+    monkeypatch.setattr(uninstall_barrier, 'acquire_lifecycle_lease', denied)
     result = recover_uninstall_transaction(
         executor=lambda *_args, **_kwargs: pytest.fail('nothing runs without the lifecycle lease'),
     )
@@ -452,7 +456,11 @@ def test_hard_killed_owner_recovers_prepared_or_committed_boundary(
 import sys
 from pathlib import Path
 from daecore.lifecycle_gate import LifecycleMode, acquire_host_config_lease, acquire_lifecycle_lease
-from daecore.daemon.uninstall_transaction import begin_uninstall_transaction, build_uninstall_intent, commit_uninstall_transaction
+from daecore.daemon.uninstall_transaction import (
+    begin_uninstall_transaction,
+    commit_uninstall_transaction,
+)
+from daecore.setup.uninstall_intent import build_uninstall_intent
 lifecycle = acquire_lifecycle_lease(LifecycleMode.MAINTENANCE, operation="hard-kill-test")
 host = acquire_host_config_lease(operation="hard-kill-test")
 assert lifecycle.lease is not None and host.lease is not None
@@ -554,7 +562,11 @@ def test_hard_kill_after_each_committed_checkpoint_resumes_exact_ledger(
     intent = _intent(tmp_path, purge=purge)
     script = f'''\
 import sys
-from daecore.daemon.uninstall_transaction import begin_uninstall_transaction, commit_uninstall_transaction, mark_uninstall_step
+from daecore.daemon.uninstall_transaction import (
+    begin_uninstall_transaction,
+    commit_uninstall_transaction,
+    mark_uninstall_step,
+)
 intent = {intent!r}
 transaction = begin_uninstall_transaction(intent)
 commit_uninstall_transaction(transaction)

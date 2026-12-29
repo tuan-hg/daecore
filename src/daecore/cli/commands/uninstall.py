@@ -151,10 +151,7 @@ class _Uninstall:
         A second destructive transaction is never layered over recovery-required state.
         Returns an exit code when that uninstall still needs recovery.
         """
-        from daecore.daemon.uninstall_transaction import (
-            RecoveryStatus,
-            inspect_uninstall_transaction,
-        )
+        from daecore.daemon.uninstall_barrier import RecoveryStatus, inspect_uninstall_transaction
 
         self.flow.stage('preflight', 'Checking for an unfinished uninstall')
         recovery = (inspect_uninstall_transaction() if self.options.dry_run
@@ -197,7 +194,7 @@ class _Uninstall:
 
     def _intent(self, checked: _Checked) -> dict:
         """The recovery journal's content, in memory until approval, revalidation and lease acquisition."""
-        from daecore.daemon.uninstall_transaction import build_uninstall_intent
+        from daecore.setup.uninstall_intent import build_uninstall_intent
 
         return build_uninstall_intent(
             items=checked.items,

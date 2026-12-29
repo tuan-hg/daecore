@@ -211,7 +211,7 @@ def test_maintenance_refuses_the_restart_in_one_row(restart):
 
 def test_a_restart_behind_an_uninstall_names_setup_as_the_fix(restart):
     """Setup lifts the block that an uninstall leaves. A second restart never does."""
-    from daecore.daemon.uninstall_transaction import RecoveryResult, RecoveryStatus
+    from daecore.daemon.uninstall_barrier import RecoveryResult, RecoveryStatus
 
     done = restart(refusal=RecoveryResult(RecoveryStatus.UNINSTALLED, False, 'uninstalled', disposition='uninstalled'))
 

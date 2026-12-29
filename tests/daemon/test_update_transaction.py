@@ -872,7 +872,7 @@ def test_an_update_behind_a_finished_uninstall_commits_and_leaves_daecore_stoppe
     """After a keep-memory uninstall, `daecore update` is the way to a release that can lift the block, so the
     update commits; Daecore starts again only from full setup."""
     from daecore.daemon import runtime_change
-    from daecore.daemon.uninstall_transaction import uninstall_blocks_startup
+    from daecore.daemon.uninstall_barrier import uninstall_blocks_startup
     from tests.setup.test_install_liveness import finished_uninstall
 
     finished_uninstall()

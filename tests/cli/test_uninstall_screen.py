@@ -14,10 +14,16 @@ from tests.cli.test_uninstall_bundle import (
 
 def _watch(monkeypatch) -> list[tuple[str, str | None]]:
     """The row shown as each step that can take long begins, in the order the steps run."""
-    from daecore.daemon import activation, runtime, uninstall_transaction
+    from daecore.daemon import activation, runtime
     from daecore.daemon.relocation import retirement
     from daecore.security import key_material
-    from daecore.setup import uninstall, uninstall_bundle_proof, uninstall_execution, uninstall_home
+    from daecore.setup import (
+        uninstall,
+        uninstall_bundle_proof,
+        uninstall_execution,
+        uninstall_home,
+        uninstall_intent,
+    )
 
     seen = []
     for owner, name in (
@@ -26,7 +32,7 @@ def _watch(monkeypatch) -> list[tuple[str, str | None]]:
             (uninstall_home, 'revalidate_home_safety'), (activation, 'request_daemon_stop'),
             (retirement, 'remove_for_purge'), (uninstall, 'apply_uninstall'),
             (uninstall_home, 'reduce_home_to_bundle'), (uninstall_home, 'remove_bundle_payload'),
-            (key_material, 'execute_key_deletion'), (uninstall_transaction, 'verify_host_postimages')):
+            (key_material, 'execute_key_deletion'), (uninstall_intent, 'verify_host_postimages')):
         note_row(monkeypatch, owner, name, seen)
     note_row(monkeypatch, runtime, 'remove_launcher_package', seen, returns=None)
     monkeypatch.setattr(runtime, 'can_remove_command_in_process', lambda: True)

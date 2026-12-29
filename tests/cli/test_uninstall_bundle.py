@@ -551,7 +551,7 @@ def test_recovery_receipt_survives_uninstall_lifecycle(
     tmp_path, monkeypatch, capsys,
 ):
     from daecore.cli.commands import uninstall as uninstall_command
-    from daecore.daemon.uninstall_transaction import RecoveryResult, RecoveryStatus
+    from daecore.daemon.uninstall_barrier import RecoveryResult, RecoveryStatus
     from daecore.setup.uninstall_types import UninstallItem, UninstallReport
 
     recovery = RecoveryResult(
@@ -562,7 +562,7 @@ def test_recovery_receipt_survives_uninstall_lifecycle(
         applied=True,
     )
     monkeypatch.setattr(
-        'daecore.daemon.uninstall_transaction.recover_uninstall_transaction',
+        'daecore.daemon.uninstall_barrier.recover_uninstall_transaction',
         lambda **_options: recovery,
     )
     monkeypatch.setattr(uninstall, 'build_uninstall_plan', lambda *_args, **_kwargs: [])
@@ -1029,7 +1029,7 @@ def test_cmd_uninstall_precommit_failure_leaves_prepared_staging_for_rollback(
     monkeypatch,
 ):
     from daecore.cli.commands import uninstall as uninstall_command
-    from daecore.daemon import uninstall_transaction
+    from daecore.daemon import uninstall_barrier, uninstall_transaction
 
     home = _make_home(tmp_path)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
@@ -1050,8 +1050,8 @@ def test_cmd_uninstall_precommit_failure_leaves_prepared_staging_for_rollback(
     assert record is not None
     assert record.phase == 'prepared'
 
-    recovered = uninstall_transaction.recover_uninstall_transaction()
-    assert recovered.status is uninstall_transaction.RecoveryStatus.ROLLED_BACK
+    recovered = uninstall_barrier.recover_uninstall_transaction()
+    assert recovered.status is uninstall_barrier.RecoveryStatus.ROLLED_BACK
     assert (home / 'index.db.gen-0001').exists()
 
 
@@ -1060,7 +1060,7 @@ def test_cmd_uninstall_postcommit_crash_rolls_exact_plan_forward(
     monkeypatch,
 ):
     from daecore.cli.commands import uninstall as uninstall_command
-    from daecore.daemon import activation, uninstall_transaction
+    from daecore.daemon import activation, uninstall_barrier, uninstall_transaction
 
     home = _make_home(tmp_path)
     monkeypatch.setattr('daecore.paths.home', lambda: home)
@@ -1089,8 +1089,8 @@ def test_cmd_uninstall_postcommit_crash_rolls_exact_plan_forward(
     assert pending.phase == 'recovery_failed'
     assert pending.disposition == 'recovery_required'
 
-    recovered = uninstall_transaction.recover_uninstall_transaction()
-    assert recovered.status is uninstall_transaction.RecoveryStatus.UNINSTALLED
+    recovered = uninstall_barrier.recover_uninstall_transaction()
+    assert recovered.status is uninstall_barrier.RecoveryStatus.UNINSTALLED
     assert recovered.spawn_allowed is False
     assert not (home / 'index.db.gen-0001').exists()
     assert uninstall_manifest.read_orphaned_manifest(home) is not None
@@ -1098,7 +1098,7 @@ def test_cmd_uninstall_postcommit_crash_rolls_exact_plan_forward(
 
 def test_a_failed_uninstall_recovers_after_the_stopping_service_checkpointed(tmp_path, monkeypatch):
     from daecore.cli.commands import uninstall as uninstall_command
-    from daecore.daemon import activation, uninstall_transaction
+    from daecore.daemon import activation, uninstall_barrier
     from daecore.setup import uninstall_execution
 
     home = _make_home(tmp_path)
@@ -1119,9 +1119,9 @@ def test_a_failed_uninstall_recovers_after_the_stopping_service_checkpointed(tmp
     monkeypatch.setattr(uninstall_execution, 'execute_uninstall', stop_then_fail)
     assert uninstall_command.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path)) == 1
 
-    recovered = uninstall_transaction.recover_uninstall_transaction()
+    recovered = uninstall_barrier.recover_uninstall_transaction()
 
-    assert recovered.status is uninstall_transaction.RecoveryStatus.UNINSTALLED, recovered.reason
+    assert recovered.status is uninstall_barrier.RecoveryStatus.UNINSTALLED, recovered.reason
     assert (home / 'projects' / 'default' / 'store.enc').exists()
     assert uninstall_manifest.read_orphaned_manifest(home) is not None
 
@@ -1354,11 +1354,8 @@ def test_cmd_uninstall_purge_linked_store_residue_keeps_keys_and_recovers(
     tmp_path, monkeypatch,
 ):
     from daecore.cli.commands import uninstall as uninstall_command
-    from daecore.daemon.uninstall_transaction import (
-        RecoveryStatus,
-        read_uninstall_transaction,
-        recover_uninstall_transaction,
-    )
+    from daecore.daemon.uninstall_barrier import RecoveryStatus, recover_uninstall_transaction
+    from daecore.daemon.uninstall_transaction import read_uninstall_transaction
 
     home = _make_home(tmp_path)
     logical_store = home / 'projects' / 'default'
@@ -1403,7 +1400,7 @@ def test_cmd_uninstall_purge_linked_store_residue_keeps_keys_and_recovers(
 
 def test_a_failed_purge_never_recovers_into_another_installation_at_its_folder(tmp_path, monkeypatch):
     from daecore.cli.commands import uninstall as uninstall_command
-    from daecore.daemon.uninstall_transaction import RecoveryStatus, recover_uninstall_transaction
+    from daecore.daemon.uninstall_barrier import RecoveryStatus, recover_uninstall_transaction
 
     home = _make_home(tmp_path)
     logical_store = home / 'projects' / 'default'
@@ -2141,11 +2138,12 @@ def test_failed_purge_keeps_its_runtime_and_asks_the_launcher_for_nothing(tmp_pa
 def test_a_postcondition_failing_after_removal_asks_the_launcher_for_nothing(tmp_path, monkeypatch):
     from daecore.cli.commands import uninstall as uninstall_command
     from daecore.daemon import uninstall_transaction
+    from daecore.setup import uninstall_intent
 
     home = _make_home(tmp_path)
     _stub_stopped_daemon(monkeypatch, home)
     running = _run_from_runtime(monkeypatch, home)
-    monkeypatch.setattr(uninstall_transaction, 'verify_host_postimages', lambda _intent: (False, 'a host file changed'))
+    monkeypatch.setattr(uninstall_intent, 'verify_host_postimages', lambda _intent: (False, 'a host file changed'))
 
     rc = uninstall_command.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))
 
@@ -2176,7 +2174,7 @@ def test_cmd_uninstall_removes_the_runtime_itself_unless_it_runs_from_it(tmp_pat
 
 def test_recovery_inside_another_command_never_leaves_the_runtime(tmp_path, monkeypatch):
     from daecore.cli.commands import uninstall as uninstall_command
-    from daecore.daemon import uninstall_transaction
+    from daecore.daemon import uninstall_barrier
     from daecore.setup import uninstall_execution
 
     home = _make_home(tmp_path)
@@ -2195,7 +2193,7 @@ def test_recovery_inside_another_command_never_leaves_the_runtime(tmp_path, monk
     monkeypatch.setattr(uninstall_execution, 'execute_uninstall', crash_once)
     assert uninstall_command.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path)) == 1
 
-    recovered = uninstall_transaction.recover_uninstall_transaction()
+    recovered = uninstall_barrier.recover_uninstall_transaction()
 
-    assert recovered.status is uninstall_transaction.RecoveryStatus.UNINSTALLED
+    assert recovered.status is uninstall_barrier.RecoveryStatus.UNINSTALLED
     assert not (home / 'runtime').exists()

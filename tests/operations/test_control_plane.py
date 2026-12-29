@@ -413,9 +413,9 @@ def test_unknown_operation_fails_closed_before_context_mint(
 def _stage_uninstall_transaction(*, commit: bool) -> None:
     from daecore.daemon.uninstall_transaction import (
         begin_uninstall_transaction,
-        build_uninstall_intent,
         commit_uninstall_transaction,
     )
+    from daecore.setup.uninstall_intent import build_uninstall_intent
 
     system_home = (
         Path("C:/nonexistent-home")

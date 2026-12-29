@@ -14,14 +14,7 @@ import daecore
 import daecore.cli.commands.serve as serve_command
 import daecore.daemon_process.serve as daemon_serve
 from daecore import exit_codes
-from daecore.daemon import (
-    identity,
-    replacement,
-    spawn_guard,
-    spawning,
-    trust,
-    uninstall_transaction,
-)
+from daecore.daemon import identity, replacement, spawn_guard, spawning, trust, uninstall_barrier
 from daecore.relay_support import identity as relay_identity
 from daecore.relay_support import processes, runtime_selection, spawn_tracking, startup
 from tests._helpers.daemon_tls import fixture_certificate
@@ -32,7 +25,7 @@ from tests.relay._spawn import capture_spawn_commands
 @pytest.fixture
 def admitted_home(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setattr(uninstall_transaction, 'recover_uninstall_transaction', lambda: SimpleNamespace(spawn_allowed=True))
+    monkeypatch.setattr(uninstall_barrier, 'recover_uninstall_transaction', lambda: SimpleNamespace(spawn_allowed=True))
     monkeypatch.setattr(spawn_guard, 'maintenance_artifact_spawn_refusal', lambda: None)
     monkeypatch.setattr(spawn_guard, 'user_disabled_spawn_refusal', lambda: None)
     return tmp_path

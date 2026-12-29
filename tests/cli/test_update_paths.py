@@ -36,7 +36,7 @@ from daecore.daemon import (
     runtime,
     runtime_change,
     runtime_switch,
-    uninstall_transaction,
+    uninstall_barrier,
 )
 from daecore.daemon.maintenance import events
 from daecore.daemon.update import dispatch, journal
@@ -165,8 +165,8 @@ def _tree(machine, *, hashed='a' * 64) -> Path:
 
 
 def _block_startup(machine) -> None:
-    recovery = SimpleNamespace(status=uninstall_transaction.RecoveryStatus.FAILED, spawn_allowed=False, as_dict=dict)
-    machine.monkeypatch.setattr(uninstall_transaction, 'inspect_uninstall_transaction', lambda: recovery)
+    recovery = SimpleNamespace(status=uninstall_barrier.RecoveryStatus.FAILED, spawn_allowed=False, as_dict=dict)
+    machine.monkeypatch.setattr(uninstall_barrier, 'inspect_uninstall_transaction', lambda: recovery)
 
 
 def test_a_failed_version_check_is_not_read_as_a_version(monkeypatch, tmp_path):

@@ -182,12 +182,13 @@ def test_a_retry_never_removes_a_home_whose_memory_was_replaced(stopped, capsys)
 
 
 def test_a_retry_is_not_finished_until_its_result_is_checked(stopped, monkeypatch):
-    from daecore.daemon import uninstall_transaction
+    from daecore.daemon import uninstall_barrier, uninstall_transaction
+    from daecore.setup import uninstall_intent
 
-    monkeypatch.setattr(uninstall_transaction, 'verify_host_postimages', lambda _intent: (False, 'an entry came back'))
+    monkeypatch.setattr(uninstall_intent, 'verify_host_postimages', lambda _intent: (False, 'an entry came back'))
 
-    recovered = uninstall_transaction.recover_uninstall_transaction()
+    recovered = uninstall_barrier.recover_uninstall_transaction()
 
-    assert recovered.status is uninstall_transaction.RecoveryStatus.FAILED
+    assert recovered.status is uninstall_barrier.RecoveryStatus.FAILED
     assert 'an entry came back' in recovered.reason
     assert uninstall_transaction.read_uninstall_transaction().phase == 'recovery_failed'

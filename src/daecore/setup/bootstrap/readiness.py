@@ -25,9 +25,9 @@ WORKS_IN_PART = 'Daecore works. The command below finishes the rest.'
 
 def _install_tombstone_for_readiness() -> tuple[str | None, str | None]:
     """Resolve the exact completed uninstall an approved install may revive."""
+    from daecore.daemon.uninstall_barrier import completed_uninstall_allows_install_start
     from daecore.daemon.uninstall_transaction import (
         TransactionIntegrityError,
-        completed_uninstall_allows_install_start,
         read_uninstall_transaction,
     )
 
@@ -50,7 +50,7 @@ def _release_uninstall_tombstone_after_readiness(
     transaction_id: str,
 ) -> str | None:
     """Clear the exact uninstall fence only after live readiness succeeds."""
-    from daecore.daemon.uninstall_transaction import clear_completed_uninstall
+    from daecore.daemon.uninstall_barrier import clear_completed_uninstall
 
     if clear_completed_uninstall(
         transaction_id=transaction_id,

@@ -43,10 +43,10 @@ if sys.argv[2:] == ['behind-uninstall']:
     # The block a keep-memory uninstall leaves; an update must still prove the release that lifts it.
     from daecore.daemon.uninstall_transaction import (
         begin_uninstall_transaction,
-        build_uninstall_intent,
         commit_uninstall_transaction,
         complete_uninstall_transaction,
     )
+    from daecore.setup.uninstall_intent import build_uninstall_intent
     from daecore.setup.uninstall_bundle_proof import prove_bundle_adoptable
 
     root = home.resolve()
@@ -166,7 +166,7 @@ with operation_scope('daecore.internal.runtime.update', initiator=Initiator.INTE
         events = map(json.loads, (home / 'daemon_events.jsonl').read_text(encoding='utf-8').splitlines())
         steps = [row['step'] for row in events
                  if row['kind'] == 'update.step_duration' and row['update_id'] == 'proof-drill']
-        from daecore.daemon.uninstall_transaction import inspect_uninstall_transaction
+        from daecore.daemon.uninstall_barrier import inspect_uninstall_transaction
 
         print('RESULT ' + json.dumps({**seen, 'state': Journal.state, 'steps': steps,
                                       'left_behind': sorted(p.name for p in directory.iterdir()),

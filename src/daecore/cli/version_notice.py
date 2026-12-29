@@ -100,10 +100,7 @@ def offer_update(args, argv: list[str]) -> int | None:
     updated = _run([launcher, 'update'])
     if updated:
         from daecore import exit_codes
-        from daecore.daemon.uninstall_transaction import (
-            RecoveryStatus,
-            inspect_uninstall_transaction,
-        )
+        from daecore.daemon.uninstall_barrier import RecoveryStatus, inspect_uninstall_transaction
 
         if updated != exit_codes.PARTIAL or inspect_uninstall_transaction().status is not RecoveryStatus.UNINSTALLED:
             return updated

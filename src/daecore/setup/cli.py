@@ -165,7 +165,7 @@ def run(args) -> int:
 
 def _uninstall_state(*, check: bool, flow=None) -> bool | None:
     """None refuses a write or an unfinished uninstall. Only inspection may report a completed block."""
-    from daecore.daemon.uninstall_transaction import (
+    from daecore.daemon.uninstall_barrier import (
         RecoveryStatus,
         inspect_uninstall_transaction,
         recover_uninstall_transaction,

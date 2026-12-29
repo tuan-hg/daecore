@@ -253,11 +253,11 @@ class EndpointTests:
 
         ports = SimpleNamespace(probed=[], served=[], lease=Mock())
         monkeypatch.setattr(
-            "daecore.daemon.uninstall_transaction.recover_uninstall_transaction",
+            "daecore.daemon.uninstall_barrier.recover_uninstall_transaction",
             lambda: SimpleNamespace(spawn_allowed=True),
         )
         monkeypatch.setattr(
-            "daecore.daemon.uninstall_transaction.completed_uninstall_allows_install_start",
+            "daecore.daemon.uninstall_barrier.completed_uninstall_allows_install_start",
             lambda *_a, **_k: False,
         )
         monkeypatch.setattr(

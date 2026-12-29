@@ -84,6 +84,7 @@ PUBLIC_MODULES = {
         'daecore.daemon.sync_policy',
         'daecore.daemon.ticket_auth',
         'daecore.daemon.tls',
+        'daecore.daemon.uninstall_barrier',
         'daecore.daemon.uninstall_transaction',
         'daecore.daemon.candidate_checks',
         'daecore.daemon.embedding_transition',

@@ -29,6 +29,7 @@ LAYERS = {
             'daecore.daemon.relocation.last_move',
             'daecore.daemon.maintenance',
             'daecore.daemon.runtime',
+            'daecore.daemon.uninstall_barrier',
             'daecore.daemon.uninstall_transaction',
         ),
         'switching': (

@@ -730,10 +730,10 @@ def test_cmd_serve_returns_uninstalled_tombstone_without_singleton_or_bind(
     from daecore import exit_codes
     from daecore.daemon.uninstall_transaction import (
         begin_uninstall_transaction,
-        build_uninstall_intent,
         commit_uninstall_transaction,
         complete_uninstall_transaction,
     )
+    from daecore.setup.uninstall_intent import build_uninstall_intent
 
     intent = build_uninstall_intent(
         items=[],
@@ -789,13 +789,13 @@ def test_cmd_serve_accepts_only_the_matching_approved_install_start(
     import daecore.cli.commands.serve as serve_command
     import daecore.daemon_process.serve as daemon_serve
     from daecore import exit_codes
+    from daecore.daemon.uninstall_barrier import INSTALL_TRANSACTION_ENV_VAR
     from daecore.daemon.uninstall_transaction import (
-        INSTALL_TRANSACTION_ENV_VAR,
         begin_uninstall_transaction,
-        build_uninstall_intent,
         commit_uninstall_transaction,
         complete_uninstall_transaction,
     )
+    from daecore.setup.uninstall_intent import build_uninstall_intent
 
     system_home = Path(os.environ['DAECORE_HOME'])
     system_home.mkdir(parents=True)

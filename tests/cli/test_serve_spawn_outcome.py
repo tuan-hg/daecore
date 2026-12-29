@@ -12,7 +12,7 @@ import pytest
 import daecore.cli.commands.serve as serve_command
 import daecore.daemon_process.serve as daemon_serve
 from daecore import exit_codes, lifecycle_gate
-from daecore.daemon import automatic_recovery, spawn_guard, uninstall_transaction
+from daecore.daemon import automatic_recovery, spawn_guard, uninstall_barrier
 from daecore.relay_support import environment, home_location, spawn_tracking
 from tests._helpers.broken_stream import BrokenStream
 from tests._helpers.handoffs import capture_handoffs
@@ -28,8 +28,8 @@ def attempt(monkeypatch, tmp_path):
         spawn_tracking.tracked_daemon_popen(['synthetic-daemon'], env=env)
     monkeypatch.setenv(spawn_tracking.SPAWN_OUTCOME_ENV, env[spawn_tracking.SPAWN_OUTCOME_ENV])
     capture_handoffs(monkeypatch)
-    monkeypatch.setattr(uninstall_transaction, 'recover_uninstall_transaction', lambda: SimpleNamespace(spawn_allowed=True))
-    monkeypatch.setattr(uninstall_transaction, 'completed_uninstall_allows_install_start', lambda *_a, **_k: False)
+    monkeypatch.setattr(uninstall_barrier, 'recover_uninstall_transaction', lambda: SimpleNamespace(spawn_allowed=True))
+    monkeypatch.setattr(uninstall_barrier, 'completed_uninstall_allows_install_start', lambda *_a, **_k: False)
     monkeypatch.setattr(automatic_recovery, 'attempt_automatic_maintenance_recovery', lambda **_k: SimpleNamespace(state=None))
     monkeypatch.setattr(spawn_guard, 'maintenance_artifact_spawn_refusal', lambda: None)
     monkeypatch.setattr(spawn_guard, 'user_disabled_spawn_refusal', lambda: None)
@@ -53,8 +53,8 @@ def attempt(monkeypatch, tmp_path):
 def test_uninstall_outcome_is_distinct_from_peer_startup(
     attempt, monkeypatch, uninstalled, capsys, stderr_state,
 ):
-    status = uninstall_transaction.RecoveryStatus.UNINSTALLED if uninstalled else None
-    monkeypatch.setattr(uninstall_transaction, 'recover_uninstall_transaction', lambda: SimpleNamespace(
+    status = uninstall_barrier.RecoveryStatus.UNINSTALLED if uninstalled else None
+    monkeypatch.setattr(uninstall_barrier, 'recover_uninstall_transaction', lambda: SimpleNamespace(
         spawn_allowed=False, status=status, as_dict=lambda: {'spawn_allowed': False},
     ))
     with monkeypatch.context() as streams:
@@ -247,11 +247,11 @@ def test_install_authority_survives_only_a_validated_successor_handoff(
     port_handoff, monkeypatch, valid,
 ):
     value = 'synthetic-install-transaction'
-    monkeypatch.setenv(uninstall_transaction.INSTALL_TRANSACTION_ENV_VAR, value)
+    monkeypatch.setenv(uninstall_barrier.INSTALL_TRANSACTION_ENV_VAR, value)
     capture_handoffs(monkeypatch)
-    monkeypatch.setattr(uninstall_transaction, 'completed_uninstall_allows_install_start',
+    monkeypatch.setattr(uninstall_barrier, 'completed_uninstall_allows_install_start',
                         lambda transaction_id, **_k: valid and transaction_id == value)
     assert serve_command.cmd_serve(SimpleNamespace(port=7431)) == exit_codes.OK
     assert port_handoff.call_args.kwargs['install_transaction_id'] == (value if valid else None)
-    assert uninstall_transaction.INSTALL_TRANSACTION_ENV_VAR not in os.environ
-    assert environment.handoff_value(uninstall_transaction.INSTALL_TRANSACTION_ENV_VAR) is None
+    assert uninstall_barrier.INSTALL_TRANSACTION_ENV_VAR not in os.environ
+    assert environment.handoff_value(uninstall_barrier.INSTALL_TRANSACTION_ENV_VAR) is None

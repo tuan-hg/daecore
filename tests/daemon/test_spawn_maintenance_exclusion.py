@@ -184,8 +184,8 @@ def _write_current_journal_with_unknown_intent_fields() -> None:
 
 
 def _write_completed_purge_journal() -> None:
-    from daecore.daemon.uninstall_transaction import build_uninstall_intent
     from daecore.security.key_material import KeyDeletionPlan
+    from daecore.setup.uninstall_intent import build_uninstall_intent
 
     path = uninstall_journal_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -297,7 +297,7 @@ def test_sdk_launcher_scopes_completed_uninstall_bypass_to_approved_install_chil
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from daecore.daemon import spawning
-    from daecore.daemon.uninstall_transaction import INSTALL_TRANSACTION_ENV_VAR
+    from daecore.daemon.uninstall_barrier import INSTALL_TRANSACTION_ENV_VAR
     from daecore.relay_support import spawn_tracking
 
     rebuilt_home = tmp_path / 'rebuilt-home'
@@ -571,11 +571,9 @@ def test_the_relay_and_the_daemon_read_one_journal_the_same_way(
     fails after the process exists rather than before it. Nothing about their
     shared shape catches that, so the agreement is asserted directly.
     """
-    from daecore.daemon.uninstall_transaction import (
-        TransactionIntegrityError,
-        build_uninstall_intent,
-        inspect_uninstall_transaction,
-    )
+    from daecore.daemon.uninstall_barrier import inspect_uninstall_transaction
+    from daecore.daemon.uninstall_transaction import TransactionIntegrityError
+    from daecore.setup.uninstall_intent import build_uninstall_intent
 
     system_home = tmp_path / 'system-home'
     system_home.mkdir()

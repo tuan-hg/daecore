@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-from daecore.daemon.uninstall_transaction import (
+from daecore.daemon.uninstall_barrier import (
     RecoveryResult,
     completed_uninstall_allows_install_start,
     recover_uninstall_transaction,
@@ -183,7 +183,7 @@ def hand_off_serve_to_current(
     if install_transaction_id is not None and completed_uninstall_allows_install_start(
         install_transaction_id, require_home=home(),
     ):
-        from daecore.daemon.uninstall_transaction import INSTALL_TRANSACTION_ENV_VAR
+        from daecore.daemon.uninstall_barrier import INSTALL_TRANSACTION_ENV_VAR
 
         env[INSTALL_TRANSACTION_ENV_VAR] = install_transaction_id
     env.pop('__PYVENV_LAUNCHER__', None)

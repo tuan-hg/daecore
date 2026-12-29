@@ -28,9 +28,7 @@ class BackgroundServicesProvider(Check):
         super().__init__(clock=clock)
         self._reading = reading or ServiceReading(home)
         if startup_blocked is None:
-            from daecore.daemon.uninstall_transaction import (
-                uninstall_blocks_startup as startup_blocked,
-            )
+            from daecore.daemon.uninstall_barrier import uninstall_blocks_startup as startup_blocked
         self._startup_blocked = startup_blocked
 
     def observe(self, health: HealthContract) -> ProviderResult:

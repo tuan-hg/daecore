@@ -215,7 +215,7 @@ def spawn_detached(
 
     spawn_env = daemon_spawn_env(interpreter)
     if install_transaction_id is not None:
-        from daecore.daemon.uninstall_transaction import INSTALL_TRANSACTION_ENV_VAR
+        from daecore.daemon.uninstall_barrier import INSTALL_TRANSACTION_ENV_VAR
 
         spawn_env[INSTALL_TRANSACTION_ENV_VAR] = install_transaction_id
 

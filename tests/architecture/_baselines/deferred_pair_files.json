@@ -83,7 +83,7 @@
  "daemon->setup": [
   "daemon/candidate_checks.py",
   "daemon/trust.py",
-  "daemon/uninstall_transaction.py"
+  "daemon/uninstall_barrier.py"
  ],
  "daemon->transfer": [
   "daemon/operation_hooks.py"
@@ -134,7 +134,8 @@
   "setup/cli.py",
   "setup/refresh_snapshot.py",
   "setup/render.py",
-  "setup/uninstall_execution.py"
+  "setup/uninstall_execution.py",
+  "setup/uninstall_intent.py"
  ],
  "setup->doctor": [
   "setup/bootstrap/doctor.py"
