@@ -33,9 +33,7 @@ def finish_initial_indexing(conn, workspace: CandidateWorkspace, approval: Appro
 
     key = workspace.workspace_id
     validate()
-    survey = check_approval(workspace, approval).restricted_to(approval.files)
-    if not survey.complete:
-        raise ApprovalStale(f'the approval of {key} cannot be applied: part of the workspace could not be listed')
+    check_approval(workspace, approval)
     governor = ingest_governor.IngestRamGovernor(embedders.EMBED_BATCH_SIZE)
     counted = CountedEmbedding(embed, lender=None, governor=governor)
     # Recheck the bundle claimed by this build without competing for the

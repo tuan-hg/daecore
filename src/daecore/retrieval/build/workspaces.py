@@ -203,8 +203,8 @@ def check_approval(workspace: CandidateWorkspace, approval: Approval):
 
 
 def _rule_faults(workspace: CandidateWorkspace, approval: Approval, survey):
-    if '.' in survey.inaccessible:
-        yield 'its folder cannot be listed'
+    if survey.unusable:
+        yield f'its folder cannot be listed ({survey.unusable})'
     if approval.policy_sha256 != workspace.policy.policy_hash:
         yield 'its rules changed'
     if _ignore_evidence(survey) != approval.ignore_files:

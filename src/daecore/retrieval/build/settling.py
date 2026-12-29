@@ -92,7 +92,7 @@ def settle_candidate(conn, rules: WorkspaceRules, reading: Reading, *, survey_fo
     at = ledger_rows.ledger_time(reading.now)
     with file_ingest.FileRun(rules.workspace_id) as run:
         for turn in range(SETTLE_ROUNDS):
-            if looks.owe_policy() or not result.due and not any(file_ledger.due_files(conn, rules.workspace_id, at)):
+            if not looks.leave_work(result, at):
                 break
             if turn:
                 run.next_pass()
@@ -102,11 +102,7 @@ def settle_candidate(conn, rules: WorkspaceRules, reading: Reading, *, survey_fo
             if looks.owe_policy():
                 break
             result = looks.take()
-    if looks.owe_policy():
-        return replace(looks.written, policy_owed=True)
-    if result.due:
-        sweep.owe_sweep(conn, rules.workspace_id, 'files still due at publication', reading.now)
-    return looks.written
+    return looks.ended(result)
 
 
 class _Looks:
@@ -121,6 +117,20 @@ class _Looks:
 
     def owe_policy(self) -> bool:
         return file_ledger.read_workspace(self._conn, self._rules.workspace_id).policy_owed is not None
+
+    def leave_work(self, result: SweepResult, at: str) -> bool:
+        """Whether files can be read now: what the last look found due, or what was already waiting."""
+        if self.owe_policy():
+            return False
+        return bool(result.due) or any(file_ledger.due_files(self._conn, self._rules.workspace_id, at))
+
+    def ended(self, result: SweepResult) -> Look:
+        """How the build leaves the workspace after its last look: what is still due becomes an owed sweep."""
+        if self.owe_policy():
+            return replace(self.written, policy_owed=True)
+        if result.due:
+            sweep.owe_sweep(self._conn, self._rules.workspace_id, 'files still due at publication', self._reading.now)
+        return self.written
 
     def take(self) -> SweepResult:
         """Survey the workspace and compare the candidate with it."""
@@ -142,7 +152,7 @@ class _Looks:
 def _first_file(survey) -> str | None:
     """Pick one local file to start with. A single-file workspace already publishes as soon as it is ready."""
     files = survey.files
-    if not survey.complete or len(files) < 2:
+    if len(files) < 2:
         return None
 
     def priority(key):
@@ -164,16 +174,14 @@ def settle_approved(conn, rules: WorkspaceRules, ignore_rules, reading: Reading,
     with the approval's leave to withdraw: a file that appeared after the approval, or one the candidate holds that
     the approval did not list, is left out, and an approved file proven gone is withdrawn. An approval binds which
     files, not their bytes, so every approved file is then compared by its content and read when it differs. The
-    candidate owes a sweep, so a file the approval did not list arrives once it is published. Returns the last
-    comparison, or None when the policy pass could not apply, as when part of the workspace could not be listed.
+    candidate owes a sweep, so a file the approval did not list arrives once it is published. What lies in a folder
+    that cannot be listed stays as the candidate holds it. Returns the last comparison, or None when the policy pass
+    could not apply.
     """
     workspace_id, now = rules.workspace_id, reading.now
     reading.checkpoint()
     approved = survey.restricted_to(roster)
     resuming = initial_add and file_ledger.initial_indexing(conn, (workspace_id,))
-    # Approval covers an exact roster. Ordinary policy passes can apply a visible subset.
-    if not approved.complete and file_ledger.holds_files(conn, workspace_id):
-        return None
     passed = sweep.apply_policy(conn, rules, lambda: approved, now=now, release_held=True, predecessor=predecessor)
     if not passed.applied:
         return None
@@ -181,8 +189,7 @@ def settle_approved(conn, rules: WorkspaceRules, ignore_rules, reading: Reading,
     result = sweep.sweep_workspace(conn, rules, lambda: approved, now=now, fingerprint_all=True,
                                    predecessor=predecessor, watch=reading.watch)
     reading.watch.looked(result)
-    if (resuming and due_files.has_passages(conn, workspace_id)
-            and file_ledger.initial_indexing(conn, (workspace_id,), only_initial_reads=True)):
+    if resuming and _owes_only_first_reads(conn, workspace_id):
         # The rechecked membership already carries its original sweep request.
         # Publish the copy before giving another new file its turn.
         return result
@@ -191,6 +198,12 @@ def settle_approved(conn, rules: WorkspaceRules, ignore_rules, reading: Reading,
     waiting = first is not None and _publishes_before_the_rest(conn, workspace_id, now)
     sweep.owe_sweep(conn, workspace_id, file_ledger.INITIAL_INDEXING if waiting else 'files the approval did not list', now)
     return result
+
+
+def _owes_only_first_reads(conn, workspace_id: str) -> bool:
+    """Whether an interrupted first indexing can go on one file at a time in the copy."""
+    return due_files.has_passages(conn, workspace_id) and file_ledger.initial_indexing(
+        conn, (workspace_id,), only_initial_reads=True)
 
 
 def _publishes_before_the_rest(conn, workspace_id: str, now: datetime) -> bool:

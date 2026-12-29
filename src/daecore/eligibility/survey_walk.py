@@ -126,6 +126,7 @@ class SurveyWalk:
             anchors={lane.declaration.name: (lane.declaration.path, lane.kind or 'unlistable') for lane in self._declared},
             unresolved_claims=gaps.claims,
             inaccessible=gaps.inaccessible,
+            unfinished=tuple(gaps.unfinished),
             ignore_rules=self._ignore_rules,
         )
 

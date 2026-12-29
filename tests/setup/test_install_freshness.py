@@ -12,6 +12,7 @@ from daecore import term
 from daecore.setup import bootstrap as install
 from daecore.setup.bootstrap.types import InstallOptions, InstallPreparationError
 from tests._helpers.install_commands import unreachable_install_commands
+from tests._helpers.locked_folder import deny_listing
 
 
 def prepare(project):
@@ -55,6 +56,42 @@ def discovered_index(corpus, monkeypatch):
         finally:
             reader.close()
         yield corpus, config
+
+
+@pytest.fixture
+def locked_index(discovered_index):
+    """The indexed project after its ``private`` folder became one that nobody can list."""
+    from daecore.retrieval.rebuild import build_global_index
+    from daecore.workspace.registry import load_registry
+
+    project, config = discovered_index
+    (project / 'private').mkdir()
+    (project / 'private' / 'plan.md').write_text('# Plan\n\nThe plan names the next three releases of the service.\n')
+    build_global_index(config, load_registry())
+    with deny_listing(project / 'private'):
+        yield project, config
+
+
+def _passages(config) -> dict[str, list]:
+    """Each indexed file's passages, by the identity their text gives them."""
+    from contextlib import closing
+
+    from daecore.storage.index import connections
+
+    found = {}
+    with closing(connections.open_db_readonly(config.index_path, allow_wal=True)) as conn:
+        for path, passage in conn.execute('SELECT source_path, id FROM chunks ORDER BY id'):
+            found.setdefault(path, []).append(passage)
+    return found
+
+
+def test_a_locked_folder_alone_asks_for_no_repair(locked_index, install_commands):
+    project, _config = locked_index
+    plan = prepare(project)
+    try:
+        assert plan.refresh.action == 'skip-current'
+    finally:
+        plan.close()
 
 
 def test_currentness_checks_live_bytes_without_parsing(discovered_index, install_commands, monkeypatch):

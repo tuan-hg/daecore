@@ -4,7 +4,7 @@ import os
 import sys
 import threading
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 from itertools import count
 from pathlib import Path
 
@@ -16,6 +16,7 @@ from daecore.workspace import probes
 from daecore.workspace.availability import observed_entry, removal_due
 from daecore.workspace.filesystem import RootObservation, replacement, root_identity
 from daecore.workspace.registry import WorkspaceEntry
+from tests._helpers.locked_folder import deny_listing
 from tests.filesystem._native import checker_program
 
 
@@ -145,33 +146,11 @@ def test_check_unverified_storage_and_native_path_bytes(compare, tmp_path):
     compare(linked / 'child', unknown, unknown)
 
 
-@contextmanager
-def _deny_listing(folder):
-    if os.name == 'nt':
-        import ntsecuritycon
-        import win32con
-        import win32file
-
-        # A privileged runner can bypass an ACL. Exclude other directory readers.
-        handle = win32file.CreateFile(str(folder), ntsecuritycon.FILE_LIST_DIRECTORY, 0, None,
-                                      win32con.OPEN_EXISTING, win32con.FILE_FLAG_BACKUP_SEMANTICS, None)
-        try:
-            yield
-        finally:
-            handle.Close()
-    else:
-        folder.chmod(0)
-        try:
-            yield
-        finally:
-            folder.chmod(0o700)
-
-
 def test_check_denied_folder(compare, tmp_path):
     folder = tmp_path / 'private'
     folder.mkdir()
     prior = root_identity(folder)
-    with _deny_listing(folder):
+    with deny_listing(folder):
         assert root_identity(folder) == prior
         with pytest.raises(OSError) as error:
             os.listdir(folder)

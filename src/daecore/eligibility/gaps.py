@@ -13,8 +13,8 @@ class SurveyGaps:
     """The holes in one survey, by workspace path with the reason, and the declarations they leave unsettled.
 
     ``unexamined`` names entries whose details could not be read. ``unlisted`` names every reportable listing
-    problem, and ``inaccessible`` the folders among them whose listing failed. ``errors`` keeps the order the
-    problems were met in: the first one is the survey's.
+    problem, and ``inaccessible`` the folders among them whose listing failed. ``unfinished`` names each scope whose
+    walk stopped early. ``errors`` keeps the order the problems were met in: the first one is the survey's.
     """
 
     def __init__(self, root: Path):
@@ -25,7 +25,7 @@ class SurveyGaps:
         self.errors: list[str] = []
         self.claims: dict[str, list[UnresolvedClaim]] = {}
         self.unlisted_declarations: set[str] = set()
-        self._unfinished: dict[str, str] = {}
+        self.unfinished: dict[str, str] = {}
 
     @property
     def none(self) -> bool:
@@ -64,7 +64,7 @@ class SurveyGaps:
         """Keep unreadable folders and entries under their workspace paths; walk reports are relative to start."""
         for issue in report.issues:
             if issue.kind in {'cancelled', 'limit'}:
-                self._unfinished[start or '.'] = 'the walk stopped before it finished'
+                self.unfinished[start or '.'] = 'the walk stopped before it finished'
             elif issue.kind in {'unlisted', 'hole', 'unexamined'}:
                 key = (PurePosixPath(start) / issue.rel_path).as_posix() if start else issue.rel_path
                 self._record_issue(issue, key, name)
@@ -85,7 +85,7 @@ class SurveyGaps:
 
     def hold_unfinished(self) -> None:
         """A stopped walk gives no negative evidence for the rest of its scope. Other walks can still see files there."""
-        self.unexamined.update(self._unfinished)
+        self.unexamined.update(self.unfinished)
 
     def _claim(self, name: str, key: str, kind: Literal['entry', 'subtree', 'declaration'], reason: str) -> None:
         try:

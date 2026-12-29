@@ -83,8 +83,18 @@ class Survey:
     anchors: dict[str, tuple[str, str]] = field(default_factory=dict)
     unresolved_claims: dict[str, list[UnresolvedClaim]] = field(default_factory=dict)
     inaccessible: dict[str, str] = field(default_factory=dict)  # subtrees whose directory listing actually failed
+    unfinished: tuple[str, ...] = ()  # scopes whose walk stopped early, at a limit or a cancellation
     # The same operator-pattern matcher the walk used, including each repository's case rule.
     ignore_rules: WorkspaceIgnore | None = field(default=None, compare=False, repr=False)
+
+    @property
+    def unusable(self) -> str | None:
+        """Why this look cannot stand for the workspace: its own folder could not be listed, or a walk stopped early
+        and may have missed most of it."""
+        if self.unfinished:
+            return 'it holds more than Daecore can list in one look'
+        reason = self.inaccessible.get('.')
+        return reason and reason.removeprefix('unreadable: ')
 
     @cached_property
     def _claim_scopes(self) -> dict[str, dict[str, str]]:

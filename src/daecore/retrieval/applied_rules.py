@@ -26,11 +26,14 @@ def under_other_rules(current: LedgerWorkspace | None, survey, policy_sha256: st
 
 
 def matches_survey(conn, rules: WorkspaceRules, survey, now: datetime) -> bool:
-    """Read-only setup proof: every local fingerprint agrees and no recorded or unproven work remains."""
-    if needs_policy_pass(conn, rules.workspace_id, rules.policy_sha256, survey=survey):
+    """Read-only setup proof: every local fingerprint agrees and no recorded or unproven work remains.
+
+    Files in a folder that cannot be listed count as settled, because a rebuild would leave them as they are too."""
+    if survey.unusable or needs_policy_pass(conn, rules.workspace_id, rules.policy_sha256, survey=survey):
         return False
     found = compare(conn, rules, survey, now=now, fingerprint_all=True).result
-    if not found.complete or found.due or found.held or found.unexamined:
+    unproven = found.unexamined.keys() - found.membership_wait.keys()
+    if found.due or found.held or unproven:
         return False
     return conn.execute('SELECT 1 FROM ledger_files WHERE workspace_id = ? AND pending IS NOT NULL LIMIT 1',
                         (rules.workspace_id,)).fetchone() is None

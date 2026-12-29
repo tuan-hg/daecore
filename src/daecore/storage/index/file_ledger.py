@@ -285,10 +285,13 @@ LOSS_PENDING = frozenset({'withdraw', 'confirm', 'held'})
 INITIAL_INDEXING = 'initial workspace indexing'
 _INITIAL_READ = """f.pending = 'read' AND f.queued_at = w.sweep_owed_since
                    AND f.verdict IS NULL AND f.attempt_cause IS NULL"""
+# Nobody can say when such a file can be read, so it does not keep the first indexing open.
+_IN_UNLISTED_FOLDER = """EXISTS (SELECT 1 FROM json_each(w.unlisted_folders, '$.inaccessible') d
+                                    WHERE substr(f.source_path, 1, length(d.value) + 1) = d.value || '/')"""
 
 
 def initial_indexing(conn, workspace_ids, *, only_initial_reads: bool = False) -> bool:
-    """Does this selection still have unread files from the first publication?
+    """Does this selection still have unread files from the first publication, in folders that can be listed?
 
     The initial roster and its sweep request share one timestamp. A mark
     preserves that first queue time, so later additions cannot revive it.
@@ -306,7 +309,7 @@ def initial_indexing(conn, workspace_ids, *, only_initial_reads: bool = False) -
         WHERE w.workspace_id IN (SELECT value FROM json_each(?)) AND w.sweep_owed_reason = ?
           AND EXISTS (SELECT 1 FROM ledger_files f INDEXED BY ledger_files_pending
                       WHERE f.workspace_id = w.workspace_id AND f.pending IS NOT NULL
-                        AND {_INITIAL_READ})
+                        AND {_INITIAL_READ} AND NOT {_IN_UNLISTED_FOLDER})
           {other_work}
         LIMIT 1
     """, (json.dumps(list(workspace_ids)), INITIAL_INDEXING)).fetchone() is not None
@@ -426,11 +429,6 @@ def iter_files(conn, workspace_id: str) -> Iterator[_ScanRow]:
 def read_files(conn, workspace_id: str) -> dict[str, LedgerFile]:
     """A workspace's rows by path, for callers that need random access to a whole snapshot."""
     return {row.source_path: file_record(row) for row in iter_files(conn, workspace_id)}
-
-
-def holds_files(conn, workspace_id: str) -> bool:
-    """Whether the ledger holds any file of the workspace."""
-    return conn.execute('SELECT 1 FROM ledger_files WHERE workspace_id = ? LIMIT 1', (workspace_id,)).fetchone() is not None
 
 
 def count_files(conn, workspace_id: str, source_name: str | None = None) -> int:
@@ -734,7 +732,6 @@ __all__ = [
     'first_queued_read',
     'iter_files',
     'file_ledger_faults',
-    'holds_files',
     'init_file_ledger',
     'initial_indexing',
     'mark',

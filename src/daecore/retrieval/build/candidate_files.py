@@ -125,8 +125,7 @@ class CandidateFiles:
             self._conn, approval.rules_for(workspace), workspace.ignore_rules(), reading, survey, approval.files,
             predecessor=partial(self._previous, key), initial_add=initial_add)
         if result is None:
-            raise ApprovalStale(f'the approval of {key} cannot be applied: part of the workspace could not be '
-                                f'listed, or a loss could not be proven')
+            raise ApprovalStale(f'the approval of {key} cannot be applied: its folder could not be listed')
         return settling.Look(survey.restricted_to(approval.files), result, False)
 
     def account_for_losses(self) -> None:

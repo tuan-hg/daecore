@@ -28,6 +28,7 @@ from tests.indexing.test_ledger_candidate import (
 )
 from tests.indexing.test_ledger_publication import _owes, _served, _settle_served
 from tests.indexing.test_sweep import _NOTE, _T0, _Workspace
+from tests.indexing.test_sweep import _unlistable as _unlistable_in
 
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
 
@@ -50,6 +51,47 @@ def test_a_restart_sweep_cannot_finish_an_interrupted_add_by_listing_the_remaini
     assert workspace.sweep(_T0 + timedelta(minutes=2)).due == {'docs/later.md': 'new'}
     with workspace.connect() as conn:
         assert not file_ledger.initial_indexing(conn, ('ws-a',))
+
+
+@pytest.mark.parametrize(('folder', 'still_open'), [('docs/private', False), ('.', True)])
+def test_a_first_read_nobody_can_make_yet_does_not_keep_an_add_open(tmp_path, folder, still_open):
+    """It waits in a folder that cannot be listed. While the project's own folder cannot be, the add stays open."""
+    workspace = _Workspace(tmp_path, {'docs/a.md': _NOTE})
+    workspace.write('docs/private/new.md', _NOTE + b'new')
+    assert workspace.sweep(_T0).due == {'docs/private/new.md': 'new'}
+    with workspace.connect() as conn:
+        sweep.owe_sweep(conn, 'ws-a', file_ledger.INITIAL_INDEXING, _T0)
+    with _unlistable_in(workspace, folder):
+        workspace.sweep(_T0 + timedelta(minutes=1))
+        with workspace.connect() as conn:
+            assert file_ledger.initial_indexing(conn, ('ws-a',)) == still_open
+    # Once it can be listed, the file arrives as ordinary work. It does not reopen the add.
+    workspace.sweep(_T0 + timedelta(minutes=2))
+    with workspace.connect() as conn:
+        assert file_ledger.initial_indexing(conn, ('ws-a',)) == still_open
+    assert workspace.drain(_T0 + timedelta(minutes=2)) == {'docs/private/new.md': 'indexed'}
+
+
+@pytest.mark.parametrize('cold', [False, True])
+def test_an_approved_build_never_drops_what_a_locked_folder_holds(tmp_path, cold):
+    """A copy keeps it as the index had it. A build from the files alone would lose it unseen, so it refuses."""
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md'), 'b.md': _note('b.md'), 'private/c.md': _note('c.md')}})
+    docs = workspaces.roots['ws-a'] / 'docs'
+    kept = _passage_ids(workspaces.served_path(), 'ws-a', 'docs/private/c.md')
+    workspaces.write('ws-a', 'a.md', _note('a.md') + b'edited')
+    (docs / 'b.md').unlink()
+    with _unlistable(docs / 'private'):
+        approval = _approve(workspaces)
+        assert set(approval.files) == {'docs/a.md'}
+        if cold:
+            with pytest.raises(LossNotProven, match=r'docs/private/c\.md'):
+                workspaces.candidate('ws-a', approvals={'ws-a': approval}, cold=True)
+            return
+        candidate, result = workspaces.candidate('ws-a', approvals={'ws-a': approval})
+    assert kept and result['outcomes'] == {'ws-a': 'approved'}
+    assert _passage_ids(candidate, 'ws-a', 'docs/private/c.md') == kept
+    assert set(_rows(candidate, 'ws-a')['ledger']) == {'docs/a.md', 'docs/private/c.md'}
+    assert any('edited' in text for text in _texts(candidate, 'docs/a.md'))
 
 
 def _approve(workspaces: _Workspaces) -> Approval:
