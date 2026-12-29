@@ -792,6 +792,10 @@ def _split_by_an_earlier_version(tmp_path: Path) -> _Workspaces:
 def test_a_copy_splits_all_the_text_an_earlier_version_stored_again_without_its_files(tmp_path, monkeypatch, scope):
     workspaces = _split_by_an_earlier_version(tmp_path)
     before = [_rows(workspaces.served_path(), workspace_id)['chunks'] for workspace_id in ('ws-a', 'ws-b')]
+    with closing(connections.open_db(workspaces.served_path())) as conn:
+        # A word an earlier rule found in the whole file alone: this version's rule finds none there.
+        conn.execute("INSERT INTO document_loose_words SELECT '升级之前', id FROM documents")
+        conn.commit()
     workspaces.roots['ws-b'].rename(tmp_path / 'ws-b-away')
     read = _reads(monkeypatch)
 
@@ -806,6 +810,7 @@ def test_a_copy_splits_all_the_text_an_earlier_version_stored_again_without_its_
     assert {'数据', '設定', '版本'} <= held.keys()
     with closing(connections.open_db(candidate)) as conn:
         assert lexical.word_rule_fault(conn) is None
+        assert not conn.execute('SELECT word FROM document_loose_words').fetchall()
         state.verify_finalized_build_receipt(conn, state.read_finalized_build_receipt(conn))
 
 

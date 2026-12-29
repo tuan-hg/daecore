@@ -38,6 +38,8 @@ DOCUMENT_DDL = (
     id TEXT PRIMARY KEY CHECK ({_DOCUMENT_CHECK}),
     workspace_id TEXT NOT NULL CHECK (length(workspace_id) > 0),
     source_path TEXT NOT NULL CHECK (length(source_path) > 0),
+    -- The identity the file's passages carry, by which a word found in them names the file.
+    {_digest_ddl('source_uid_bytes')},
     source_path_key TEXT NOT NULL CHECK (length(source_path_key) > 0),
     folder_key TEXT NOT NULL,
     file_name_key TEXT NOT NULL CHECK (length(file_name_key) > 0),
@@ -53,6 +55,8 @@ DOCUMENT_DDL = (
     {_digest_ddl('text_sha256_bytes', nullable=True)},
     {_digest_ddl('record_units_ref_bytes', nullable=True)},
     text_length INTEGER CHECK (text_length IS NULL OR text_length >= 0),
+    -- Characters in everything the file says, records files included; text_length counts bytes.
+    whole_length INTEGER NOT NULL CHECK (typeof(whole_length) = 'integer' AND whole_length >= 0),
     declared_name TEXT CHECK (declared_name IS NULL OR length(declared_name) > 0),
     extraction_json TEXT CHECK (extraction_json IS NULL OR (
         json_valid(extraction_json) AND json_type(extraction_json) = 'object'
@@ -175,6 +179,23 @@ DOCUMENT_DDL = (
     CHECK ((kind = 'section') = (section IS NOT NULL)),
     PRIMARY KEY (document_id, ordinal)
 ) WITHOUT ROWID""",
+    # Every memory ID a file's text or link targets spell, so an undo reads only the files that can name its memory.
+    """CREATE TABLE IF NOT EXISTS document_memory_names (
+    spelling TEXT NOT NULL CHECK (spelling GLOB 'mem_*'),
+    document_id TEXT NOT NULL,
+    PRIMARY KEY (spelling, document_id)
+) WITHOUT ROWID""",
+    """CREATE INDEX IF NOT EXISTS document_memory_name_document
+    ON document_memory_names(document_id)""",
+    # The keyword-index words of a file's text that none of its passages holds, usually none: a search for words
+    # in whole files starts from the passages, and these name the files it would miss.
+    """CREATE TABLE IF NOT EXISTS document_loose_words (
+    word TEXT NOT NULL CHECK (length(word) > 0),
+    document_id TEXT NOT NULL,
+    PRIMARY KEY (word, document_id)
+) WITHOUT ROWID""",
+    """CREATE INDEX IF NOT EXISTS document_loose_word_document
+    ON document_loose_words(document_id)""",
     """CREATE INDEX IF NOT EXISTS document_link_position
     ON document_links(document_id, start_byte, ordinal)""",
     # Each imported memory of a mirrored document, and where its own words lie
@@ -314,6 +335,14 @@ def document_integrity_faults(conn) -> list[str]:
             'SELECT 1 FROM document_links l LEFT JOIN documents d ON d.id = l.document_id '
             "WHERE d.id IS NULL OR d.format = 'records' LIMIT 1"
         ),
+        'memory name without its document': (
+            'SELECT 1 FROM document_memory_names n LEFT JOIN documents d ON d.id = n.document_id '
+            'WHERE d.id IS NULL LIMIT 1'
+        ),
+        'loose word without its document': (
+            'SELECT 1 FROM document_loose_words w LEFT JOIN documents d ON d.id = w.document_id '
+            'WHERE d.id IS NULL LIMIT 1'
+        ),
         'link beyond its text': (
             'SELECT 1 FROM document_links l JOIN documents d ON d.id = l.document_id '
             'WHERE l.end_byte > d.text_length LIMIT 1'
@@ -361,6 +390,11 @@ def document_integrity_faults(conn) -> list[str]:
             "SELECT 1 FROM documents d WHERE d.origin = 'corpus' AND NOT EXISTS (SELECT 1 FROM chunks c "
             'WHERE c.memory_id IS NULL AND c.workspace_id = d.workspace_id '
             'AND c.source_path = d.source_path) LIMIT 1'
+        ),
+        'document named by another source identity': (
+            "SELECT 1 FROM documents d WHERE d.origin = 'corpus' AND EXISTS (SELECT 1 FROM chunks c "
+            'WHERE c.memory_id IS NULL AND c.workspace_id = d.workspace_id AND c.source_path = d.source_path '
+            'AND c.source_uid_bytes <> d.source_uid_bytes) LIMIT 1'
         ),
         'projected passages without their document': (
             'SELECT 1 FROM chunks c WHERE c.memory_id IS NULL AND NOT EXISTS ('

@@ -9,17 +9,26 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from daecore.documents.hygiene import HygieneEvidence
 from daecore.documents.identity import document_id, heading_id, normalize_path
 from daecore.documents.outline import DocumentOutline
-from daecore.documents.record_units import encode_record_units
+from daecore.documents.record_units import (
+    document_dependency_texts,
+    encode_record_units,
+    record_text,
+)
 from daecore.documents.resolution import LinkSource, fold_path, link_keys
+from daecore.documents.spelled_ids import spelled_memory_ids
 from daecore.evidence_dates import FIRST_INDEXED, TIME_BASES, source_time
 from daecore.storage.index.document_reads import DocumentOrigin, StoredFormat
 from daecore.storage.index.link_revisions import document_links_key, links_changed
+from daecore.storage.index.schema import stable_source_uid
+
+# How much of a file's text is cut into words at once.
+_CUT_CHARACTERS = 1 << 18
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +63,11 @@ class IndexedDocument:
     def format(self) -> StoredFormat:
         return self.outline.format if self.outline is not None else 'records'
 
+    @property
+    def whole_text(self) -> str:
+        """Everything the file says, as ``document_reads.read_whole_text`` reads it back."""
+        return self.outline.text if self.outline is not None else record_text(self.record_units or ())
+
 
 def _delete_children(conn, doc_id: str) -> None:
     conn.execute('DELETE FROM document_unit_postings WHERE file_id = '
@@ -62,6 +76,7 @@ def _delete_children(conn, doc_id: str) -> None:
     conn.execute('DELETE FROM link_keys WHERE source_id = ?', (doc_id,))
     conn.execute('DELETE FROM document_links WHERE document_id = ?', (doc_id,))
     conn.execute('DELETE FROM document_anchors WHERE document_id = ?', (doc_id,))
+    conn.execute('DELETE FROM document_memory_names WHERE document_id = ?', (doc_id,))
     conn.execute('DELETE FROM document_outline WHERE document_id = ?', (doc_id,))
 
 
@@ -107,6 +122,7 @@ def delete_document_by_id(conn, doc_id: str) -> bool:
         'SELECT memory_id FROM document_members WHERE document_id = ?', (doc_id,))]
     _delete_children(conn, doc_id)
     conn.execute('DELETE FROM document_members WHERE document_id = ?', (doc_id,))
+    conn.execute('DELETE FROM document_loose_words WHERE document_id = ?', (doc_id,))
     removed = conn.execute('DELETE FROM documents WHERE id = ?', (doc_id,)).rowcount > 0
     if previous is not None:
         placement, words = previous
@@ -222,6 +238,7 @@ class _DocumentRow:
         return (
             document.workspace_id,
             self.source_path,
+            bytes.fromhex(stable_source_uid(document.workspace_id, self.source_path)),
             fold_path(self.source_path),
             self.folder_key,
             *self.name_keys,
@@ -231,6 +248,7 @@ class _DocumentRow:
             self.input_digest,
             self.text_digest,
             len(self.text) if self.text is not None else None,
+            len(document.whole_text),
             self.declared,
             self.extraction,
             self.units_digest,
@@ -240,17 +258,19 @@ class _DocumentRow:
         )
 
 
-def write_document(conn, document: IndexedDocument) -> bool:
-    """Record one file's document inside the caller's transaction.
+def write_document(conn, document: IndexedDocument, passages: Iterable[str] = ()) -> bool:
+    """Record one file's document inside the caller's transaction, with the text of its ``passages``.
 
     A document whose parser input, format and state are unchanged is left as
     it is: its outline and links are a pure function of that input under the
     current resolver contract. Otherwise every cached citation the old or new
-    document can decide is judged again. Returns whether anything was written.
+    document can decide is judged again. Returns whether anything but its loose words was written.
     """
     from daecore.storage.index.payloads import payloads
 
     doc_id = document.id
+    if document.origin == 'corpus':
+        _write_loose_words(conn, doc_id, document.whole_text, passages)
     row = _DocumentRow.of(document)
     existing = conn.execute(_STORED_ROW, (doc_id,)).fetchone()
     dates = _document_dates(document, existing, row.input_digest)
@@ -276,18 +296,18 @@ def write_document(conn, document: IndexedDocument) -> bool:
     # first withdrawal still waits would then fail the write.
     if existing is None:
         conn.execute(
-            'INSERT INTO documents(workspace_id, source_path, source_path_key, folder_key, file_name_key, file_stem_key, declared_name_key, '
+            'INSERT INTO documents(workspace_id, source_path, source_uid_bytes, source_path_key, folder_key, file_name_key, file_stem_key, declared_name_key, '
             'origin, format, corpus_state, '
-            'input_sha256_bytes, text_sha256_bytes, text_length, declared_name, extraction_json, record_units_ref_bytes, '
-            'recorded_at, time_basis, first_indexed_at, id) '
-            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            'input_sha256_bytes, text_sha256_bytes, text_length, whole_length, declared_name, extraction_json, '
+            'record_units_ref_bytes, recorded_at, time_basis, first_indexed_at, id) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             (*values, doc_id),
         )
     else:
         conn.execute(
-            'UPDATE documents SET workspace_id = ?, source_path = ?, source_path_key = ?, folder_key = ?, '
+            'UPDATE documents SET workspace_id = ?, source_path = ?, source_uid_bytes = ?, source_path_key = ?, folder_key = ?, '
             'file_name_key = ?, file_stem_key = ?, declared_name_key = ?, origin = ?, format = ?, '
-            'corpus_state = ?, input_sha256_bytes = ?, text_sha256_bytes = ?, text_length = ?, '
+            'corpus_state = ?, input_sha256_bytes = ?, text_sha256_bytes = ?, text_length = ?, whole_length = ?, '
             'declared_name = ?, extraction_json = ?, record_units_ref_bytes = ?, recorded_at = ?, time_basis = ?, '
             'first_indexed_at = ? WHERE id = ?',
             (*values, doc_id),
@@ -301,6 +321,9 @@ def write_document(conn, document: IndexedDocument) -> bool:
             'INSERT INTO document_unit_postings(workspace_id, file_id, fingerprint, occurrences) VALUES (?, ?, ?, ?)',
             ((document.workspace_id, file_id, digest, count) for digest, count in Counter(evidence.units).items()),
         )
+    conn.executemany('INSERT INTO document_memory_names(spelling, document_id) VALUES (?, ?)', [
+        (spelling, doc_id) for spelling in sorted(set().union(*(
+            spelled_memory_ids(text) for *_unit, text in document_dependency_texts(document))))])
     if document.outline is None:
         words = row.input_digest
     else:
@@ -312,6 +335,45 @@ def write_document(conn, document: IndexedDocument) -> bool:
         (placement, *((previous[0],) if previous is not None else ())),
     )
     return True
+
+
+def recut_loose_words(conn) -> None:
+    """Cut every file's loose words again by this version's word rule, from the text the index holds."""
+    from daecore.storage.index.document_reads import read_whole_text
+    from daecore.storage.index.payloads import hydrate_text_rows
+
+    files = conn.execute("SELECT id, workspace_id, source_path FROM documents WHERE origin = 'corpus'").fetchall()
+    for doc_id, workspace_id, source_path in files:
+        passages = conn.execute('SELECT content_ref FROM chunks WHERE workspace_id = ? AND source_path = ? '
+                                'AND memory_id IS NULL', (workspace_id, source_path)).fetchall()
+        _write_loose_words(conn, doc_id, read_whole_text(conn, doc_id),
+                           (row['content'] for row in hydrate_text_rows(conn, passages)))
+
+
+def _write_loose_words(conn, doc_id: str, whole_text: str, passages: Iterable[str]) -> None:
+    """Record the words of a file's text that none of its ``passages`` holds, cut as the keyword index cuts them.
+
+    A cut inside a long word leaves some. A file given no passages leaves every word, so a search still finds it.
+    """
+    from daecore.storage.index.lexical import index_tokens, tokenizer
+
+    words, loose, start = tokenizer(conn), set(), 0
+    while start < len(whole_text):
+        # In pieces that end with a line, which ends every word: the words of a whole large file would take 25 times
+        # its size at once.
+        end = whole_text.find('\n', start + _CUT_CHARACTERS) + 1 or len(whole_text)
+        loose.update(word for word, _, _ in index_tokens(words, whole_text[start:end]))
+        start = end
+    for passage in passages:
+        if not loose:
+            break
+        loose.difference_update(word for word, _, _ in index_tokens(words, passage))
+    stored = {str(row[0]) for row in conn.execute(
+        'SELECT word FROM document_loose_words WHERE document_id = ?', (doc_id,))}
+    conn.executemany('DELETE FROM document_loose_words WHERE word = ? AND document_id = ?',
+                     [(word, doc_id) for word in sorted(stored - loose)])
+    conn.executemany('INSERT INTO document_loose_words(word, document_id) VALUES (?, ?)',
+                     [(word, doc_id) for word in sorted(loose - stored)])
 
 
 def _write_outline(conn, doc_id: str, document: IndexedDocument) -> None:
@@ -467,6 +529,7 @@ __all__ = [
     'clear_mirrored_documents',
     'delete_document',
     'delete_document_by_id',
+    'recut_loose_words',
     'remove_document_member',
     'replace_workspace_documents',
     'write_document',

@@ -1,0 +1,1 @@
+Changed what the search index stores, so that counts, word searches and undo stay fast as it grows. `daecore update` rebuilds the index once and reuses the model results it already holds for unchanged passages.

@@ -194,8 +194,8 @@ def test_document_failure_does_not_replace_the_published_generation(document_wor
     fixtures.pdf(path, ('A changed deployment needs an explicit rollback decision.',))
     writer = document_writers.write_document
 
-    def fail_after_write(conn, document):
-        writer(conn, document)
+    def fail_after_write(conn, document, passages):
+        writer(conn, document, passages)
         raise OSError('interrupted document publication')
 
     with monkeypatch.context() as fault:

@@ -37,7 +37,7 @@ from daecore.retrieval.build.served_evidence import (
 )
 from daecore.retrieval.build.workspaces import check_approval
 from daecore.retrieval.survey_storage import runtime_survey_storage
-from daecore.storage.index import chunk_projection, lexical, metadata
+from daecore.storage.index import chunk_projection, document_writers, lexical, metadata
 
 
 @runtime_survey_storage()
@@ -205,6 +205,7 @@ def _begun(conn, begun: LedgerStart, serving) -> metadata.IndexWatermark:
             term.step('info', 'Updating keyword search', detail='splitting the stored text into words again',
                       stream=sys.stderr)
             lexical.recut(conn)
+            document_writers.recut_loose_words(conn)
             # Before the build record exists: a candidate that has one can be continued, and must hold these words.
             conn.commit()
     # The reader stamp advances at the seal after files have been read.

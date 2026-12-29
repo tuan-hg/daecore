@@ -411,8 +411,8 @@ def test_a_document_write_failure_keeps_the_served_passages_and_document(workspa
 
     write_document = document_writers.write_document
 
-    def fail_after_write(conn, document):
-        write_document(conn, document)
+    def fail_after_write(conn, document, passages):
+        write_document(conn, document, passages)
         raise OSError('injected document write failure')
 
     with monkeypatch.context() as fault:

@@ -289,8 +289,9 @@ def read_document_whole(conn, doc_id: str) -> tuple[StoredDocument, str | None] 
 
 
 def _joined_units(conn, doc_id: str) -> str:
-    """A records file's text: its units in parser order, a blank line apart."""
-    return '\n\n'.join(_record_units(conn, doc_id))
+    from daecore.documents.record_units import record_text
+
+    return record_text(_record_units(conn, doc_id))
 
 
 def _record_units(conn, doc_id: str) -> tuple[str, ...]:
@@ -379,11 +380,11 @@ def document_membership(conn):
 
 def document_payload_membership(conn):
     """Ordered document items bound to every stored value of the row, outline,
-    anchors and links."""
+    anchors, links, memory names and loose words."""
     for row in conn.execute(
         'SELECT id, workspace_id, source_path, format, corpus_state, input_sha256_bytes, '
         'text_sha256_bytes, text_length, declared_name, source_path_key, file_name_key, file_stem_key, declared_name_key, folder_key, '
-        'extraction_json, record_units_ref_bytes, recorded_at, time_basis, first_indexed_at '
+        'extraction_json, record_units_ref_bytes, recorded_at, time_basis, first_indexed_at, source_uid_bytes, whole_length '
         "FROM documents WHERE origin = 'corpus' ORDER BY id"
     ):
         doc_id = str(row[0])
@@ -412,12 +413,17 @@ def document_payload_membership(conn):
                 (doc_id,),
             )
         ]
+        words = [
+            [value for (value,) in conn.execute(f'SELECT {column} FROM {table} WHERE document_id = ? ORDER BY {column}', (doc_id,))]
+            for table, column in (('document_memory_names', 'spelling'), ('document_loose_words', 'word'))
+        ]
         payload = json.dumps(
             [
                 [value.hex() if isinstance(value, bytes) else value for value in row],
                 entries,
                 anchors,
                 links,
+                *words,
             ],
             ensure_ascii=False,
             separators=(',', ':'),

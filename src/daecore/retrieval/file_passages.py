@@ -146,7 +146,7 @@ def apply_change(conn, cur, change: PassageChange) -> int:
     # The file's document moves with its passages: rewritten when its bytes changed, removed when the file no
     # longer projects any.
     if change.document is not None:
-        document_writers.write_document(conn, change.document)
+        document_writers.write_document(conn, change.document, (chunk['content'] for chunk in change.passages))
     else:
         document_writers.delete_document(conn, change.workspace_id, change.source_path)
     # An edit elsewhere in the file changes a kept passage's place among the file's passages, and an edit in its

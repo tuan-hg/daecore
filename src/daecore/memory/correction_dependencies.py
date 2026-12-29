@@ -12,10 +12,8 @@ import time
 from contextlib import closing, contextmanager
 from hashlib import sha256
 
-from daecore.evidence_identity import MINIMUM_LOOKUP_LENGTH
+from daecore.documents.spelled_ids import MEMORY_SPELLING, decoded_text, shortest_spelling
 from daecore.memory.canonical.reference_cleanup import (
-    MEMORY_SPELLING,
-    decoded_text,
     structural_reference_signatures,
     written_body_parts,
     written_memory_references,
@@ -57,13 +55,8 @@ def _proof_deadline():
     return None if allowance is None else time.monotonic() + allowance
 
 
-def _shortest_spelling(target_id):
-    prefix, _, body = target_id.partition('_')
-    return f'{prefix}_{body[:MINIMUM_LOOKUP_LENGTH]}'
-
-
 def _written_signatures(text, target_id, *, markdown=True):
-    if _shortest_spelling(target_id) not in decoded_text(text):
+    if shortest_spelling(target_id) not in decoded_text(text):
         return set()
     return {signature for reference, signature in written_memory_references(text, markdown=markdown)
             if target_id.startswith(reference)}
@@ -110,7 +103,7 @@ def source_dependencies(texts, *, deadline):
     parsed = {}
 
     def references(target):
-        spelling = _shortest_spelling(target)
+        spelling = shortest_spelling(target)
         found = set()
         for index, (unit, document_id, markdown, digest, content, decoded) in enumerate(units):
             if spelling not in decoded:

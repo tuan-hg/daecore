@@ -16,17 +16,14 @@ memory leaving the store.
 """
 from __future__ import annotations
 
-import html
 import json
 import re
 from collections.abc import Callable, Collection
 from hashlib import sha256
 from typing import Any
-from urllib.parse import unquote
 
+from daecore.documents.spelled_ids import spelled_memory_ids
 from daecore.evidence_identity import (
-    CANONICAL_BODY_LENGTH,
-    MINIMUM_LOOKUP_LENGTH,
     EvidenceIdentityError,
     EvidenceKind,
     parse_lookup,
@@ -554,24 +551,6 @@ def _written_bodies(payload: dict[str, Any], *, event: bool = False):
     yield from visit(_structural_event_payload(payload) if event else _structural_payload(payload))
 
 
-MEMORY_SPELLING = f'{EvidenceKind.MEMORY.value}_'
-
-
-def decoded_text(text: str) -> str:
-    """Text with every decoding the link parser can apply to a written ID.
-
-    Link destinations resolve HTML entities and backslash escapes, then percent
-    escapes; mentions match the text as written. Any memory ID the parser reads
-    therefore appears in this view, so text whose view lacks an ID's shortest
-    spelling cannot name that ID and needs no parse.
-    """
-    if '&' in text:
-        text = html.unescape(text)
-    if '%' in text:
-        text = unquote(text)
-    return text.replace('\\', '')
-
-
 def written_memory_references(text: str, *, markdown: bool = True) -> list[tuple[str, str]]:
     """Each memory ID the text writes, as written (possibly shortened), with the link's signature.
 
@@ -614,19 +593,13 @@ def written_texts(payload: dict[str, Any], *, event: bool = False) -> list[str]:
     return texts
 
 
-# A memory ID as text can spell it once decoded: the namespace, then the shortest lookup up to a full id.
-_SPELLED_ID = re.compile(rf'{MEMORY_SPELLING}[0-9a-f]{{{MINIMUM_LOOKUP_LENGTH},{CANONICAL_BODY_LENGTH}}}')
-
-
 def written_reference_rows(payload: dict[str, Any], *, event: bool = False) -> set[tuple[str, str]]:
     """Each memory ID a record's or event's decoded text spells, as ``('written', spelling)``.
 
-    Found in one linear pass on every write. Every ID the link parser reads
-    there starts one of these spellings, so a reader finds the text by an
-    ID's first digits and parses only that text to decide what it names.
+    Found on every write, so that a reader finds the text by an ID's first digits.
     """
-    return {('written', match.group()) for text in written_texts(payload, event=event)
-            for match in _SPELLED_ID.finditer(decoded_text(text))}
+    return {('written', spelling) for text in written_texts(payload, event=event)
+            for spelling in spelled_memory_ids(text)}
 
 
 def _citation_rows(entries: Any, owner: str) -> set[tuple[str, str]]:

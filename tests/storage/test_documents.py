@@ -21,6 +21,8 @@ from daecore.storage.index import (
 )
 from daecore.storage.index import document_reads as documents
 from daecore.storage.index.payloads import reference_batches, unreferenced_payloads, verify_payloads
+from tests._helpers.chunks import make_chunk, project_chunks
+from tests._helpers.earlier_words import earlier_word_rule
 
 MARKDOWN = (
     '# Guide\n\nIntro é.\n\n<a id="top-anchor"></a>\n\n'
@@ -76,6 +78,55 @@ def test_record_opening_uses_retained_parser_order_without_search_passages(conn,
     _write(conn, document)
     doc_id = identity.document_id('ws-a', 'events.jsonl')
     assert documents.read_record_opening(conn, doc_id, maximum=maximum) == expected
+
+
+@pytest.mark.parametrize('at_once', [4, 1 << 18])
+def test_words_no_passage_holds_are_kept_with_the_file(conn, monkeypatch, at_once):
+    monkeypatch.setattr(document_writers, '_CUT_CHARACTERS', at_once)
+
+    def loose(path):
+        return [row[0] for row in conn.execute(
+            'SELECT word FROM document_loose_words WHERE document_id = ? ORDER BY word', (identity.document_id('ws-a', path),))]
+
+    document = _document('# Title\n\nalpha averylongword beta\n', path='cut.md')
+    whole = ['# Title\n\nalpha averylongword beta']
+    document_writers.write_document(conn, document, whole)
+    assert loose('cut.md') == []
+    # A cut inside a word leaves that word in no passage, even when nothing else about the file changed.
+    assert not document_writers.write_document(conn, document, ['# Title\n\nalpha averylong', 'word beta'])
+    assert loose('cut.md') == ['averylongword']
+    document_writers.write_document(conn, document, whole)
+    assert loose('cut.md') == []
+    # A file written without its passages is still found by any of its words.
+    document_writers.write_document(conn, document)
+    assert loose('cut.md') == ['alpha', 'averylongword', 'beta', 'title']
+    document_writers.delete_document(conn, 'ws-a', 'cut.md')
+    assert not conn.execute('SELECT 1 FROM document_loose_words').fetchall()
+
+
+def test_words_no_passage_holds_are_cut_again_by_a_new_word_rule(conn):
+    run = '升级之前请先备份数据库'
+    document, halves = _document(f'{run}\n', path='run.md'), [run[:5], run[5:]]
+
+    def loose():
+        return [row[0] for row in conn.execute('SELECT word FROM document_loose_words ORDER BY word')]
+
+    with earlier_word_rule():
+        for section, half in enumerate(halves):
+            chunk, = project_chunks([make_chunk(half, source_path='run.md', section_path=str(section), workspace_id='ws-a')])
+            chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1.0] + [0.0] * 767, now_epoch=0)
+        document_writers.write_document(conn, document, halves)
+    assert loose() == [run]
+    document_writers.recut_loose_words(conn)
+    assert loose() == [run[4:6]]
+
+
+def test_a_file_s_whole_length_is_the_length_of_the_text_it_reads_back(conn):
+    records = replace(_document(None, path='events.jsonl'), record_units=('First', 'Second é🙂'))
+    for document in (_document(), records):
+        _write(conn, document)
+        stored = conn.execute('SELECT whole_length FROM documents WHERE id = ?', (document.id,)).fetchone()[0]
+        assert stored == len(documents.read_whole_text(conn, document.id)) == len(document.whole_text)
 
 
 def test_document_date_stays_bound_to_the_input_revision(conn, set_clock):
@@ -423,4 +474,5 @@ def test_integrity_checks_find_orphans_and_passage_mismatches(conn) -> None:
     assert set(document_schema.document_integrity_faults(conn)) == {
         'outline entry without its document',
         'anchor without its document',
+        'loose word without its document',
     }

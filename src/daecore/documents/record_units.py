@@ -24,6 +24,11 @@ def encode_record_units(units: tuple[str, ...]) -> bytes:
                       separators=(',', ':'), allow_nan=False).encode('utf-8')
 
 
+def record_text(units: tuple[str, ...]) -> str:
+    """A records file's text: its units in parser order, a blank line apart."""
+    return '\n\n'.join(units)
+
+
 def decode_record_units(data: bytes | str) -> tuple[str, ...]:
     value = json.loads(data)
     if not isinstance(value, dict) or set(value) != {'units'} or not isinstance(value['units'], list):

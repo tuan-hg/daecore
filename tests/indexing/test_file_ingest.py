@@ -986,10 +986,10 @@ def _plant(monkeypatch, fault: str):
         error = (dbapi2.OperationalError('disk I/O error') if fault == 'index_write'
                  else pointer.GenerationSnapshotChangedError('the generation changed during the write'))
 
-        def failing_write(conn, document):
+        def failing_write(conn, document, passages):
             if document.source_path == 'docs/a.md':
                 raise error
-            return write_document(conn, document)
+            return write_document(conn, document, passages)
 
         monkeypatch.setattr(document_writers, 'write_document', failing_write)
 

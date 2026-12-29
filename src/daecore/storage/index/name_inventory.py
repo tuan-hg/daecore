@@ -16,8 +16,6 @@ from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.sqlite_identity import sql_contract_tokens
 
-# Checks stopped reading code on 2026-12-22. `files_read`, `code_state`, `content_digest` and `tokens` hold constants
-# until the index layout next changes, so that dropping them forces no rebuild of its own.
 NAME_INVENTORY_DDL = (
     """CREATE TABLE IF NOT EXISTS name_scans (
         workspace_id TEXT PRIMARY KEY, scan_id TEXT NOT NULL, boot_id TEXT NOT NULL,
@@ -27,14 +25,11 @@ NAME_INVENTORY_DDL = (
         complete INTEGER NOT NULL CHECK (complete IN (0, 1)),
         coverage_hash TEXT, coverage TEXT CHECK (coverage IS NULL OR json_valid(coverage)),
         error TEXT, files_seen INTEGER NOT NULL DEFAULT 0,
-        files_read INTEGER NOT NULL DEFAULT 0,
         CHECK (complete = 0 OR (finished_at IS NOT NULL AND coverage_hash IS NOT NULL AND error IS NULL))
     )""",
     """CREATE TABLE IF NOT EXISTS name_files (
         workspace_id TEXT NOT NULL REFERENCES name_scans(workspace_id) ON DELETE CASCADE,
         path TEXT NOT NULL, scan_id TEXT NOT NULL, signature TEXT NOT NULL,
-        code_state TEXT NOT NULL CHECK (code_state IN ('tokens', 'not_code', 'oversized', 'binary')),
-        content_digest TEXT, tokens BLOB NOT NULL,
         PRIMARY KEY(workspace_id, path)
     ) WITHOUT ROWID""",
 )
@@ -256,10 +251,9 @@ class InventoryWriter:
             current = read_scan(self.conn, self.workspace_id)
             if current is None or current.scan_id != self.scan_id:
                 raise ValueError('another name scan replaced this attempt')
-            self.conn.executemany("INSERT INTO name_files VALUES(?,?,?,?,'not_code',NULL,x'') "
+            self.conn.executemany('INSERT INTO name_files VALUES(?,?,?,?) '
                                   'ON CONFLICT(workspace_id,path) DO UPDATE SET scan_id=excluded.scan_id,'
-                                  'signature=excluded.signature,code_state=excluded.code_state,'
-                                  'content_digest=excluded.content_digest,tokens=excluded.tokens',
+                                  'signature=excluded.signature',
                                   [(self.workspace_id, item.path, self.scan_id, item.signature)
                                    for item in self._pending.values()])
         self._pending.clear()
@@ -285,7 +279,7 @@ class InventoryWriter:
             count = self.conn.execute('SELECT count(*) FROM name_files WHERE workspace_id=? AND scan_id=?',
                                       (self.workspace_id, self.scan_id)).fetchone()[0]
             self.conn.execute('UPDATE name_scans SET finished_at=?,complete=?,coverage_hash=?,coverage=?,error=?,'
-                              'files_seen=?,files_read=0 WHERE workspace_id=?',
+                              'files_seen=? WHERE workspace_id=?',
                               (finished_at, int(complete), coverage_hash, None if coverage is None else coverage.encode(),
                                error, count, self.workspace_id))
         return read_scan(self.conn, self.workspace_id)

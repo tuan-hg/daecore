@@ -152,8 +152,10 @@ def init_schema(conn: sqlite3.Connection, embed_dim: int = EMBED_DIM) -> None:
         ON chunks(revision_occurrence_id_bytes, atom_identity_bytes);
     CREATE INDEX IF NOT EXISTS idx_chunks_corpus_state ON chunks(corpus_state)
         WHERE corpus_state IS NOT NULL;
+    -- Past the position it carries what counts read, so that no count opens a passage's row.
     CREATE INDEX IF NOT EXISTS idx_chunks_workspace_source
-        ON chunks(workspace_id, source_path, position);
+        ON chunks(workspace_id, source_path, position, content_length, header_length, corpus_date,
+                  memory_id, invalid_at, corpus_state);
     """)
 
     cur.execute(_vec_chunks_ddl())

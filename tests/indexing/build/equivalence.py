@@ -91,6 +91,9 @@ def assert_semantic_equivalent(
                 atol=vector_atol,
             )
 
+        for table in ("document_memory_names", "document_loose_words"):
+            assert _rows(actual, f"SELECT * FROM {table}") == _rows(expected, f"SELECT * FROM {table}")
+
         for key in (
             "schema_version",
             "embedder_model",

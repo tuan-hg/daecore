@@ -69,7 +69,10 @@
 # Index schema 45 drops a passage's own date: a passage is dated by its file.
 # Index schema 46 stores each document's hygiene measurements and indexes unit fingerprints.
 # Index schema 47 drops a passage fingerprint that nothing reads.
-INDEX_SCHEMA_VERSION = 47
+# Index schema 48 widens the passage path index with what counts read, and stores each file's
+# whole length, its passages' source identity, the memory IDs it spells and its words that no
+# passage holds. It drops the name-scan columns that nothing reads.
+INDEX_SCHEMA_VERSION = 48
 # Memory payload 24 removes the record fields and event metadata that tracked
 # promotion and expiry.
 MEMORY_SCHEMA_VERSION = 24

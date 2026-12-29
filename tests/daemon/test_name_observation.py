@@ -451,7 +451,7 @@ def _move_listing(config, root, entry, change):
         else:
             conn.execute('UPDATE name_files SET path=? WHERE path=?', ('alias.py', 'new.py'))
         if change == 'many_aliases':
-            conn.executemany('INSERT INTO name_files SELECT workspace_id,?,scan_id,?,code_state,content_digest,tokens '
+            conn.executemany('INSERT INTO name_files SELECT workspace_id,?,scan_id,? '
                              'FROM name_files WHERE workspace_id=? AND path=?',
                              ((f'logical/{i}', json.dumps(['test', str(root / 'target' / str(i)), []]),
                                entry.workspace_id, 'docs/guide.md') for i in range(4100)))

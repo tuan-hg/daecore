@@ -90,7 +90,8 @@ def _assessment(path: Path):
 
 
 @pytest.mark.parametrize('target', ['passage', 'position', 'source_map', 'document', 'document_date',
-                                    'document_date_basis', 'document_observation', 'outline', 'anchor', 'link'])
+                                    'document_date_basis', 'document_observation', 'outline', 'anchor', 'link',
+                                    'whole_length', 'memory_name', 'loose_word'])
 def test_finalized_receipt_rejects_changed_source_payload(tmp_path: Path, target) -> None:
     path = tmp_path / "candidate.db"
     rowid = _finalized_candidate(path)
@@ -114,6 +115,9 @@ def test_finalized_receipt_rejects_changed_source_payload(tmp_path: Path, target
                 'outline': "UPDATE document_outline SET title = 'tampered' WHERE ordinal = 1",
                 'anchor': "UPDATE document_anchors SET name = 'tampered'",
                 'link': "UPDATE document_links SET written = 'tampered'",
+                'whole_length': 'UPDATE documents SET whole_length = whole_length + 1',
+                'memory_name': "INSERT INTO document_memory_names SELECT 'mem_0123456789abcdef', id FROM documents",
+                'loose_word': "INSERT INTO document_loose_words SELECT 'tampered', id FROM documents",
             }[target]
             changed = conn.execute(statement)
         assert changed.rowcount == 1

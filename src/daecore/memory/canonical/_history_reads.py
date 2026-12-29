@@ -95,7 +95,7 @@ class HistoryReads:
         Pair each decision's references with a surviving participant so the caller can report
         a dependency even after the entry that first described it has been forgotten.
         """
-        from daecore.evidence_identity import MINIMUM_LOOKUP_LENGTH
+        from daecore.documents.spelled_ids import shortest_spelling
         from daecore.memory.canonical.correction.references import named_by
         from daecore.memory.canonical.correction.row_data import read_rows_by_key
         from daecore.memory.canonical.correction.winners import replacements_of
@@ -103,7 +103,6 @@ class HistoryReads:
 
         conn = self._connection()
         linked = replacements_of(conn, (target_id,))
-        prefix, _, body = target_id.partition('_')
         # Each arm starts from the target's own index entries; without the named index a filter on the owner's
         # kind makes the planner read every entry of that kind.
         owners = ('owners AS (SELECT owner_kind, owner_id FROM durable_reference_index '
@@ -114,7 +113,7 @@ class HistoryReads:
                   "UNION SELECT 'record',value FROM json_each(:linked))")
         # Every spelling that starts with the shortest lookup sorts before the same text followed by 'g',
         # which follows every hexadecimal digit.
-        shortest = f'{prefix}_{body[:MINIMUM_LOOKUP_LENGTH]}'
+        shortest = shortest_spelling(target_id)
         found = {'target': target_id, 'shortest': shortest, 'beyond': shortest + 'g', 'linked': json.dumps(sorted(linked))}
         records = [(str(row[0]), row[1] in linked) for row in conn.execute(
             f'WITH {owners} SELECT document,id FROM records '
