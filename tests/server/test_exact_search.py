@@ -100,7 +100,8 @@ def test_sparse_confirmed_links_keep_every_match_across_short_pages(exact_popula
 
 
 @pytest.mark.parametrize('order', ['oldest_first', 'newest_first'])
-def test_a_deadline_before_the_shared_frontier_can_resume_without_losing_rows(exact_population, monkeypatch, order):
+def test_a_deadline_before_the_first_row_refuses_instead_of_paging_from_the_start(exact_population, monkeypatch, order):
+    """A page that found nothing and got nowhere has no cursor to give: it would repeat the same work for ever."""
     searcher, database, deps = exact_population
     records = [make_record(f'anchor memory {index}') for index in range(5)]
     commit_test_records(database, records)
@@ -125,17 +126,23 @@ def test_a_deadline_before_the_shared_frontier_can_resume_without_losing_rows(ex
 
     monkeypatch.setattr(database, 'query_snapshot', observed)
     request = Request(words({'contains': 'anchor'}), order=order)
-    with read_budget(clock=lambda: now[0]):
-        first = read_exact_page(request, **deps, limits=PageLimits(3))
-    cursor = continuation_for(first.prefix())
-    assert expired and first.work.budget_exhausted and cursor and not first.matches
-    seen = []
+
+    def stopped_before_a_row(cursor=None):
+        now[0], expired[:] = 0.0, []
+        with read_budget(clock=lambda: now[0]), pytest.raises(PageError) as refused:
+            read_exact_page(request, **deps, limits=PageLimits(3), cursor=cursor)
+        assert expired and refused.value.code == 'read_incomplete'
+
+    stopped_before_a_row()
+    # Nothing is lost: the same request and cursor list every row once the read is quick again.
+    seen, cursor = [], None
     for _ in range(10):
         page = read_exact_page(request, **deps, limits=PageLimits(3), cursor=cursor)
         seen.extend(match.id for match in page.matches)
         cursor = continuation_for(page.prefix())
         if cursor is None:
             break
+        stopped_before_a_row(cursor)
     else:
         pytest.fail('a deadline continuation did not finish')
     assert len(seen) == len(set(seen)) and set(seen) == {*(record.id for record in records), *passages}

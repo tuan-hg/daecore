@@ -187,17 +187,20 @@ class _PageRead:
             raise PageError('read_incomplete', f'the read deadline was reached before the records could be '
                             f'ordered by {self.asked.by}; narrow where, or list them by date')
         order = self.request.direction
-        # If a deadline stops a lane before its first row, no other lane can
-        # establish the shared frontier yet. A bound cursor resumes from the
-        # beginning without dropping rows or pretending the scan finished.
         beginning = Position('\uffff', '\uffff') if order == 'newest_first' else Position('', '')
-        unfinished = [scan.after or self.after or beginning for scan in self.scans if not scan.exhausted]
+        start = self.after or beginning
+        unfinished = [scan.after or start for scan in self.scans if not scan.exhausted]
         frontier = ((max(unfinished) if order == 'newest_first' else min(unfinished))
                     if unfinished else None)
         entries = sorted((entry for scan in self.scans for entry in scan.entries
                           if frontier is None or within(entry.position, frontier, order)),
                          key=lambda entry: entry.position, reverse=order == 'newest_first')
         shown = entries[:self.limits.max_positions]
+        # A lane stopped before its first row keeps the shared frontier where the page began, so a
+        # cursor would only repeat the same work.
+        if self.deadline_exhausted and frontier == start and not shown:
+            raise PageError('read_incomplete', 'the read deadline was reached before the first record of this page; '
+                            'narrow where, or name fewer kinds of record')
         resume = shown[-1].position if len(entries) > self.limits.max_positions else frontier
         return shown, resume, unfinished
 
