@@ -103,6 +103,18 @@ def document_timeline_sql(alias: str) -> str:
     )
 
 
+def placed_dates_sql(relation: str) -> str:
+    """The WITH terms that give ``relation``'s rows, as ``held``, the timeline columns their ``corpus_date`` decides.
+
+    An undated row has no position here. A date is checked once for its position, which then decides the rest.
+    """
+    return (f"placed AS MATERIALIZED (SELECT *, {_timeline_choice_sql(_DAY_POSITION, _INSTANT_POSITION, 'NULL')} AS timeline_at "
+            f'FROM ({relation})), '
+            "held AS (SELECT *, CASE WHEN timeline_at IS NULL THEN 'updated_at' ELSE 'corpus_date' END AS timeline_basis, "
+            "CASE WHEN timeline_at IS NOT NULL AND length(corpus_date) = 10 THEN 'day' ELSE 'instant' END "
+            'AS timeline_precision FROM placed)')
+
+
 def dated_within_sql(alias: str, dates: DateSelection) -> tuple[str, tuple[str, ...]]:
     """Whether a row under ``alias`` is dated within ``dates``, with its parameters.
 

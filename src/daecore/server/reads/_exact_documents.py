@@ -7,11 +7,12 @@ confirm words with one routine over the file's whole text.
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Any
 
 from daecore.memory.filter_sql import range_sql
-from daecore.memory.filtering import Filters, within
-from daecore.read_vocabulary import DOCUMENT, INAPPLICABLE, LINK_GROUPS, bucket
+from daecore.memory.filtering import Filters
+from daecore.read_vocabulary import DOCUMENT, INAPPLICABLE, LINK_GROUPS
 from daecore.request_deadline import check_read_budget
 from daecore.server.reads.dating import (
     DATE_DIMENSIONS,
@@ -26,18 +27,17 @@ from daecore.storage.index.link_view import IndexLinkView
 from daecore.storage.index.search_atoms import document_timeline_sql
 from daecore.time_utils import UTC_CALENDAR, Calendar
 
+from . import _exact_reports as reports
 from ._exact_population import recorded_clauses
 from ._exact_types import ExactMatch, Position, RecordFacts
 
-# What a document says of itself for each grouping; every other fact is one it cannot carry.
-_GROUP_VALUES = {'id_prefix': lambda row: DOCUMENT, 'state': lambda row: 'current',
-                 'origin_workspace': lambda row: row['workspace_id'], 'format': lambda row: row['format']}
+# What a document says of itself for each grouping, over the relation ``d``; every other fact is one it cannot carry.
+_GROUP_SQL = {'id_prefix': f"'{DOCUMENT}'", 'state': "'current'", 'origin_workspace': 'd.workspace_id',
+              'format': 'd.format', 'size': 'd.size'}
 
 
-def document_rows(snapshot, selection, filters: Filters, *, order: str = 'oldest_first',
-                  after: tuple[str, str] | None = None, limit: int | None = None,
-                  calendar: Calendar = UTC_CALENDAR, count_passages: bool = False):
-    """Ordered rows of the documents the reader may see, without their text.
+def _documents_sql(snapshot, selection, filters: Filters, *, count_passages: bool) -> tuple[str, list[str], list[Any]]:
+    """The documents the reader may see as the relation ``d``, the conditions they meet and their parameters.
 
     The same path in two selected workspaces is two documents. A mirrored
     file an import already represents is not one: it belongs to its source.
@@ -45,6 +45,7 @@ def document_rows(snapshot, selection, filters: Filters, *, order: str = 'oldest
     condition on that number adds by itself.
     """
     conn = snapshot.searcher.conn
+    count_passages = count_passages or filters.passages is not None
     # Visibility only tests rows, so a whole listing reads the table once, in order, and a named file is sought.
     admitted, values = IndexLinkView(
         conn, selection.workspace_ids, roots=snapshot.link_roots()).document_predicate(alias='documents')
@@ -75,22 +76,48 @@ def document_rows(snapshot, selection, filters: Filters, *, order: str = 'oldest
         clause, clause_params = range_sql('d.passages', filters.passages)
         clauses.append(clause)
         params.extend(clause_params)
+    if filters.size is not None:
+        clause, clause_params = range_sql('d.size', filters.size)
+        clauses.append(clause)
+        params.extend(clause_params)
+    # The passages search cut the file into, counted as a passage selection counts them: once for all files in the
+    # order their index keeps them, or for the one named.
+    passages, counted = '', ''
+    if count_passages:
+        live = "p.memory_id IS NULL AND p.invalid_at IS NULL AND p.corpus_state = 'live'"
+        if filters.source_path is not None:
+            passages = (f'(SELECT COUNT(*) FROM chunks p WHERE p.workspace_id = documents.workspace_id '
+                        f'AND p.source_path = documents.source_path AND {live}) AS passages, ')
+        else:
+            passages = 'coalesce(n.passages, 0) AS passages, '
+            counted = ('LEFT JOIN (SELECT p.workspace_id, p.source_path, COUNT(*) AS passages '
+                       f'FROM chunks p INDEXED BY idx_chunks_workspace_source WHERE {live} '
+                       'GROUP BY p.workspace_id, p.source_path) n '
+                       'ON n.workspace_id = documents.workspace_id AND n.source_path = documents.source_path ')
+    relation = ('d AS (SELECT documents.id, documents.workspace_id, documents.source_path, documents.format, '
+                f'documents.whole_length AS size, {passages}{document_timeline_sql("documents")} '
+                f'FROM documents {counted}WHERE {admitted})')
+    return relation, clauses or ['1'], params
+
+
+def document_rows(snapshot, selection, filters: Filters, *, order: str = 'oldest_first',
+                  after: tuple[str, str] | None = None, limit: int | None = None,
+                  calendar: Calendar = UTC_CALENDAR, count_passages: bool = False, number: str | None = None):
+    """Ordered rows of the selected documents (see :func:`_documents_sql`), without their text.
+
+    ``number`` orders them by their size or their passages, equal numbers by id, in place of their date.
+    """
+    conn = snapshot.searcher.conn
+    relation, clauses, params = _documents_sql(snapshot, selection, filters,
+                                               count_passages=count_passages or number == 'passages')
     descending = order == 'newest_first'
     direction = 'DESC' if descending else 'ASC'
-    key = sort_key_sql('d', descending=descending, calendar=calendar)
+    key = sort_key_sql('d', descending=descending, calendar=calendar) if number is None else f"printf('%020d', d.{number})"
     if after is not None:
         clauses.append(f'({key}, d.id) {"<" if descending else ">"} (?, ?)')
         params.extend(after)
-    # The passages search cut the file into, counted as a passage selection counts them.
-    passages = ("(SELECT COUNT(*) FROM chunks p WHERE p.workspace_id = documents.workspace_id "
-                "AND p.source_path = documents.source_path AND p.memory_id IS NULL AND p.invalid_at IS NULL "
-                "AND p.corpus_state = 'live') AS passages, "
-                if filters.passages is not None or count_passages else '')
-    sql = (f'WITH d AS (SELECT documents.id, documents.workspace_id, documents.source_path, documents.format, {passages}'
-           f'{document_timeline_sql("documents")} FROM documents WHERE {admitted}) '
-           f'SELECT d.*, {key} AS recorded_key FROM d'
-           + (' WHERE ' + ' AND '.join(clauses) if clauses else '')
-           + f' ORDER BY recorded_key {direction}, d.id {direction}')
+    sql = (f"WITH {relation} SELECT d.*, {key} AS recorded_key FROM d WHERE {' AND '.join(clauses)} "
+           f'ORDER BY recorded_key {direction}, d.id {direction}')
     if limit is not None:
         sql += ' LIMIT ?'
         params.append(limit)
@@ -103,14 +130,12 @@ def linked_document(row) -> LinkedDocument:
     return LinkedDocument(str(row['id']), str(row['workspace_id']), str(row['source_path']))
 
 
-def document_match(conn, row, *, matcher, query, size=None, link_read=None) -> ExactMatch | None:
-    """The document as a listed match, or None when its text does not hold the words asked for,
-    is not of the ``size`` asked for or its links do not meet the link conditions."""
+def document_match(conn, row, *, matcher, query, link_read=None) -> ExactMatch | None:
+    """The document as a listed match, or None when its text does not hold the words asked for
+    or its links do not meet the link conditions."""
     body = read_whole_text(conn, str(row['id']))
     if body is None:
         raise ValueError('a selected document has no readable text')
-    if size is not None and not within(len(body), size):
-        return None
     span = matcher.first_span(query, body) if query else None
     if query is not None and span is None:
         return None
@@ -126,30 +151,34 @@ def document_match(conn, row, *, matcher, query, size=None, link_read=None) -> E
     return ExactMatch(position.id, position, body, span, facts)
 
 
-def document_number(conn, row, number: str) -> int:
-    """One of the two numbers a whole document carries: the length of its text, or its passages."""
-    if number == 'passages':
-        return int(row['passages'])
-    body = read_whole_text(conn, str(row['id']))
-    if body is None:
-        raise ValueError('a selected document has no readable text')
-    return len(body)
+def _stored_groups(snapshot, selection, filters: Filters, dimensions: tuple[str, ...], *, dates, measured) -> dict[str, Any]:
+    """The count of a selection that stored facts decide, taken in SQL without reading a document."""
+    relation, clauses, params = _documents_sql(snapshot, selection, filters, count_passages=measured == 'passages')
+    values = {**_GROUP_SQL, **(dict.fromkeys(DATE_DIMENSIONS, dates.sql('d')) if dates is not None else {})}
+    selected = [values.get(dimension, f"'{INAPPLICABLE}'") for dimension in dimensions]
+    selected.append(f'd.{measured}' if measured else 'NULL')
+    conn = snapshot.searcher.conn
+    with dates.reading(conn) if dates is not None else nullcontext():
+        rows = conn.execute(
+            f"WITH {relation} SELECT {', '.join(selected)}, COUNT(*) FROM d WHERE {' AND '.join(clauses)} "
+            f"GROUP BY {', '.join(str(index + 1) for index in range(len(selected)))}", params).fetchall()
+    return reports.folded_counts(rows, dimensions, reports.stored_folds(dates), measured=measured is not None)
 
 
-def _group_keys(row, dimension: str, dates: DateBuckets | None, body: str | None) -> list:
-    """The buckets of ``dimension`` one document is counted in; ``body`` is its text when a grouping reads it."""
-    if dimension == 'size':
-        return [bucket('size', len(body))]
+def _plain_value(row, dimension: str, dates: DateBuckets | None) -> Any:
+    """One row's value of a dimension its own facts decide, as ``_stored_groups`` selects it."""
     if dimension in DATE_DIMENSIONS:
         dated = row['timeline_basis'] != 'updated_at'
-        return dates.keys(dimension, dates.day(row['timeline_at'], row['timeline_precision']) if dated else None)
-    return [_GROUP_VALUES[dimension](row) if dimension in _GROUP_VALUES else INAPPLICABLE]
+        return dates.day(row['timeline_at'], row['timeline_precision']).isoformat() if dated else None
+    return {'id_prefix': DOCUMENT, 'state': 'current', 'origin_workspace': row['workspace_id'], 'format': row['format'],
+            'size': row['size']}.get(dimension, INAPPLICABLE)
 
 
 def count_documents(snapshot, selection, filters: Filters, dimensions: tuple[str, ...], *, matcher,
                     dates: DateBuckets | None = None, measured: str | None = None, link_read=None,
-                    link_condition=None) -> dict[str, Any]:
-    """The selection's documents, their groups and their files, confirmed as a listing confirms them.
+                    link_condition=None, name_files: bool = False) -> dict[str, Any]:
+    """The selection's documents and their groups, confirmed as a listing confirms them, and with ``name_files`` each
+    one's workspace and path.
 
     ``dates`` places each document's date when a grouping reads it,
     ``measured`` names the number whose tally the count and each group carry,
@@ -157,46 +186,43 @@ def count_documents(snapshot, selection, filters: Filters, dimensions: tuple[str
     With ``link_condition``, the one condition of a count of links, the total
     and the groups count each document's links of that condition.
     """
-    from ._exact_reports import Tally, bucket_keys
-
+    if filters.query is None and link_read is None and not name_files:
+        return {**_stored_groups(snapshot, selection, filters, dimensions, dates=dates, measured=measured), 'files': []}
     conn = snapshot.searcher.conn
     counted: dict[tuple, int] = {}
-    tallies: dict[tuple, Tally] = {}
-    whole = Tally()
+    tallies: dict[tuple, reports.Tally] = {}
+    whole = reports.Tally()
     files: list[tuple[str, str]] = []
     links = 0
     link_dims = tuple(dimension for dimension in dimensions if dimension in LINK_GROUPS)
     plain_dims = [dimension for dimension in dimensions if dimension not in link_dims]
-    # A file's text is read only when words, a size condition, a size grouping or a measure of size needs it.
-    reads_text = (filters.query is not None or filters.size is not None or 'size' in dimensions
-                  or measured == 'size')
+    folds = reports.stored_folds(dates)
     for row in document_rows(snapshot, selection, filters, count_passages=measured == 'passages'):
         check_read_budget()
-        match = document_match(conn, row, matcher=matcher, query=filters.query, size=filters.size) if reads_text else None
-        if reads_text and match is None:
+        # A file's text is read only when words need it.
+        if filters.query is not None and document_match(conn, row, matcher=matcher, query=filters.query) is None:
             continue
         if link_read is not None and not link_read.matches(linked_document(row)):
             continue
         files.append((str(row['workspace_id']), str(row['source_path'])))
-        body = match.body if match is not None else None
-        plain = {dimension: _group_keys(row, dimension, dates, body) for dimension in plain_dims}
+        plain = {dimension: reports.placed(folds, dimension, _plain_value(row, dimension, dates)) for dimension in plain_dims}
         if link_condition is not None:
             # One count per link; a link without a value of a grouped split is in none of its buckets.
             values = link_read.row_values(linked_document(row), link_condition, link_dims)
             links += len(values)
             for value in values:
                 if None not in value:
-                    for key in bucket_keys(dimensions, plain, [(link_dims, [value])]):
+                    for key in reports.bucket_keys(dimensions, plain, [(link_dims, [value])]):
                         counted[key] = counted.get(key, 0) + 1
             continue
-        value = None if measured is None else len(body) if measured == 'size' else int(row['passages'])
+        value = None if measured is None else int(row[measured])
         if value is not None:
             whole.add(value)
         joint = [(link_dims, link_read.split_keys(linked_document(row)))] if link_dims else []
-        for key in bucket_keys(dimensions, plain, joint):
+        for key in reports.bucket_keys(dimensions, plain, joint):
             counted[key] = counted.get(key, 0) + 1
             if value is not None:
-                tallies.setdefault(key, Tally()).add(value)
+                tallies.setdefault(key, reports.Tally()).add(value)
     groups = [{'key': dict(zip(dimensions, key, strict=True)), 'records': records,
                **({'tally': tallies[key]} if measured is not None else {})}
               for key, records in counted.items()] if dimensions else []

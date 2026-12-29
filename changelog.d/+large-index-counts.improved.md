@@ -1,0 +1,1 @@
+Improved `fetch_stats` and `browse` on large indexes. With a million passages, counting passages or files, adding up their sizes and listing them by size now takes seconds, where many of these calls ran out of time.

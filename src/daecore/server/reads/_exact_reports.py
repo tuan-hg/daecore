@@ -16,13 +16,16 @@ from daecore.read_vocabulary import (
     RETURN_CLIENT,
     RETURN_GROUPS,
 )
+from daecore.read_vocabulary import bucket as number_bucket
 from daecore.request_deadline import check_read_budget
-from daecore.server.reads.dating import DATE_DIMENSIONS
+from daecore.server.reads.dating import DATE_DIMENSIONS, DateBuckets
 
 from ._exact_types import _CONTRIBUTOR_DIMENSIONS
 
 # A memory fact's kind, as the id prefix agents see.
 _FACT_PREFIXES = {'owned': 'mem_', 'imported': 'imp_'}
+# One encoder serves every bucket: a grouping by file can hold one for each file.
+_key_text = json.JSONEncoder(sort_keys=True, default=str).encode
 
 
 @dataclass
@@ -167,8 +170,8 @@ class _Grouping:
             self.unit == 'records' and self.link_dims not in ((), ('link_items',))) or bool(
             {'origin_workspace', 'named_file', 'recorded_within', RETURN_CLIENT} & set(self.dimensions))
 
-    def _merged(self, source_groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """One bucket per key: several lanes can carry one key, and their records count together."""
+    def _merged(self, source_groups: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """One bucket per key, by the key's text: several lanes can carry one key, and their records count together."""
         measured = self.operation is not None
         merged: dict[str, dict[str, Any]] = {}
         for bucket in [
@@ -178,30 +181,31 @@ class _Grouping:
                 if 'named_file' in self.dimensions else {})}
             for key, count in self.buckets.items()
         ] + source_groups:
-            slot = merged.setdefault(json.dumps(bucket['key'], sort_keys=True, default=str),
+            slot = merged.setdefault(_key_text(bucket['key']),
                                      {**bucket, 'records': 0, **({'tally': Tally()} if measured else {})})
             slot['records'] += bucket['records']
             if measured:
                 slot['tally'].merge(bucket['tally'])
             check_read_budget()
-        return list(merged.values())
+        return merged
 
     def rendered(self, source_groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """The buckets as a reply shows them, from the largest measure or count down."""
         operation, unit = self.operation, self.unit
-        rendered = self._merged(source_groups)
-        for bucket in rendered:
+        merged = self._merged(source_groups)
+        for bucket in merged.values():
             if operation is not None:
                 bucket['value'] = bucket.pop('tally').value(operation)
             if unit == 'links':
                 bucket['links'] = bucket.pop('records')
         # Files named clearly lead: a possible match may mean another file, and one
         # bare name counts toward every file of that name.
-        rendered.sort(key=lambda bucket: (
-            -(bucket['value'] or 0) if operation is not None else -bucket.get('matches', {}).get('clear', 0),
-            0 if operation is not None else -bucket[unit],
-            json.dumps(bucket['key'], sort_keys=True, default=str)))
-        return rendered
+        def place(entry):
+            key, bucket = entry
+            return (-(bucket['value'] or 0) if operation is not None else -bucket.get('matches', {}).get('clear', 0),
+                    0 if operation is not None else -bucket[unit], key)
+
+        return [bucket for _, bucket in sorted(merged.items(), key=place)]
 
 
 def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, Any]]],
@@ -218,6 +222,48 @@ def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, 
         grouping.place(fact, contributions.get(fact['id'], []))
     return {'dimensions': list(dimensions), 'buckets': grouping.rendered(source_groups),
             'overlapping': grouping.overlapping}
+
+
+def stored_folds(dates: DateBuckets | None) -> dict[str, Callable[[Any], list]]:
+    """How a stored value that is not a bucket itself is placed in its buckets."""
+    folds: dict[str, Callable[[Any], list]] = {'size': lambda value: [number_bucket('size', int(value))]}
+    if dates is not None:
+        folds.update({dimension: dates.placed(dimension) for dimension in DATE_DIMENSIONS})
+    return folds
+
+
+def placed(folds: Mapping[str, Callable[[Any], list]], dimension: str, value: Any) -> list:
+    return folds[dimension](value) if dimension in folds else [value]
+
+
+def folded_counts(rows: Iterable[Sequence[Any]], dimensions: Sequence[str], folds: Mapping[str, Callable[[Any], list]], *,
+                  measured: bool) -> dict[str, Any]:
+    """The total, the groups and the measured tally of ``rows``, each the stored values of its dimensions, the number
+    measured and how many records share them. A record has one value of each, so every sum stays exact."""
+    total, whole = 0, Tally()
+    counted: Counter[tuple] = Counter()
+    tallies: dict[tuple, Tally] = {}
+    placing = any(dimension in folds for dimension in dimensions)
+    for index, row in enumerate(rows):
+        if index % 1_000 == 0:
+            check_read_budget()
+        *grouped, number, records = row
+        if not records:
+            continue  # An ungrouped count of nothing is a row, not a bucket.
+        total += records
+        if measured:
+            whole.add(int(number), records)
+        if not dimensions:
+            continue
+        keys = (product(*(placed(folds, dimension, value) for dimension, value in zip(dimensions, grouped, strict=True)))
+                if placing else (tuple(grouped),))
+        for key in keys:
+            counted[key] += records
+            if measured:
+                tallies.setdefault(key, Tally()).add(int(number), records)
+    groups = [{'key': dict(zip(dimensions, key, strict=True)), 'records': records,
+               **({'tally': tallies[key]} if measured else {})} for key, records in counted.items()]
+    return {'total': total, 'groups': groups, **({'tally': whole} if measured else {})}
 
 
 def bucket_keys(dimensions: Sequence[str], plain: Mapping[str, Iterable[Any]],

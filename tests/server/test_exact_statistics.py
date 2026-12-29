@@ -98,7 +98,7 @@ def test_browse_totals_finishing_after_their_deadline_are_incomplete(exact_popul
     def observed(**kwargs):
         with original(**kwargs) as revision:
             def expire_count(sql):
-                if 'COUNT(*)' in sql and 'search_occurrences' in sql:
+                if 'SELECT NULL, SUM(records)' in sql and 'idx_chunks_workspace_source' in sql:
                     now[0] = 28.0
 
             searcher.conn.set_trace_callback(expire_count)

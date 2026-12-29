@@ -167,6 +167,7 @@ class _PopulationCounter:
                 () if 'named_file' in self.group_by else self.group_by, matcher=matcher, dates=self.dates,
                 measured=self.measured, link_read=snapshot.link_read(self.filters, self.selection, split=self.split),
                 link_condition=self.link_rows[0] if self.link_rows is not None else None,
+                name_files='links' in self.include,
             )
 
     def read(self):

@@ -160,10 +160,9 @@ class _PageRead:
         filters = self.asked.where
         lanes = []
         if snapshot.reader is not None and filters.wants_memory:
-            lanes.append(MemoryLane(
-                snapshot, self.asked, self.selection, matcher=matcher,
-                positions=self.positions,
-            ))
+            memory = MemoryLane(snapshot, self.asked, self.selection, matcher=matcher, positions=self.positions)
+            by_number = self.asked.by is not None and self.asked.return_order is None
+            lanes.append(ByNumber(memory, descending=self.asked.descending) if by_number else memory)
         if snapshot.searcher is not None and filters.wants_corpus:
             lanes.append(PassageLane(
                 snapshot, self.asked, self.selection, matcher=matcher, calendar=self.calendar,
@@ -173,15 +172,13 @@ class _PageRead:
             lanes.append(DocumentLane(
                 snapshot, self.asked, self.selection, matcher=matcher, calendar=self.calendar,
             ))
-        if self.asked.by is not None and self.asked.return_order is None:
-            lanes = [ByNumber(lane, descending=self.asked.descending) for lane in lanes]
         self.scans = [_Scan(lane, self.after, positions=self.positions, confirming=self.confirming)
                       for lane in lanes]
 
     def _ordered(self):
         """The page's records in order, the position after which the next page's records start, and the
         lanes not read to their end."""
-        if self.asked.by is not None and self.asked.return_order is None and not all(scan.lane.ordered for scan in self.scans):
+        if any(isinstance(scan.lane, ByNumber) and not scan.lane.ordered for scan in self.scans):
             # A list by a number resumes only from a kind it finished ordering: a cursor from before
             # that would repeat the same work and stop at the same place.
             raise PageError('read_incomplete', f'the read deadline was reached before the records could be '

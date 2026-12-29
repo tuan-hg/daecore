@@ -89,7 +89,12 @@ class ChunkSelection:
     def count(self, conn) -> int:
         if conn is None:
             raise ValueError('selection counts require an open index')
-        rows = f'{MEMORY_ROWS_SQL} c' if self._memory_only else 'search_occurrences c'
+        rows = 'search_occurrences c'
+        if self._memory_only:
+            rows = f'{MEMORY_ROWS_SQL} c'
+        elif self.scopes is not None and MEMORY_SCOPE not in self.scopes:
+            # The one index that holds what decides whether a file passage is live.
+            rows = 'chunks c INDEXED BY idx_chunks_workspace_source'
         return int(conn.execute(f'SELECT count(*) FROM {rows} WHERE {self.sql}', self.parameters).fetchone()[0])
 
     def exists(self, conn) -> bool:

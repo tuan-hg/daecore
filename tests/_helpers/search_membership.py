@@ -14,8 +14,9 @@ def membership_connection(corpus=(), memory=(), retired=()):
         'CREATE TABLE chunks(id TEXT, memory_id TEXT, corpus_state TEXT, '
         'invalid_at TEXT, workspace_id TEXT)',
     )
-    # The index a selection names when it looks for memories.
+    # The two indexes selections name when they look for memories or for files.
     conn.execute('CREATE INDEX idx_chunks_memory_id ON chunks(memory_id) WHERE memory_id IS NOT NULL')
+    conn.execute('CREATE INDEX idx_chunks_workspace_source ON chunks(workspace_id, memory_id, invalid_at, corpus_state)')
     conn.execute('CREATE VIEW search_occurrences AS SELECT * FROM chunks')
     for rowid in set(corpus) | set(memory) | set(retired):
         conn.execute(

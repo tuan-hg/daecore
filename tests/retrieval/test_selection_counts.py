@@ -149,12 +149,12 @@ def test_counts_follow_duplicates_moves_and_deletion_without_reading_bodies(nati
         assert other.count(searcher.conn) == 2 and other.exists(searcher.conn)
     finally:
         searcher.conn.set_trace_callback(None)
-    # The view declares a body lookup, but SQLite must eliminate it from these
-    # metadata-only reads. An authorizer would see even eliminated expressions.
+    # SQLite must answer these metadata-only reads from an index, opening no
+    # passage. An authorizer would see even eliminated expressions.
     assert len(statements) == 4
     for statement in statements:
         plan = ' '.join(row[3] for row in searcher.conn.execute('EXPLAIN QUERY PLAN ' + statement))
-        assert 'chunks' not in plan and 'search_atoms' not in plan
+        assert ('chunks' not in plan or 'COVERING INDEX idx_chunks_workspace_source' in plan) and 'search_atoms' not in plan
     searcher.conn.execute('DELETE FROM chunks WHERE workspace_id=?', ('b',))
     searcher.conn.commit()
     assert other.count(searcher.conn) == 0 and not other.exists(searcher.conn)

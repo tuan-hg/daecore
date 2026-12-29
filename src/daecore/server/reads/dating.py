@@ -9,7 +9,7 @@ filters. Each item names where its date came from.
 from __future__ import annotations
 
 import functools
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import date, timedelta
 
@@ -103,8 +103,9 @@ class DateBuckets:
 
         It runs inside :meth:`reading`, which supplies the function it calls.
         """
-        return (f'CASE WHEN {dated_sql(alias)} THEN '
-                f'{_LOCAL_DAY}({alias}.timeline_at, {alias}.timeline_precision) END')
+        day = (f'substr({alias}.timeline_at, 1, 10)' if self.calendar is UTC_CALENDAR
+               else f'{_LOCAL_DAY}({alias}.timeline_at, {alias}.timeline_precision)')
+        return f'CASE WHEN {dated_sql(alias)} THEN {day} END'
 
     @contextmanager
     def reading(self, conn) -> Iterator[None]:
@@ -115,6 +116,10 @@ class DateBuckets:
             yield
         finally:
             conn.create_function(_LOCAL_DAY, 2, None)
+
+    def placed(self, dimension: str) -> Callable[[str | None], list[str | None]]:
+        """The buckets of ``dimension`` for a value of :meth:`sql`, worked out once for each day."""
+        return functools.cache(lambda day: self.keys(dimension, None if day is None else date.fromisoformat(day)))
 
 
 # Kept for the process: a calendar's placements never change, and each page sorts every day-only row.

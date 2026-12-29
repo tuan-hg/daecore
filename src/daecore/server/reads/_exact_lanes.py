@@ -16,12 +16,13 @@ from daecore.memory.records.origin_rights import recorded_time
 from daecore.request_deadline import check_read_budget
 from daecore.server.reads.attribution import read_creators
 
-from ._exact_documents import document_match, document_number, document_rows
+from ._exact_documents import document_match, document_rows
 from ._exact_population import (
     MemoryColumns,
     MemoryPopulation,
     corpus_rows,
     matched_note,
+    number_position,
     passage_body,
 )
 from ._exact_types import Creator, ExactMatch, Omission, Position, RecordFacts
@@ -154,14 +155,9 @@ class PassageLane:
         return corpus_rows(
             self.snapshot.searcher, self.selection, self.request.where, order=self.request.direction,
             after=(after.sort_at, after.id) if after else None, limit=size,
-            membership=self.membership, calendar=self.calendar,
+            # Size is the one number a passage carries.
+            membership=self.membership, by_size=self.request.by == 'size', calendar=self.calendar,
         )
-
-    def valued(self):
-        """Every passage of the selection with its size, the one number a passage carries."""
-        for row in self.fetch(None, None):
-            check_read_budget()
-            yield row, int(row['content_length']) - int(row['header_length'])
 
     def project(self, rows):
         from daecore.storage.index.payloads import hydrate_text_rows
@@ -202,34 +198,23 @@ class DocumentLane:
         return document_rows(
             self.snapshot, self.selection, self.request.where, order=self.request.direction,
             after=(after.sort_at, after.id) if after else None, limit=size, calendar=self.calendar,
-            count_passages=self.request.by == 'passages',
+            number=self.request.by,
         )
-
-    def valued(self):
-        """Every document of the selection, each with the number the request orders by."""
-        for row in self.fetch(None, None):
-            check_read_budget()
-            yield row, document_number(self.snapshot.searcher.conn, row, self.request.by)
 
     def project(self, rows):
         # A file's text is read as its row is consumed, so a scan that stops early reads no further file.
         for row in rows:
             check_read_budget()
             yield row, document_match(self.snapshot.searcher.conn, row, matcher=self.matcher,
-                                      query=self.request.where.query, size=self.request.where.size,
-                                      link_read=self.link_read)
-
-
-def number_position(value: int) -> str:
-    """A number as a sort position: its digits padded, so text order is number order."""
-    return f'{value:020d}'
+                                      query=self.request.where.query, link_read=self.link_read)
 
 
 class ByNumber:
-    """A lane listed in the order of a number in place of its date.
+    """The memory lane listed in the order of a number in place of its date.
 
-    No index holds that order, so the lane's whole selection is valued and
-    sorted once for the page, and each fetch serves the rows past a position.
+    Passages and documents store their numbers, so SQL orders those lanes. Some
+    of a memory's are derived as it is read, so its whole selection is valued
+    and sorted once for the page, and each fetch serves the rows past a position.
     A row's position is its number, with its id to tell equal numbers apart.
     """
 
