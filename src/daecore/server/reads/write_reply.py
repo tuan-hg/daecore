@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from daecore import read_posture
 from daecore.memory.records.annotations import notes_left
 from daecore.memory.records.contracts import ANNOTATIONS_CAP
-from daecore.request_deadline import ReadBudgetExceeded
+from daecore.request_deadline import ReadBudgetExceeded, current_deadline, read_budget
 from daecore.time_utils import parse_time
 
 logger = logging.getLogger(__name__)
@@ -72,10 +72,13 @@ def _remembered(packet: dict, *, store, context, cwd, calendar, on_ready) -> Non
 
 @contextmanager
 def _step(packet: dict, unavailable: str | None):
-    """A failed optional read leaves the write intact."""
+    """A failed optional read, or one the call has no time for, leaves the write intact."""
     try:
-        yield
+        with read_budget():
+            yield
     except (ReadBudgetExceeded, Exception):
+        if (call := current_deadline()) is not None:
+            call.check()  # A call past its own deadline ends there, not in a late reply.
         if not read_posture.active():
             logger.warning('a step after the write could not run', exc_info=True)
         if unavailable is not None:

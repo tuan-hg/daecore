@@ -449,11 +449,14 @@ class StoreConnections(RecordReads, HistoryReads):
         The query revision tracks content, eligibility and historical identity.
         Recorded recall returns do not restart reactive retrieval. Every
         reader owns a pooled connection, independent of the writer's transaction.
+        Its reads stop at the read budget of the call that opened it.
         A frozen serving owner holds this transaction across calls and performs
         live erasure/access checks itself; later revisions do not invalidate
-        that deliberately retained snapshot when it closes.
+        that deliberately retained snapshot when it closes, and no one call's
+        budget limits it.
         """
         from daecore.memory.canonical.errors import MemoryQueryChanged
+        from daecore.storage.database import sql_read_budget
 
         if include_activity and withdrawals_only:
             raise ValueError('an activity snapshot cannot ignore activity changes')
@@ -468,7 +471,8 @@ class StoreConnections(RecordReads, HistoryReads):
                 # The exact revision this snapshot observed, for callers that
                 # bind cached work to it without a second revision read.
                 reader.snapshot_revision = before
-                yield reader
+                with nullcontext() if frozen else sql_read_budget((connection,)):
+                    yield reader
             except MemoryQueryChanged as exc:
                 changed = exc
             finally:

@@ -343,7 +343,8 @@ the models nor replaces `daecore doctor`.
 - A problem count, such as pending search updates, appears only when it is not zero.
   A count that could not be read is null.
 - `content.corpus_chunks` counts the passages recall can return. With no workspace
-  registered it is 0, which is a normal setup.
+  registered it is 0, which is a normal setup. It is null when the index can't be
+  read or counting it takes more than 15 seconds.
 - Add `include: ["telemetry"]` only when latency, faults, disk, capacity or index
   figures help. `citations` and `code_references` add the two
   [review queues](#review-queues).

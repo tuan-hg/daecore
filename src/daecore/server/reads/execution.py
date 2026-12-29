@@ -11,6 +11,7 @@ from daecore import exception_text, read_posture
 from daecore.evidence_identity import EvidenceKind, require_kind
 from daecore.inference.sequence_budget import QueryWindowExceeded
 from daecore.relay_support.diagnostics import stderr_note
+from daecore.request_deadline import ReadBudgetExceeded, read_budget
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
 from daecore.retrieval.prefix_selection import MAX_SELECTED
 from daecore.retrieval.presentation import evidence_kind, evidence_reference
@@ -617,6 +618,18 @@ def _public_items(bundle: dict[str, Any]) -> list[dict[str, Any]]:
     return output
 
 
+@contextmanager
+def _inspection_deadline():
+    """Stop an inspection in time to say so, before the call's hard deadline."""
+    try:
+        with read_budget():
+            yield
+    except ReadBudgetExceeded as exc:
+        raise InspectionUnavailable('The read deadline was reached before the evidence was read. Retry the '
+                                    'inspection.') from exc
+
+
+@_inspection_deadline()
 def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: int | str | None = None,
                        sections: frozenset[str] | None = None, bodies_after: str = '',
                        bodies_limit: int | None = None, delivery_cursor: str | None = None,
@@ -627,6 +640,7 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
 
     from daecore.memory.code_references.support import current_name_support
     from daecore.memory.evidence_inspection import InspectionOptions, inspect_evidence
+    from daecore.storage.database import sql_read_budget
 
     reference = request.reference or ''
     kind = require_kind(
@@ -636,7 +650,7 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
     ).kind
     with ExitStack() as readers:
         opened = open_readers(kind, readers)
-        with _inspection_failures():
+        with _inspection_failures(), sql_read_budget((opened.index, opened.support_index)):
             options = InspectionOptions(
                 include_bodies=request.include_bodies,
                 cursor=request.cursor,

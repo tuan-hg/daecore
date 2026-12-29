@@ -27,6 +27,7 @@ from daecore.server.reads.pagination import (
     encode_cursor,
     longest_fitting_prefix,
 )
+from daecore.storage.database import sql_read_budget
 from daecore.time_utils import sortable_time
 
 # A page holds at most this many entries; the reply's byte bound can end it sooner.
@@ -382,6 +383,7 @@ def recent_context_snapshot(*, searcher, memory_database, selection, policy_snap
                     workspace_ids=selection.workspace_ids, include_memory=False, include_vectors=False,
                 ))
                 index = searcher.conn
+                stack.enter_context(sql_read_budget((index,)))
                 if 'doc_' in kinds:
                     from daecore.storage.index import file_ledger
 

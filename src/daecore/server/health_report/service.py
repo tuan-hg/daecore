@@ -12,6 +12,8 @@ from daecore.server.notices import tool_notice
 
 logger = logging.getLogger(__name__)
 _FILE_STATES = ('out_of_date', 'not_indexed_yet', 'left_out')
+# How long counting passages and file states may take before the report goes on without them.
+_CONTENT_SECONDS = 15.0
 
 
 def read_service(report: Report, refusals, *, offer_cleanup: bool) -> None:
@@ -98,7 +100,9 @@ def _read_content(report: Report, *, offer_cleanup: bool) -> None:
     """Count returnable passages and file states under one serving selection and database snapshot."""
     from contextlib import closing
 
+    from daecore.request_deadline import ReadBudgetExceeded, read_budget
     from daecore.retrieval.selection import ChunkSelection
+    from daecore.storage.database import sql_read_budget
     from daecore.storage.index import connections, file_ledger
     from daecore.workspace.registry import load_registry_cached
     from daecore.workspace.scope import display_label
@@ -108,13 +112,14 @@ def _read_content(report: Report, *, offer_cleanup: bool) -> None:
         registry = load_registry_cached()
         labels = {entry.workspace_id: display_label(entry, registry) for entry in registry.serving_workspaces()}
         selection = ChunkSelection.corpus() & ChunkSelection.workspaces(labels)
-        with closing(connections.open_db_readonly(report.index_path, allow_wal=True, require_current_schema=True,
-                                                  metadata_only=True)) as conn:
+        with (read_budget(within=_CONTENT_SECONDS),
+              closing(connections.open_db_readonly(report.index_path, allow_wal=True, require_current_schema=True,
+                                                   metadata_only=True)) as conn, sql_read_budget((conn,))):
             conn.execute('BEGIN')
             content['corpus_chunks'] = selection.count(conn)
             states = file_ledger.file_state_counts(conn, labels)
             building = file_ledger.initial_indexing(conn, labels)
-    except Exception:  # noqa: BLE001 - one passive count never hides the rest of health
+    except (ReadBudgetExceeded, Exception):  # noqa: BLE001 - one passive count never hides the rest of health
         if not read_posture.active():
             logger.warning('workspace content could not be counted', exc_info=True)
         return

@@ -13,7 +13,7 @@ from daecore import read_posture
 
 # mcp is bound before tools is imported
 from daecore.read_vocabulary import ACTIVITY, RECORDS
-from daecore.request_deadline import note_answered
+from daecore.request_deadline import ReadBudgetExceeded, note_answered, read_budget
 from daecore.server.attribution import extract_agent_attribution
 from daecore.server.attribution import request_cwd as extract_request_cwd
 from daecore.server.lifecycle import get_context
@@ -504,6 +504,7 @@ Read-only: no model runs, and nothing counts as a recall return.
 
 
 @mcp_tool_guard('recent_context', breach_check=True)
+@read_budget()
 @described_by(_RECENT_CONTEXT_DESCRIPTION)
 def recent_context(
     id_prefix: Annotated[Sequence[ActivityPrefix], Field(description=(
@@ -550,6 +551,8 @@ def recent_context(
         return failed('activity_changed', str(exc))
     except ReadPoolRetired as exc:
         return failed('retrieval_changed', str(exc))
+    except ReadBudgetExceeded:
+        return failed('read_incomplete', 'the read deadline was reached before a page could start; retry')
     except (SchemaMismatchError, EmbedderMismatchError):
         raise  # An unusable index refuses every tool with the same index-fault answer.
     except Exception:  # noqa: BLE001 - any storage failure is a structured refusal, never empty activity

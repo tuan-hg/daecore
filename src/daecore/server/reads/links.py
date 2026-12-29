@@ -275,6 +275,7 @@ def uncited_files(record, *, workspace_id: str, searcher: Callable[[], Any]) -> 
     from daecore.documents.resolution import LinkSource
     from daecore.memory.index_projection import memory_link_owners
     from daecore.server.scoping import load_registry_or_none
+    from daecore.storage.database import sql_read_budget
     from daecore.storage.index.link_view import IndexLinkView
 
     if record.citations:
@@ -286,7 +287,8 @@ def uncited_files(record, *, workspace_id: str, searcher: Callable[[], Any]) -> 
     if served is None or registry is None:
         return ()
     roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
-    with served.read_snapshot(workspace_ids=[workspace_id], include_vectors=False):
+    with (served.read_snapshot(workspace_ids=[workspace_id], include_vectors=False),
+          sql_read_budget((served.conn,))):
         view = IndexLinkView(served.conn, [workspace_id], roots=roots)
         found = (view.resolve(link, LinkSource(), classify_unheld=False) for link in links)
         return tuple(dict.fromkeys(resolution.document.path for resolution in found

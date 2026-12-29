@@ -9,7 +9,8 @@ from typing import Any
 from daecore.evidence_dates import CORPUS_DATE_BASIS_KEY, passage_basis, source_date
 from daecore.memory._inspection_contract import StaleEvidenceReference
 from daecore.memory.records.coordinates import governance as _governance
-from daecore.storage.database import DB_ERRORS, is_database_interruption
+from daecore.request_deadline import ReadBudgetExceeded, current_read_budget, read_budget
+from daecore.storage.database import DB_ERRORS, is_database_interruption, sql_read_budget
 from daecore.time_utils import format_time
 
 SOURCE_CONTEXT_UNAVAILABLE = 'Source context could not be read; surrounding passages are unknown here, not absent.'
@@ -90,9 +91,14 @@ def _shown_text(text: str | None, limit: int) -> dict[str, Any]:
 
 
 def _corpus_context(index_conn, row) -> dict[str, Any]:
-    """Optional context may be unknown without retracting the exact passage."""
+    """Optional context may be unknown without retracting the exact passage, so it takes half the time left at most."""
+    enclosing = current_read_budget()
+    allowance = None if enclosing is None else enclosing.remaining() / 2
     try:
-        return _section_context(index_conn, row)
+        with read_budget(within=allowance), sql_read_budget((index_conn,)):
+            return _section_context(index_conn, row)
+    except ReadBudgetExceeded:
+        return {'unavailable': True}
     except DB_ERRORS as exc:
         if is_database_interruption(exc):
             raise
