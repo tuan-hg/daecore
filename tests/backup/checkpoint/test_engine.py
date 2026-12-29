@@ -51,6 +51,16 @@ def test_publication_refuses_a_destination_claimed_after_planning(tmp_path) -> N
     assert target.read_text(encoding="utf-8") == "claimed by something else"
 
 
+def test_a_published_checkpoint_is_flushed_under_its_final_name(tmp_path, monkeypatch) -> None:
+    from daecore.backup.checkpoint import engine
+
+    flushed, target, stage = [], tmp_path / "checkpoint", tmp_path / ".checkpoint.stage-test"
+    write_empty_managed_checkpoint(stage, "new", datetime(2026, 8, 14, tzinfo=UTC), "b" * 64)
+    monkeypatch.setattr(engine, "sync_parent", lambda path: flushed.append((path, path.is_dir())))
+    engine.CanonicalCheckpointEngine._publish(stage, target)
+    assert flushed == [(target, True)]
+
+
 def _record(record_label: str):
     from daecore.memory.records.contracts import memory_id
     from daecore.memory.records.coordinates import Origin

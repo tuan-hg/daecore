@@ -1,4 +1,5 @@
 """Replacing a file as a whole, and waiting for another program that has it open."""
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -64,6 +65,22 @@ def test_a_folder_that_stays_in_use_is_refused_with_the_likely_cause(tmp_path, s
         files.while_busy(lambda: folder.rename(tmp_path / 'renamed'))
     assert raised.value.winerror == 5
     assert (raised.value.filename, raised.value.filename2) == (str(folder), str(tmp_path / 'renamed'))
+
+
+def test_the_folder_of_a_changed_file_is_flushed_and_let_go(tmp_path, monkeypatch):
+    folder, flushed, fsync = tmp_path / 'control', [], os.fsync
+    folder.mkdir()
+
+    def flush(descriptor):
+        fsync(descriptor)
+        flushed.append(os.fstat(descriptor).st_ino)
+
+    monkeypatch.setattr(os, 'fsync', flush)
+    files.sync_parent(folder / 'record.json')
+    assert flushed == [folder.stat().st_ino]
+    folder.rmdir()
+    files.sync_parent(folder / 'record.json')  # A folder that is gone is no failure.
+    assert len(flushed) == 1
 
 
 def test_a_name_that_is_taken_is_not_waited_for(monkeypatch, scanner):

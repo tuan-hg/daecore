@@ -31,7 +31,7 @@ from daecore.daemon.relocation.state import (
     read_final_receipt,
     relocation_staging_path,
 )
-from daecore.file_replace import LONG_WAIT_S, remove_file, while_busy
+from daecore.file_replace import LONG_WAIT_S, remove_file, sync_parent, while_busy
 from daecore.private_files import control_directory, create_private_directory
 from daecore.relay_support.startup_files import SET_ASIDE_MARKER_NAME
 from daecore.storage.database import invalidate_path
@@ -230,6 +230,7 @@ def rename_home_payload(
     """
     from daecore.daemon.runtime import relocation_runtimes, runtime_relocation_changes
     from daecore.inference.model.cache import plan_runtime_lease_moves
+    from daecore.relay_support.home_location import home_pointer_path
     from daecore.relay_support.home_rename import rename_by_note
 
     refused = _refused_now(plan)
@@ -251,6 +252,9 @@ def rename_home_payload(
         busy = rename_by_note(note)
         if busy is not None:
             raise RenameRefused(busy)
+        # The folder and the record can be on different drives, which keep no order between them.
+        sync_parent(target)
+        sync_parent(home_pointer_path())
     invalidate_path(target)
     return RelocateResult(source, target, moved=True, dry_run=False, activated=True,
                           detail=f'renamed {source} to {target}', plan=plan)

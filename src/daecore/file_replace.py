@@ -23,6 +23,8 @@ LONG_WAIT_S = 5.0
 _ERROR_ACCESS_DENIED = 5
 _MOVEFILE_REPLACE_EXISTING = 0x1
 _MOVEFILE_WRITE_THROUGH = 0x8
+_SHARE_ALL = 0x7
+_FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
 _BLOCK_BYTES = 64 * 1024
 
 
@@ -58,12 +60,10 @@ def remove_file(path: Path, *, timeout: float = FILE_WAIT_S) -> None:
 def sync_parent(path: Path) -> None:
     """Flush the folder entry of ``path`` where the system allows it, and never fail.
 
-    Windows opens no folder this way, so its durable guarantee ends with the flushed file and its atomic rename.
+    Without it a power loss can bring back the previous file after its change was reported as done.
     """
-    if os.name == 'nt':
-        return
     try:
-        descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        descriptor = _open_folder(path.parent)
     except OSError:
         return
     try:
@@ -72,6 +72,23 @@ def sync_parent(path: Path) -> None:
         pass
     finally:
         os.close(descriptor)
+
+
+def _open_folder(folder: Path) -> int:
+    """A descriptor that ``os.fsync`` can flush."""
+    if os.name != 'nt':
+        return os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    import _winapi
+    import msvcrt
+
+    # Windows flushes a folder only through a handle that may write to it.
+    handle = _winapi.CreateFile(str(folder), _winapi.GENERIC_WRITE, _SHARE_ALL, 0, _winapi.OPEN_EXISTING,
+                                _FILE_FLAG_BACKUP_SEMANTICS, 0)
+    try:
+        return msvcrt.open_osfhandle(handle, os.O_RDWR)
+    except OSError:
+        _winapi.CloseHandle(handle)
+        raise
 
 
 class PreimageChanged(OSError):

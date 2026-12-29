@@ -27,7 +27,7 @@ from daecore.backup.checkpoint.contracts import (
     format_timestamp,
     require_aware,
 )
-from daecore.file_replace import LONG_WAIT_S, while_busy
+from daecore.file_replace import LONG_WAIT_S, sync_parent, while_busy
 from daecore.memory.canonical.access_lock import StoreAccessBusyError, store_access
 from daecore.operation_files.results import WorkError, WorkResult
 from daecore.operation_files.work_area import WorkArea
@@ -395,6 +395,7 @@ class CanonicalCheckpointEngine:
             while_busy(publish, seconds=LONG_WAIT_S)
         except OSError as exc:
             raise CheckpointError(f"checkpoint could not be published: {exc}") from exc
+        sync_parent(target)
 
     def _verify_stage(self, stage, source, trigger):
         # Only creation before a change can reuse a source ledger proof.
