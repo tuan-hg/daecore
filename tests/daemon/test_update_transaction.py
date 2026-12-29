@@ -1873,7 +1873,8 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
     reused = update()
     assert prepared == ['GPU 0'] and leased == ['GPU 0']
     assert reused['model_fingerprint'] == proved['model_fingerprint']
-    assert reused['detail'].endswith('models unchanged since the last verified update')
+    # On a busy computer a note about a pending cleanup can follow.
+    assert 'models unchanged since the last verified update' in reused['detail']
     # A new release label alone still requires a fresh lease, but no model load.
     import daecore
 
