@@ -1,1 +1,0 @@
-Fixed `daecore sync` failing for all agent memory after you removed, moved or re-added a workspace, or added a folder that holds two connected projects. Adding a parent folder also no longer syncs Claude Code memory you had disconnected or refused.

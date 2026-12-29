@@ -1,1 +1,0 @@
-Fixed the advice when the file that records your agent memory connections is damaged. Daecore said to run `daecore sync`, which could not help. `daecore setup` now asks again which folders to connect, and their memories and notes come back.

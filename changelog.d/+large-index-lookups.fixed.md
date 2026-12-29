@@ -1,1 +1,0 @@
-Fixed `inspect`, `browse`, `fetch_stats`, `explore_link` and saves reading a whole workspace to find one passage, file or memory. With about a million passages, one such call could take more than 30 seconds and end the Daecore service.

@@ -1,1 +1,0 @@
-Fixed `daecore sync` failing on every run once its list of found agent memory folders was damaged; the next sync now makes a new list. `daecore doctor` now also says when the service cannot look for new agent memory folders.

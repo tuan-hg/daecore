@@ -6,6 +6,30 @@ first under Improved.
 
 <!-- towncrier release notes start -->
 
+## 0.3.16 · December 29, 2026
+
+### Improved
+
+- Changed what the search index stores, so that counts, word searches and undo stay fast as it grows. `daecore update` rebuilds the index once and reuses the model results it already holds for unchanged passages.
+- Improved `browse` with a `links` condition that names what a memory cites. It now lists the citing memories on the first page, where it could take many nearly empty pages before.
+- Improved `fetch_stats` and `browse` on large indexes. With a million passages, counting passages or files, adding up their sizes and listing them by size now takes seconds, where many of these calls ran out of time.
+- Improved `fetch_stats` grouped by link target, and the citation review in `health`, on large memory stores. With 20,000 memories they take about a third of the time.
+- Improved `recall` on large indexes right after a save, and when it is limited to files or to memories.
+- Reduced memory use on computers that run the search models on the processor by unloading them after 30 minutes without use. The next search takes a few seconds longer. `model_idle_minutes` changes the time.
+
+### Fixed
+
+- Fixed Daecore staying locked on Linux when an agent app such as Hermes started it without the address of the desktop's session bus.
+- Fixed `browse` returning an empty page and a `cursor`, again and again, when it looked for a word in whole files of a large index. It now lists the files on the first page.
+- Fixed `browse` returning empty pages, each with a `cursor` that started over, when it ran out of time before the first item. It now reports `read_incomplete`.
+- Fixed `daecore sources` telling you to run `daecore sync` for a workspace whose folder is missing, unreadable or half removed. It now names the fix that helps.
+- Fixed `daecore sync` failing for all agent memory after you removed, moved or re-added a workspace, or added a folder that holds two connected projects. Adding a parent folder also no longer syncs Claude Code memory you had disconnected or refused.
+- Fixed `daecore sync` failing on every run once its list of found agent memory folders was damaged; the next sync now makes a new list. `daecore doctor` now also says when the service cannot look for new agent memory folders.
+- Fixed `inspect`, `browse`, `fetch_stats`, `explore_link` and saves reading a whole workspace to find one passage, file or memory. With about a million passages, one such call could take more than 30 seconds and end the Daecore service.
+- Fixed `inspect`, `health`, `recent_context` and the steps after a save running past their time limit, which could end the Daecore service. They now stop in time and still answer.
+- Fixed `revert_correction` running past its time limit when many files are indexed, which could end the Daecore service without saying whether the undo had happened. It now reads only the files that name the memory, and changes nothing if it still runs out of time.
+- Fixed the advice when the file that records your agent memory connections is damaged. Daecore said to run `daecore sync`, which could not help. `daecore setup` now asks again which folders to connect, and their memories and notes come back.
+
 ## 0.3.15 · December 25, 2026
 
 ### Improved

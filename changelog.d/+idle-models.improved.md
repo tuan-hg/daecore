@@ -1,1 +1,0 @@
-Reduced memory use on computers that run the search models on the processor by unloading them after 30 minutes without use. The next search takes a few seconds longer. `model_idle_minutes` changes the time.
