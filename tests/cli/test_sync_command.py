@@ -549,10 +549,10 @@ def test_independent_lanes_return_partial_when_one_fails(tmp_path, monkeypatch):
 
 
 def test_unconsented_discovery_does_not_turn_total_failure_into_partial():
-    from daecore.cli.commands.sync import _lanes_to_result
+    from daecore.cli.commands.sync_report import lanes_result
     from daecore.sync.result import LaneResult
 
-    result = _lanes_to_result(
+    result = lanes_result(
         'manual',
         [
             LaneResult(

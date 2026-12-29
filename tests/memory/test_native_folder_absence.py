@@ -494,7 +494,7 @@ def test_sync_names_the_wait_without_failing_the_lane(tmp_path, monkeypatch):
     assert shown.startswith(f'folder missing: {old}; its memory leaves after ')
     leaves = shown.rpartition('leaves after ')[2]
     assert leaves[:1].isdigit() and leaves.split()[1].isalpha() and 'T' not in leaves
-    exact, = SyncResult(mode='manual', ok=True, exit_code=0, summary='', lanes=[lane]).payload()['lanes'][0]['warnings']
+    exact, = SyncResult(mode='manual', exit_code=0, summary='', lanes=[lane]).payload()['lanes'][0]['warnings']
     assert exact == leaving_note(path, at, exact=True) and 'T' in exact.rpartition('leaves after ')[2]
 
 

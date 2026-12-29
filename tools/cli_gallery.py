@@ -268,8 +268,7 @@ def sync():
     """A catch-up with a source it could not fully read and one not yet connected."""
     from unittest import mock
 
-    from daecore.cli.commands import sync as sync_command
-    from daecore.cli.commands.sync import _emit_result, _lanes_to_result
+    from daecore.cli.commands.sync_report import lanes_result, show_result
     from daecore.sync.result import LaneResult
 
     lanes = [LaneResult(lane_id='ws-0a1b2c3d', family='corpus', source_ref='atlas@0a1b2c3d', ok=True,
@@ -288,10 +287,11 @@ def sync():
              'source_ref': 'claude:atlas@5e6f7a8b'},
             {'source_id': 'src-codex', 'kind': 'native', 'family': 'codex', 'display_attribution': 'Codex',
              'source_ref': 'codex'}]
-    with mock.patch.object(sync_command, '_source_rows', lambda: rows), \
+    listed = SimpleNamespace(sources=[SimpleNamespace(as_dict=lambda row=row: row) for row in rows])
+    with mock.patch('daecore.sync.snapshot.load_source_snapshot', return_value=listed), \
             term.lifecycle('Syncing sources', stream=sys.stdout) as flow:
         # The result as the catch-up builds it from its lanes.
-        _emit_result(_lanes_to_result('manual', lanes, success=''), json_mode=False, flow=flow)
+        show_result(lanes_result('manual', lanes), flow)
 
 
 def errors():

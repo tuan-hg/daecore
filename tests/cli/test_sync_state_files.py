@@ -122,8 +122,9 @@ def test_every_command_names_the_fix_for_damaged_connections(connected, monkeypa
     [(ok, detail, repair)] = _sync()
     assert (ok, repair) == (False, 'daecore setup')
     assert detail.startswith('the agent memory connections are damaged at ')
-    with pytest.raises(SourceConsentError, match='run `daecore setup`'):
+    with pytest.raises(SourceConsentError, match='are damaged at') as refused:
         plan_connect('claude')
+    assert refused.value.repair == 'daecore setup'
     cmd_sources(SimpleNamespace(json=False))
     assert 'run `daecore setup`' in ' '.join(capsys.readouterr().out.split())
     assert consent_path().read_bytes() == damaged

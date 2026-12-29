@@ -9,7 +9,7 @@ from typing import Any
 from daecore.memory.consent import LIFECYCLE_CURRENT, LIFECYCLE_DISCONNECTED, SourceConsentError
 from daecore.memory.native_providers import provider_for_kind
 from daecore.sync.consent.contracts import entry_revision, mirror_label
-from daecore.sync.recorded_sources import RecordedSource
+from daecore.sync.recorded_sources import RecordedSource, attributed_to
 
 _INTERNAL_KEYS = ('imported:', 'src_')
 _PATH = re.compile(r'[/\\.]|[^\W\d_]:(?:[/\\]|\Z)')
@@ -76,7 +76,7 @@ def _found_source(scan: Any, names: dict[str, str]) -> ResolvedSource:
         paths=scan.paths,
         segments=scan.segments,
         workspace_id=scan.workspace_id,
-        display=_display(names, scan.workspace_id, scan.kind),
+        display=attributed_to(names, scan.workspace_id, provider_for_kind(scan.kind), scan.source_ref),
         enabled=False,
         lifecycle=None,
         last_indexed_at=None,
@@ -110,7 +110,7 @@ def _connected_source(entry: dict[str, Any], scan: Any, names: dict[str, str], *
         paths=paths,
         segments=segments,
         workspace_id=workspace_id,
-        display=_display(names, workspace_id, kind),
+        display=attributed_to(names, workspace_id, provider_for_kind(kind), entry['source_ref']),
         enabled=entry.get('enabled') is True,
         lifecycle=entry.get('lifecycle'),
         last_indexed_at=entry.get('last_indexed_at'),
@@ -118,10 +118,6 @@ def _connected_source(entry: dict[str, Any], scan: Any, names: dict[str, str], *
         consent_revision=entry_revision(entry),
         **{'readable': False, 'scan_complete': False, 'file_count': None, **seen},
     )
-
-
-def _display(names: dict[str, str], workspace_id: Any, kind: str) -> str:
-    return names.get(str(workspace_id or ''), provider_for_kind(kind).display_name)
 
 
 def _read_records() -> tuple[dict[str, str], dict[str, dict[str, Any]], tuple[Any, ...]]:
@@ -134,7 +130,9 @@ def _read_records() -> tuple[dict[str, str], dict[str, dict[str, Any]], tuple[An
         registry = load_registry()
         consent = consent_state()
         scans = read_native_discovery()
-    except (NativeConsentError, NativeDiscoveryError, OSError, ValueError) as exc:
+    except (NativeConsentError, NativeDiscoveryError) as exc:
+        raise SourceConsentError(exc.problem, repair=exc.repair) from exc
+    except (OSError, ValueError) as exc:
         raise SourceConsentError(str(exc)) from exc
     names = {
         entry.workspace_id: entry.display_name

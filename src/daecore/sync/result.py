@@ -29,7 +29,6 @@ class SyncResult:
     """Shared verdict for every public sync mode."""
 
     mode: str
-    ok: bool
     exit_code: int
     summary: str
     policy_automatic: bool | None = None
@@ -52,9 +51,9 @@ class SyncResult:
     note: str | None = None
     problem: str | None = None
 
-    def __post_init__(self) -> None:
-        if self.ok != (self.exit_code == 0):
-            raise ValueError('sync result success must agree with its exit code')
+    @property
+    def ok(self) -> bool:
+        return self.exit_code == 0
 
     def payload(self) -> dict[str, Any]:
         return {

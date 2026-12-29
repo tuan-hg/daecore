@@ -17,9 +17,7 @@
   "_memory_store"
  ],
  "daecore.cli.commands.sync": [
-  "_approve_plan",
   "_daemon_running",
-  "_lanes_to_result",
   "_restart"
  ],
  "daecore.cli.dispatch": [

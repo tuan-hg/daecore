@@ -25,7 +25,12 @@ class AgentMemoryFileError(RuntimeError):
 
 
 class SourceConsentError(ValueError):
-    """A source cannot be connected, disconnected or changed as asked."""
+    """A source cannot be connected, disconnected or changed as asked. ``repair`` is the command that helps, where
+    the problem names one."""
+
+    def __init__(self, problem: str, *, repair: str | None = None) -> None:
+        self.repair = repair
+        super().__init__(problem)
 
 
 class SourceTransitionBusy(RuntimeError):

@@ -113,7 +113,7 @@ def test_interactive_connect_decline_does_not_print_a_json_remedy(
     declined = ApprovalDecision(ApprovalStatus.DECLINED, 'operator declined the plan')
     with (
         patch('daecore.sync.consent.plan_connect', return_value=plan),
-        patch('daecore.cli.commands.sync._approve_plan', return_value=declined),
+        patch('daecore.approval.approve_binary', return_value=declined),
         patch('daecore.sync.consent.apply_connect') as apply_connect,
     ):
         rc = cmd_sync(_args(action='connect', source_ref='codex'))
