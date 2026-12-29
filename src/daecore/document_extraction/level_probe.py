@@ -21,7 +21,7 @@ from pathlib import Path
 from daecore import runtime_use
 from daecore.document_extraction import frames, limits
 from daecore.document_extraction.level import protections
-from daecore.subprocesses import no_window_kwargs
+from daecore.subprocesses import kill_child, no_window_kwargs
 
 # AppContainer may silently discard a loopback connection. The child reports its own attempt, and a delivered
 # token is queued at the listener before that report: the grace only lets the token's bytes arrive.
@@ -318,8 +318,7 @@ def _end(child):
     if hasattr(child, 'close'):
         child.close()
         return
-    if child.poll() is None:
-        child.kill()
+    kill_child(child)
     child.wait(timeout=limits.WORKER_SECONDS)
     child.stdin.close()
     child.stdout.close()
@@ -389,7 +388,7 @@ def _observe_parent_exit(program, launch, nonce, confined):
                 duplicate(pipe)
                 if _winapi.WaitForSingleObject(child, 0) != _winapi.WAIT_TIMEOUT:
                     return 'unconfirmed'
-                owner.kill()
+                kill_child(owner)
                 owner.wait(limits.WORKER_SECONDS)
                 result = _winapi.WaitForSingleObject(child, 1000)
                 if result == _winapi.WAIT_OBJECT_0:
@@ -401,7 +400,6 @@ def _observe_parent_exit(program, launch, nonce, confined):
                     if _winapi.WaitForSingleObject(child, int(limits.WORKER_SECONDS * 1000)) != _winapi.WAIT_OBJECT_0:
                         raise TimeoutError('decoder parent-death check did not stop')
         finally:
-            if owner.poll() is None:
-                owner.kill()
+            kill_child(owner)
             owner.wait(limits.WORKER_SECONDS)
             thread.join(limits.WORKER_SECONDS)

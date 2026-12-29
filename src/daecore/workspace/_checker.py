@@ -11,7 +11,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from daecore import runtime_use
-from daecore.subprocesses import no_window_kwargs
+from daecore.subprocesses import kill_child, no_window_kwargs
 from daecore.workspace import _checker_wire
 
 
@@ -53,7 +53,7 @@ class Native:
         return self.child.poll() is None
 
     def terminate(self):
-        self.child.kill()
+        kill_child(self.child)
 
     kill = terminate
 

@@ -15,6 +15,19 @@ import pytest
 from daecore import subprocesses
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows refuses to end a process that is already ending')
+def test_a_child_killed_twice_has_ended_when_its_wait_returns():
+    import _winapi
+
+    child = subprocess.Popen([sys._base_executable, '-I', '-c', 'input()'], stdin=subprocess.PIPE,
+                             **subprocesses.no_window_kwargs())
+    with child:
+        subprocesses.kill_child(child)
+        subprocesses.kill_child(child)
+        child.wait(timeout=10)
+        assert _winapi.WaitForSingleObject(child._handle, 0) == _winapi.WAIT_OBJECT_0
+
+
 def test_capture_retains_error_output_and_rejects_oversized_receipt():
     command = [sys.executable, '-c', 'import sys; print("out"); print("failure", file=sys.stderr); sys.exit(3)']
     result = subprocesses.run_captured(command)

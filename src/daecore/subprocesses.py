@@ -232,6 +232,17 @@ def no_window_kwargs() -> dict[str, int]:
     return {}
 
 
+def kill_child(child: subprocess.Popen) -> None:
+    """Kill ``child`` so that a later ``poll()`` or ``wait()`` proves its end.
+
+    On Windows ``Popen.kill()`` alone records a child that is still ending as ended (python/cpython#113009).
+    """
+    if child.poll() is None:
+        child.kill()
+        if os.name == 'nt':
+            child.returncode = None
+
+
 def _windows_descendants(child, failure: BaseException) -> set:
     import psutil
 
@@ -260,7 +271,7 @@ def _stop_windows_tree(child, failure: BaseException) -> None:
         # A missing or failed taskkill must not leave the helper
         # alive or replace the original interruption/timeout.
         descendants |= _windows_descendants(child, failure)
-        child.kill()
+        kill_child(child)
         for descendant in descendants:
             with suppress(psutil.NoSuchProcess):
                 descendant.kill()
@@ -283,8 +294,7 @@ def _stop_group(child) -> None:
 
 def _reap(child, failure: BaseException) -> None:
     try:
-        if child.poll() is None:
-            child.kill()
+        kill_child(child)
         child.wait(timeout=10)
     except (OSError, subprocess.SubprocessError) as exc:
         failure.add_note(f'helper could not be reaped: {exc}')

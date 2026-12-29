@@ -32,7 +32,7 @@ from daecore.relay_support import protocol
 from daecore.relay_support.environment import child_environment
 from daecore.relay_support.processes import process_start_token, stop_process
 from daecore.runtime_use import runtime_popen
-from daecore.subprocesses import no_window_kwargs
+from daecore.subprocesses import kill_child, no_window_kwargs
 from daecore.time_utils import utc_now
 
 HOST = '127.0.0.1'
@@ -240,7 +240,7 @@ def _stop(child: subprocess.Popen) -> None:
     try:
         child.wait(timeout=_EXIT_SECONDS)
     except subprocess.TimeoutExpired:
-        child.kill()
+        kill_child(child)
         child.wait(timeout=_EXIT_SECONDS)
     child.stdout.close()
 

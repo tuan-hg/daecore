@@ -61,7 +61,7 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
     from daecore.daemon.update.ownership import update_lock_path
     from daecore.lifecycle_gate import process_start_identity
     from daecore.operations.runtime import yield_operation_admission
-    from daecore.subprocesses import console_handoff_kwargs
+    from daecore.subprocesses import console_handoff_kwargs, kill_child
 
     if not update_lock.is_held or update_lock.path.resolve() != update_lock_path().resolve():
         raise RuntimeError("update continuation requires the actual held update lock")
@@ -98,7 +98,7 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
             with screen.drawn_by(worker):
                 returncode = worker.wait()
         except BaseException:
-            worker.kill()
+            kill_child(worker)
             raise
         update_protocol.write_record(
             directory / "child-exit.json",

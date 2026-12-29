@@ -11,7 +11,7 @@ import time
 from textwrap import indent
 
 from daecore import runtime_use
-from daecore.subprocesses import no_window_kwargs, runtime_check_command
+from daecore.subprocesses import kill_child, no_window_kwargs, runtime_check_command
 
 PROBE_TIMEOUT_SECONDS = 120.0
 _OUTPUT_LIMIT = 64 * 1024
@@ -81,8 +81,7 @@ def run_python_probe(script: str, *, arguments=(), python: str | None = None,
                             except OSError:
                                 pass  # A broken display cannot release a live child.
                         time.sleep(0.05)
-                    if process.poll() is None:
-                        process.kill()
+                    kill_child(process)
                     process.wait(timeout=5.0)
                     break
                 except BaseException as cleanup:  # noqa: BLE001 - keep custody until exit, including repeated Ctrl-C
