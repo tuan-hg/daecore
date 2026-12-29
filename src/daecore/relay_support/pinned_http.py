@@ -203,9 +203,12 @@ class HttpAttempt:
         except HTTPError:
             # HTTPError owns a response body too; leave its deadline armed.
             raise
-        except BaseException:
+        except BaseException as exc:
             self.expire()
             self.finish()
+            if isinstance(exc, Exception):
+                # Expiry closes the socket from the timer's thread, which can surface as any error, even an AttributeError in ssl.
+                self.check()
             raise
 
 

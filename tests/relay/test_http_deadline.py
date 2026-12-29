@@ -125,6 +125,47 @@ def test_execution_expiring_during_tls_sends_no_tool_content(monkeypatch):
         assert posted == []
 
 
+def test_expiry_that_cuts_a_running_handshake_is_a_timeout(monkeypatch):
+    """The timer shuts the socket down and then closes it. Between the two, ssl fails with an AttributeError."""
+    import ssl
+    import threading
+
+    relay = load_relay()
+    cut, tried = threading.Event(), threading.Event()
+    handshake, shutdown, close = ssl.SSLSocket.do_handshake, ssl.SSLSocket.shutdown, ssl.SSLSocket.close
+
+    def handshake_once_cut(sock, *args, **kwargs):
+        if sock.server_side:
+            return handshake(sock, *args, **kwargs)
+        assert cut.wait(5)
+        try:
+            return handshake(sock, *args, **kwargs)
+        finally:
+            tried.set()
+
+    def cutting(sock, how):
+        shutdown(sock, how)
+        if not sock.server_side:
+            cut.set()
+
+    def close_once_tried(sock):
+        if not sock.server_side and cut.is_set():
+            assert tried.wait(5)
+        close(sock)
+
+    class Handler(BaseHTTPRequestHandler):
+        pass
+
+    with run_http_server(Handler) as (host, port):
+        monkeypatch.setattr(relay, 'endpoint_certificate', lambda *_a: Handler.tls_certificate)
+        monkeypatch.setattr(ssl.SSLSocket, 'do_handshake', handshake_once_cut)
+        monkeypatch.setattr(ssl.SSLSocket, 'shutdown', cutting)
+        monkeypatch.setattr(ssl.SSLSocket, 'close', close_once_tried)
+        with pytest.raises(TimeoutError, match='deadline expired'):
+            relay.urlopen(Request(f'https://{host}:{port}/mcp', data=b'secret'), timeout=.2)
+    assert tried.is_set()
+
+
 def test_stalled_dns_is_bounded_without_retaining_sender_threads(monkeypatch):
     import socket
     import threading
