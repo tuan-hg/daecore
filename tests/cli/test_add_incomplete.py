@@ -95,7 +95,6 @@ def test_repeat_absorb_refuses_to_narrow_a_registered_workspace_root(
 def test_add_refuses_a_disabled_registered_workspace_before_planning(
     tmp_path, monkeypatch, capsys,
 ):
-    from daecore.workspace.config_transaction import set_workspace_disabled
     from daecore.workspace.identity import (
         default_display_name,
         mint_workspace_id,
@@ -103,6 +102,7 @@ def test_add_refuses_a_disabled_registered_workspace_before_planning(
     from daecore.workspace.registry import (
         WorkspaceEntry,
     )
+    from daecore.workspace.registry_changes import set_workspace_disabled
     from tests._helpers.workspace_registry import register_workspace
 
     root = tmp_path / "repo-disabled"

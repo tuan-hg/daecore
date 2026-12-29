@@ -152,7 +152,7 @@ def test_fresh_home_template_revision_allows_publication(tmp_path):
 def test_intake_without_policy_hash_still_checks_root_availability(tmp_path):
     from dataclasses import replace
 
-    from daecore.workspace.config_transaction import replace_workspace_if_current
+    from daecore.workspace.registry_changes import replace_workspace_if_current
 
     _seed_workspace(tmp_path)
     sync_authority_with_registry({'ws-a': _docs_stanza('ws-a')})
@@ -170,7 +170,7 @@ def test_availability_race_after_flip_does_not_relabel_publication(tmp_path, mon
     from dataclasses import replace
 
     from daecore.storage.index.generations import retention
-    from daecore.workspace.config_transaction import replace_workspace_if_current
+    from daecore.workspace.registry_changes import replace_workspace_if_current
 
     _seed_workspace(tmp_path)
     sync_authority_with_registry({'ws-a': _docs_stanza('ws-a')})

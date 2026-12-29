@@ -144,9 +144,6 @@
   "_release_live"
  ],
  "daecore.workspace.config_transaction": [
-  "_entry_payload",
-  "_record_sha256",
-  "_sha256",
   "_write_record"
  ],
  "daecore.workspace.reattach": [

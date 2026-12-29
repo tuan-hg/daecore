@@ -20,12 +20,12 @@ from types import SimpleNamespace
 import pytest
 
 import daecore.server.scoping as server
-from daecore.workspace.config_transaction import set_workspace_disabled
 from daecore.workspace.registry import (
     WorkspaceEntry,
     current_process_scope,
     load_registry,
 )
+from daecore.workspace.registry_changes import set_workspace_disabled
 from daecore.workspace.scope import (
     WorkspaceScope,
     resolve_request_scope,
@@ -526,7 +526,7 @@ class TestCorpusSelectionFromRequest:
     def test_unavailable_corpus_is_excluded_from_all_current_and_named_selection(self, tmp_path, state):
         from dataclasses import replace
 
-        from daecore.workspace.config_transaction import replace_workspace_if_current
+        from daecore.workspace.registry_changes import replace_workspace_if_current
 
         first = _entry('ws-a', tmp_path / 'a', 'repo-a')
         second = _entry('ws-b', tmp_path / 'b', 'repo-b')

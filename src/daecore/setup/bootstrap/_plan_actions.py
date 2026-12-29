@@ -69,7 +69,7 @@ def apply_authority(plan: RuntimeConfigPlan) -> int:
             stream=sys.stderr,
         )
         return 1
-    from daecore.workspace.config_transaction import provision_authority
+    from daecore.workspace.settings_writes import provision_authority
 
     try:
         provision_authority(plan.authority_payload)

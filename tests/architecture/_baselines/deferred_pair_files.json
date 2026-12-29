@@ -201,7 +201,8 @@
   "workspace/config_transaction.py",
   "workspace/files.py",
   "workspace/intake.py",
-  "workspace/project_membership.py"
+  "workspace/project_membership.py",
+  "workspace/settings_writes.py"
  ],
  "workspace->memory": [
   "workspace/project_membership.py"

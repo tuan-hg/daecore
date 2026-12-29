@@ -93,7 +93,7 @@ class TestPlanning:
 
         shutil.rmtree(old)
         plan = _plan_move("widget", new)
-        assert plan.old_root_exists is False
+        assert Path(plan.new_root) == new.resolve()
 
     def test_a_workspace_that_is_no_longer_registered_refuses(self, tmp_path):
         _register(tmp_path / "old", "widget")
@@ -104,7 +104,7 @@ class TestPlanning:
 
     def test_a_disabled_workspace_refuses_before_a_root_can_move(self, tmp_path):
         entry = _register(tmp_path / "old", "widget")
-        from daecore.workspace.config_transaction import set_workspace_disabled
+        from daecore.workspace.registry_changes import set_workspace_disabled
 
         set_workspace_disabled(entry.workspace_id, True)
         new = tmp_path / "new"
@@ -172,7 +172,7 @@ class TestPlanning:
         new = tmp_path / "new"
         new.mkdir()
         plan = _plan_move("widget", new)
-        assert plan.provenance_note == "no git provenance"
+        assert plan.unpreserved == ("its name becomes new (was widget)",)
 
     def test_a_changed_display_name_is_declared_as_unpreserved(self, tmp_path):
         _register(tmp_path / "old", "widget")
@@ -234,7 +234,7 @@ class TestExecution:
 
     def test_a_changed_workspace_registration_is_refused(self, tmp_path):
         entry, plan = self._planned(tmp_path)
-        from daecore.workspace.config_transaction import set_workspace_disabled
+        from daecore.workspace.registry_changes import set_workspace_disabled
 
         set_workspace_disabled(entry.workspace_id, True)
         with pytest.raises(ReattachRefused, match="registration changed"):
@@ -375,7 +375,7 @@ class TestRecovery:
 
     def test_disabled_recovery_preserves_disable_and_does_not_hold_the_journal(self, tmp_path):
         entry, _plan = self._interrupted(tmp_path)
-        from daecore.workspace.config_transaction import set_workspace_disabled
+        from daecore.workspace.registry_changes import set_workspace_disabled
 
         set_workspace_disabled(entry.workspace_id, True)
         assert recover_reattach().status == "pending"
@@ -403,12 +403,12 @@ class TestRecovery:
 
     def test_current_journal_schema_rejects_missing_outer_fields(self, tmp_path):
         self._interrupted(tmp_path)
-        from daecore.workspace.config_transaction import _record_sha256
+        from daecore.workspace.journals import record_sha256
 
         path = reattach_journal_path()
         record = json.loads(path.read_text(encoding="utf-8"))
         record.pop("old_root")
-        record["record_sha256"] = _record_sha256(record)
+        record["record_sha256"] = record_sha256(record)
         path.write_text(json.dumps(record), encoding="utf-8")
         outcome = recover_reattach()
         assert outcome.status == "corrupt"

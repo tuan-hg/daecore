@@ -11,13 +11,13 @@ from daecore.workspace.availability import (
     record_observation,
     removal_due,
 )
-from daecore.workspace.config_transaction import set_workspace_disabled
 from daecore.workspace.filesystem import RootObservation
 from daecore.workspace.registry import (
     Registry,
     WorkspaceEntry,
     load_registry,
 )
+from daecore.workspace.registry_changes import set_workspace_disabled
 from tests._helpers.workspace_registry import save_registry
 
 

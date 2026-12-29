@@ -257,7 +257,7 @@ def test_the_settings_error_names_the_command_that_clears_it(installation):
 @pytest.mark.parametrize('how', ['deleted by hand', 'disabled', 'folder missing'])
 def test_a_rebuild_that_must_lose_a_workspace_stops_before_it_starts(installation, capsys, how):
     if how == 'disabled':
-        from daecore.workspace.config_transaction import set_workspace_disabled
+        from daecore.workspace.registry_changes import set_workspace_disabled
 
         with operation_scope('daecore.cli.disable', initiator=Initiator.CLI):
             set_workspace_disabled(PHOTOS, True)

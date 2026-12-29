@@ -9,8 +9,8 @@ import pytest
 
 from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 from daecore.transfer.completion import result_path
-from daecore.workspace.config_transaction import set_workspace_disabled
 from daecore.workspace.registry import Registry, load_registry
+from daecore.workspace.registry_changes import set_workspace_disabled
 from tests._helpers.workspace_registry import save_registry
 from tests.transfer._harness import DESTINATION_USER, cli_operation
 

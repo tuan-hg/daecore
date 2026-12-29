@@ -15,8 +15,8 @@ from watchdog.events import (
 
 from daecore.server.watch import event_log, file_events
 from daecore.server.watch import queues as watch_queues
-from daecore.workspace.config_transaction import set_workspace_disabled
 from daecore.workspace.registry import load_registry
+from daecore.workspace.registry_changes import set_workspace_disabled
 from tests._helpers.broken_stream import BROKEN_STREAM_ERRORS, BrokenStream
 from tests._helpers.watching import wait_for
 

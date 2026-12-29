@@ -177,8 +177,8 @@ def test_a_registry_revision_rejects_a_stopped_candidate_and_a_new_build_publish
     from dataclasses import replace
 
     from daecore.retrieval.build.candidate import CandidateCompatibility
-    from daecore.workspace.config_transaction import replace_workspace_if_current
     from daecore.workspace.registry import load_registry
+    from daecore.workspace.registry_changes import replace_workspace_if_current
 
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
     predecessor = _served(workspaces)
@@ -241,8 +241,8 @@ def test_a_later_publication_rechecks_the_geometry_a_sealed_candidate_used(tmp_p
 def test_publication_rechecks_workspace_availability_after_the_caller_accepts(tmp_path):
     from dataclasses import replace
 
-    from daecore.workspace.config_transaction import replace_workspace_if_current
     from daecore.workspace.registry import load_registry
+    from daecore.workspace.registry_changes import replace_workspace_if_current
 
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
     predecessor = _served(workspaces)

@@ -13,13 +13,13 @@ def main():
     from daecore.daemon import operation_hooks
     from daecore.retrieval.workspace_withdrawal import finish_removal
     from daecore.workspace.availability import request_removal
-    from daecore.workspace.config_transaction import replace_workspace_if_current
     from daecore.workspace.registry import load_registry
+    from daecore.workspace.registry_changes import replace_workspace_if_current
 
     operation_hooks.install()
     if sys.argv[1] == 'link':
-        from daecore.workspace.config_transaction import refresh_registered
         from daecore.workspace.project_membership import local_descriptor, read_projects
+        from daecore.workspace.registry_changes import refresh_registered
 
         with operation_scope('daecore.cli.absorb', initiator=Initiator.CLI):
             registry = load_registry()

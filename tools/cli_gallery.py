@@ -358,8 +358,7 @@ def add_moved():
     from daecore.workspace.reattach import Likeness, ReattachPlan
 
     old, new = r'C:\Users\person\atlas', r'E:\work\atlas'
-    plan = ReattachPlan('ws-0a1b2c3d', 'atlas', old, new, False, {}, {}, 'no git provenance', (),
-                        Likeness(121, 124))
+    plan = ReattachPlan('ws-0a1b2c3d', 'atlas', old, new, {}, {}, (), Likeness(121, 124))
     with command._flow(SimpleNamespace(), new, False, sys.stdout) as flow:
         flow.stage('resolved', 'Checking its files', detail=new)
         command._render_plan(plan, {}, sys.stdout)

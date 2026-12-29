@@ -89,8 +89,8 @@ def _switch_now() -> str:
 
 def _toggle_workspace(name: str, *, disable: bool) -> int:
     """`daecore disable <workspace>` / `daecore enable <workspace>`."""
-    from daecore.workspace.config_transaction import set_workspace_disabled
     from daecore.workspace.registry import load_registry
+    from daecore.workspace.registry_changes import set_workspace_disabled
     from daecore.workspace.scope import display_label, selector_argument
 
     entry, problem = _named_workspace(name.strip())

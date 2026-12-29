@@ -78,7 +78,7 @@ def test_the_same_folder_under_a_new_name_is_moved_without_naming_the_workspace(
 
 
 def test_a_proven_move_of_a_disabled_workspace_asks_to_enable_it(notes, tmp_path, capsys):
-    from daecore.workspace.config_transaction import set_workspace_disabled
+    from daecore.workspace.registry_changes import set_workspace_disabled
 
     moved = tmp_path / 'renamed'
     Path(notes.root_path).rename(moved)
@@ -170,7 +170,7 @@ def _mostly_other_files(entry, moved):
 
 
 def _disabled(entry, moved):
-    from daecore.workspace.config_transaction import set_workspace_disabled
+    from daecore.workspace.registry_changes import set_workspace_disabled
 
     set_workspace_disabled(entry.workspace_id, True)
 

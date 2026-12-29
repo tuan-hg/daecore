@@ -12,6 +12,7 @@ import json
 import os
 from contextlib import contextmanager
 from dataclasses import asdict, replace
+from hashlib import sha256
 
 import pytest
 
@@ -22,11 +23,14 @@ from daecore.config import (
 from daecore.paths import home
 from daecore.workspace import config_transaction as txn
 from daecore.workspace import registry as registry_module
+from daecore.workspace.journals import entry_payload, record_sha256
 from daecore.workspace.registry import (
     Registry,
     WorkspaceEntry,
     load_registry,
 )
+from daecore.workspace.registry_changes import replace_workspace_if_current, set_workspace_disabled
+from daecore.workspace.settings_writes import accept_active_authority
 from tests._authority_fixtures import write_authority
 from tests._helpers.workspace_registry import register_workspace
 
@@ -88,11 +92,11 @@ def _write_registered_journal(
         'transaction_id': 'drill',
         'phase': phase,
         'workspace_id': entry.workspace_id,
-        'entry': txn._entry_payload(entry),
+        'entry': entry_payload(entry),
         'authority_existed': True,
         'authority_preimage_sha256': 'x' * 64,
         'authority_preimage_b64': '',
-        'authority_postimage_sha256': txn._sha256(active),
+        'authority_postimage_sha256': sha256(active).hexdigest(),
         'authority_postimage_b64': base64.b64encode(active).decode('ascii'),
         'registry_preimage_signature': 'z',
     })
@@ -122,14 +126,14 @@ def test_accepting_keeps_only_the_settings_setup_applied():
     copy = home() / 'daecore.toml.last-valid'
     applied = semantic_group_identities(load_authority_document())['setup']
 
-    assert txn.accept_active_authority(applied) is True
+    assert accept_active_authority(applied) is True
     assert copy.read_bytes() == preimage
 
     # An edit saved while setup ran, to other setup values or to an invalid
     # file, is left to the observer and status.
     for edit in (b'\n[setup.codex]\napproval_mode = "auto"\n', b'\n[daemon]\nkeep_runing = true\n'):
         (home() / 'daecore.toml').write_bytes(preimage + edit)
-        assert txn.accept_active_authority(applied) is True
+        assert accept_active_authority(applied) is True
         assert copy.read_bytes() == preimage
 
 
@@ -141,7 +145,7 @@ def test_an_older_journal_schema_is_reported_and_left_in_place():
     path = txn.config_transaction_path()
     predecessor = json.loads(path.read_text())
     predecessor['schema_version'] = 2
-    predecessor['record_sha256'] = txn._record_sha256(predecessor)
+    predecessor['record_sha256'] = record_sha256(predecessor)
     path.write_text(json.dumps(predecessor), encoding='utf-8')
     before = path.read_bytes()
 
@@ -521,7 +525,7 @@ def test_current_journal_schema_rejects_unknown_outer_fields():
     path = txn.config_transaction_path()
     record = json.loads(path.read_text(encoding='utf-8'))
     record['future_field'] = 'must not be ignored'
-    record['record_sha256'] = txn._record_sha256(record)
+    record['record_sha256'] = record_sha256(record)
     path.write_text(json.dumps(record), encoding='utf-8')
 
     outcome = txn.recover_config_transaction()
@@ -575,9 +579,9 @@ def test_availability_mutation_refuses_a_corrupt_configuration_journal(mutation)
 
     with pytest.raises(ValueError, match='configuration recovery is required'):
         if mutation == 'disable':
-            txn.set_workspace_disabled(expected.workspace_id, True)
+            set_workspace_disabled(expected.workspace_id, True)
         else:
-            txn.replace_workspace_if_current(expected, replace(expected, availability='missing'))
+            replace_workspace_if_current(expected, replace(expected, availability='missing'))
 
     assert path.read_bytes() == before
     assert journal.read_bytes() == b'{malformed'
@@ -587,7 +591,7 @@ def test_availability_mutation_recovers_pending_membership_before_writing():
     _seed_installation()
     _write_registered_journal(load_registry().get('ws-existing'))
 
-    changed = txn.set_workspace_disabled('ws-existing', True)
+    changed = set_workspace_disabled('ws-existing', True)
 
     assert changed.disabled
     assert load_registry().get('ws-existing') == changed

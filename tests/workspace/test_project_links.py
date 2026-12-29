@@ -239,8 +239,8 @@ def test_readding_a_project_keeps_each_original_and_asks_again_after_a_decline(t
 
 def test_a_project_link_cannot_change_corpus_selection(tmp_path):
     from daecore.server.scoping import resolve_workspace_selection
-    from daecore.workspace.config_transaction import refresh_registered
     from daecore.workspace.project_membership import local_descriptor
+    from daecore.workspace.registry_changes import refresh_registered
 
     folder = tmp_path / 'Atlas'
     folder.mkdir()
@@ -340,7 +340,7 @@ def test_restore_offers_a_project_registered_since_the_checkpoint(tmp_path, monk
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.paths import home
     from daecore.security.key_material import resolve_master
-    from daecore.workspace.config_transaction import refresh_registered
+    from daecore.workspace.registry_changes import refresh_registered
 
     other = tmp_path / 'Guide'
     other.mkdir()
@@ -435,8 +435,8 @@ def test_names_match_across_case_only_for_one_registered_folder():
 def test_a_missing_target_or_linked_original_cannot_be_used_as_a_destination(tmp_path):
     from dataclasses import replace
 
-    from daecore.workspace.config_transaction import refresh_registered
     from daecore.workspace.project_membership import local_descriptor
+    from daecore.workspace.registry_changes import refresh_registered
 
     folder = tmp_path / 'Atlas'
     folder.mkdir()

@@ -324,7 +324,7 @@ def find_leftover(registry, selector: str) -> LeftoverPlan | None:
 def finish_leftover_removal(plan: LeftoverPlan, *, approve: Callable[[int], bool]) -> dict:
     """Withdraw the leftover's passages, then its section of the settings file. A removal that stops between the two
     leaves a smaller leftover, which the next one finishes."""
-    from daecore.workspace.config_transaction import finish_unlisted_removal
+    from daecore.workspace.settings_writes import finish_unlisted_removal
 
     key = plan.entry.workspace_id
     if not approve(plan.inventory.chunk_count):

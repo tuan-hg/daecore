@@ -185,7 +185,7 @@ class _SetupApplication:
             return 1
         if self.plan.setup_hash is not None:
             from daecore.config import write_setup_config_stamp
-            from daecore.workspace.config_transaction import accept_active_authority
+            from daecore.workspace.settings_writes import accept_active_authority
 
             if not (
                 write_setup_config_stamp(self.plan.setup_hash)
