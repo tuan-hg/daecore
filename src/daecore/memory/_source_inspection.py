@@ -116,9 +116,11 @@ def _section_context(index_conn, row) -> dict[str, Any]:
     context: dict[str, Any] = {'siblings': []}
     workspace_id, source_uid, chunk_id = _source_scope(row)
     if row_get(row, 'source_path'):
+        # Here and below, the unary plus keeps the read on the file's own passages: without planner
+        # statistics SQLite may walk every passage of the workspace instead.
         neighbors = index_conn.execute(
             'SELECT id, position, section_path, content_ref, corpus_date, metadata, updated_at FROM chunks '
-            'WHERE workspace_id IS ? AND source_uid_bytes IS ? AND id != ? AND memory_id IS NULL '
+            'WHERE +workspace_id IS ? AND source_uid_bytes IS ? AND id != ? AND memory_id IS NULL '
             'ORDER BY ABS(position - ?), position LIMIT ?',
             (workspace_id, source_uid, chunk_id, row_get(row, 'position') or 0, _SIBLING_LIMIT),
         ).fetchall()
@@ -147,7 +149,7 @@ def _section_text(index_conn, row, workspace_id, source_uid: bytes | None) -> st
     from daecore.storage.index.document_reads import read_document_text
 
     maps = index_conn.execute(
-        'SELECT source_map FROM chunks WHERE workspace_id IS ? AND source_uid_bytes IS ? AND memory_id IS NULL '
+        'SELECT source_map FROM chunks WHERE +workspace_id IS ? AND source_uid_bytes IS ? AND memory_id IS NULL '
         'AND section_path IS ? AND section_occurrence IS ?',
         (workspace_id, source_uid, row_get(row, 'section_path'), row_get(row, 'section_occurrence')),
     ).fetchall()

@@ -45,9 +45,15 @@ def document_rows(snapshot, selection, filters: Filters, *, order: str = 'oldest
     condition on that number adds by itself.
     """
     conn = snapshot.searcher.conn
-    admitted, values = IndexLinkView(conn, selection.workspace_ids, roots=snapshot.link_roots()).document_selection()
+    # Visibility only tests rows, so a whole listing reads the table once, in order, and a named file is sought.
+    admitted, values = IndexLinkView(
+        conn, selection.workspace_ids, roots=snapshot.link_roots()).document_predicate(alias='documents')
     params: list[Any] = [*values]
     clauses: list[str] = []
+    if filters.source_path is not None:
+        admitted += (f" AND documents.workspace_id IN ({','.join('?' for _ in selection.workspace_ids)}) "
+                     'AND documents.source_path = ?')
+        params.extend((*selection.workspace_ids, filters.source_path))
     if filters.dated is not None:
         clauses.append(dated_sql('d') if filters.dated else f"NOT ({dated_sql('d')})")
     if filters.recorded is not None:
@@ -55,17 +61,15 @@ def document_rows(snapshot, selection, filters: Filters, *, order: str = 'oldest
         clauses.extend(dated)
         params.extend(dated_params)
     if filters.origin_workspace is not None:
-        clauses.append('d.workspace_id = ?')
+        clauses.append('+d.workspace_id = ?')
         params.append(filters.origin_workspace)
-    if filters.source_path is not None:
-        clauses.append('d.source_path = ?')
-        params.append(filters.source_path)
     if filters.format is not None:
         clauses.append(f"d.format IN ({','.join('?' for _ in filters.format)})")
         params.extend(filters.format)
     if filters.heading is not None:
+        # Titles are read once and tested as the table is read: a common one would cost a lookup for each of its files.
         # The outline's first row is the file itself and has no title.
-        clauses.append('EXISTS (SELECT 1 FROM document_outline o WHERE o.document_id = d.id AND o.title = ?)')
+        clauses.append('+d.id IN (SELECT o.document_id FROM document_outline o WHERE o.title = ?)')
         params.append(filters.heading)
     if filters.passages is not None:
         clause, clause_params = range_sql('d.passages', filters.passages)
@@ -83,7 +87,7 @@ def document_rows(snapshot, selection, filters: Filters, *, order: str = 'oldest
                 "AND p.corpus_state = 'live') AS passages, "
                 if filters.passages is not None or count_passages else '')
     sql = (f'WITH d AS (SELECT documents.id, documents.workspace_id, documents.source_path, documents.format, {passages}'
-           f'{document_timeline_sql("documents")} FROM documents WHERE documents.id IN ({admitted})) '
+           f'{document_timeline_sql("documents")} FROM documents WHERE {admitted}) '
            f'SELECT d.*, {key} AS recorded_key FROM d'
            + (' WHERE ' + ' AND '.join(clauses) if clauses else '')
            + f' ORDER BY recorded_key {direction}, d.id {direction}')

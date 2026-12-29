@@ -328,7 +328,11 @@ def corpus_predicate(filters: Filters, selection) -> tuple[list[str], list[Any]]
     """The WHERE clauses a corpus page and its statistics share, over alias ``c``."""
     from daecore.retrieval.selection import ChunkSelection
 
-    allowed = ChunkSelection.corpus() & ChunkSelection.workspaces(selection.workspace_ids)
+    workspaces = [workspace for workspace in selection.workspace_ids
+                  if filters.origin_workspace in (None, workspace)]
+    allowed = ChunkSelection.corpus() & (
+        ChunkSelection.workspaces(workspaces) if filters.source_path is None
+        else ChunkSelection.file(workspaces, filters.source_path, seek=filters.query is None))
     clauses = [f'({allowed.sql})']
     params: list[Any] = list(allowed.parameters)
     if filters.dated is not None:
@@ -337,10 +341,8 @@ def corpus_predicate(filters: Filters, selection) -> tuple[list[str], list[Any]]
         dated, dated_params = recorded_clauses('c', filters.recorded, by_words=filters.query is not None)
         clauses.extend(dated)
         params.extend(dated_params)
-    if filters.origin_workspace is not None:
-        clauses.append('c.workspace_id = ?')
-        params.append(filters.origin_workspace)
     if filters.source_path is not None:
+        # The file's identity ignores how separators are written; the stored path decides.
         clauses.append(f'{PASSAGE_PATH_SQL} = ?')
         params.append(filters.source_path)
     if filters.size is not None:

@@ -10,6 +10,10 @@ def canonical_selection_sql(consent: dict, *, current: bool = False, database: s
 
     ``alias`` names the record the predicate reads, so a query that compares
     two records applies the same rule to both instead of restating it.
+
+    It only tests rows a query has already found. Almost every record shares its
+    origin and state, yet without planner statistics SQLite would seek by them
+    before an id range; the unary pluses rule that out.
     """
     import json
 
@@ -20,19 +24,19 @@ def canonical_selection_sql(consent: dict, *, current: bool = False, database: s
     if not alias.isidentifier():
         raise ValueError('canonical record alias must be an identifier')
     keys = eligible_consent_keys(consent)
-    predicate = f"{alias}.origin='authored'"
+    predicate = f"+{alias}.origin='authored'"
     parameters = ()
     if keys:
-        predicate = (f"({alias}.origin='authored' OR ({alias}.origin='imported' AND "
+        predicate = (f"(+{alias}.origin='authored' OR (+{alias}.origin='imported' AND "
                      f'({alias}.source_consent_key, {alias}.source_id) IN '
                      "(SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))))")
         parameters = (json.dumps([(key, consent[key].get('source_id')) for key in keys]),)
     predicate += (f' AND NOT EXISTS (SELECT 1 FROM {database}.record_holds h '
                   f'WHERE h.record_id={alias}.id)')
     # A correction winner minted but not yet committed is not evidence.
-    predicate += f' AND {alias}.pending_winner_for IS NULL'
+    predicate += f' AND +{alias}.pending_winner_for IS NULL'
     if current:
-        predicate += f' AND {alias}.invalid_at IS NULL AND {alias}.superseded_by IS NULL'
+        predicate += f' AND +{alias}.invalid_at IS NULL AND +{alias}.superseded_by IS NULL'
     return predicate, parameters
 
 

@@ -38,14 +38,16 @@ class PassageCounts:
                  confirmed_ids: list[str] | None):
         self.conn, self.dates, self.measured = searcher.conn, dates, measured
         clauses, params = corpus_predicate(filters, selection)
+        self.relation = 'search_occurrences c'
         if confirmed_ids is not None:
-            clauses.append('c.id IN (SELECT value FROM json_each(?))')
-            params.append(json.dumps(confirmed_ids))
+            # The join order is fixed so that each confirmed passage is looked up; the workspace is never read whole.
+            self.relation = f'json_each(?) confirmed CROSS JOIN {self.relation} ON c.id = confirmed.value'
+            params = [json.dumps(confirmed_ids), *params]
         self.where, self.params = ' AND '.join(clauses), params
 
     def counted(self, dimensions: tuple[str, ...]) -> dict[str, Any]:
         """The total and its groups by ``dimensions``."""
-        total = int(self.conn.execute(f'SELECT COUNT(*) FROM search_occurrences c WHERE {self.where}',
+        total = int(self.conn.execute(f'SELECT COUNT(*) FROM {self.relation} WHERE {self.where}',
                                       self.params).fetchone()[0])
         counted = {'total': total, 'groups': self.groups(dimensions) if dimensions else []}
         if self.measured:
@@ -78,7 +80,7 @@ class PassageCounts:
         columns = ', '.join(str(index + 1) for index in range(len(selected)))
         with dates.reading(self.conn) if by_date else nullcontext():
             rows = self.conn.execute(
-                f"SELECT {', '.join([*selected, 'COUNT(DISTINCT c.id)'])} FROM search_occurrences c "
+                f"SELECT {', '.join([*selected, 'COUNT(DISTINCT c.id)'])} FROM {self.relation} "
                 f"WHERE {self.where}" + (f' GROUP BY {columns}' if selected else ''),
                 self.params,
             ).fetchall()

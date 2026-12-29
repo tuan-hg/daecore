@@ -139,6 +139,23 @@ class ChunkSelection:
                    frozenset('corpus:' + workspace for workspace in values))
 
     @classmethod
+    def file(cls, workspace_ids, source_path: str, *, seek: bool = True) -> ChunkSelection:
+        """The passages of the file at ``source_path`` in each workspace, found by the file's identity.
+
+        Naming the workspace as well would let SQLite, which has no planner statistics, read all of it instead.
+        Without ``seek`` this only tests the rows another lookup finds.
+        """
+        from daecore.storage.index.schema import stable_source_uid
+
+        values = tuple(sorted(set(workspace_ids)))
+        if not values:
+            return cls.none()
+        column = f'{"" if seek else "+"}c.source_uid_bytes'
+        return cls(f"c.memory_id IS NULL AND {column} IN ({','.join('?' for _ in values)})",
+                   tuple(bytes.fromhex(stable_source_uid(workspace, source_path)) for workspace in values),
+                   frozenset('corpus:' + workspace for workspace in values))
+
+    @classmethod
     def source(cls, source: str) -> ChunkSelection:
         return cls('c.source=?', (source,))
 

@@ -529,6 +529,24 @@ def test_name_limits_follow_visibility_and_preserve_unicode_casefolding(tmp_path
         conn.close()
 
 
+@pytest.mark.parametrize('name', ['Straße.md', 'Λόγος.md', 'İdea.md'])
+def test_part_of_a_path_finds_a_name_whose_letters_fold_in_more_than_one_way(tmp_path, name):
+    from daecore.documents.resolution import document_at_path
+
+    conn = connections.open_db(tmp_path / 'names.db', encryption_key=b'x' * 32)
+    chunk_projection.init_schema(conn)
+    try:
+        text = '# Named\n'
+        document = document_writers.IndexedDocument(
+            workspace_id='ws-a', source_path=f'docs/notes/{name}', corpus_state='live',
+            input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True))
+        document_writers.write_document(conn, document)
+        for spec in (f'notes/{name}', name, f'elsewhere/{name}'):
+            assert document_at_path(_view(conn), spec, ('ws-a',)) == document.id, spec
+    finally:
+        conn.close()
+
+
 @pytest.mark.parametrize(('written', 'selected', 'expected'), [
     ('[i](/vendor/inner/x.md)', ('ws-a',), (True, 'not available here')),
     ('[i](vendor/inner/x.md)', ('ws-a',), (True, 'not available here')),

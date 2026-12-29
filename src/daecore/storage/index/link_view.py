@@ -156,14 +156,21 @@ class IndexLinkView:
                       case_insensitive: bool) -> tuple[VisibleDocument, ...]:
         """The first name with visible matches, retaining two to distinguish ambiguity."""
         eligible, params = self._admission(workspace_id)
-        column = ('file_name_key' if kind == 'any_file' else
-                  'source_path_key' if case_insensitive else 'source_path')
+        column = 'source_path_key' if case_insensitive else 'source_path'
         # ORDER BY with a small limit can make SQLite walk every path in spelling
         # order. Seek the folded path first, then order only its visible spellings.
         source = 'documents INDEXED BY document_path_case' if kind == 'path' and case_insensitive else 'documents'
-        predicate = f'substr({column},-length(?)-1)=?' if kind == 'suffix' else f'{column}=?'
+        predicate = f'{column}=?'
+        if kind != 'path':
+            # No index starts with the file name, so read the names in the narrow one that holds them and open
+            # only the files that share the name.
+            source = 'documents INDEXED BY document_file_name'
+            predicate = 'file_name_key=?' + (f' AND substr({column},-length(?)-1)=?' if kind == 'suffix' else '')
         for name in names:
-            values = (name, '/' + name) if kind == 'suffix' else (name,)
+            values = (name,)
+            if kind != 'path':
+                file_name = name.rpartition('/')[2].casefold()  # The way the stored name key is folded.
+                values = (file_name, name, '/' + name) if kind == 'suffix' else (file_name,)
             rows = self._conn.execute(
                 f'SELECT {_VISIBLE_COLUMNS} FROM {source} WHERE workspace_id=? '
                 f'AND {predicate} AND {eligible} ORDER BY source_path LIMIT 2',
@@ -310,12 +317,13 @@ class IndexLinkView:
 
     def document_predicate(self, *, alias: str = '') -> tuple[str, tuple]:
         """Whether one documents row, under ``alias``, is visible: a test of that row alone, for a
-        lookup that has already found its few candidates."""
+        lookup that has already found its few candidates. The unary plus keeps SQLite, which has no
+        planner statistics, from reading the whole workspace to find them."""
         prefix = alias + '.' if alias else ''
         admitted, parameters = [], []
         for scope in sorted(self._visible_workspaces):
             eligible, params = self.visibility(scope).sql(alias=alias)
-            admitted.append(f'({prefix}workspace_id = ? AND {eligible})')
+            admitted.append(f'(+{prefix}workspace_id = ? AND {eligible})')
             parameters.extend((scope, *params))
         return '(' + (' OR '.join(admitted) or '0') + ')', tuple(parameters)
 
