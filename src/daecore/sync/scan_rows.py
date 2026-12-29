@@ -5,9 +5,9 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from daecore.memory.consent import AgentMemoryFileError
 from daecore.memory.native_folders import waiting_folders
 from daecore.memory.native_providers import validate_provider_identity
-from daecore.memory.native_state import AgentMemoryFileError
 from daecore.sync.discovered_source import DiscoveredNativeSource
 from daecore.sync.identity import consent_identity_fields
 from daecore.workspace.identity import root_key

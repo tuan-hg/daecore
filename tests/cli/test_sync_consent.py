@@ -211,25 +211,21 @@ def test_source_transition_lock_failure_is_a_domain_refusal(
     tmp_path,
     monkeypatch,
 ):
-    from contextlib import contextmanager
+    from daecore.held_lock import acquire_held_lock
 
-    _wire_home(tmp_path, monkeypatch)
+    home = _wire_home(tmp_path, monkeypatch)
+    lock = home / 'native-source-transitions' / 'src_test.lock'
+    lock.parent.mkdir(parents=True)
+    held = acquire_held_lock(lock)
+    clock = iter(range(0, 1000, 10))
 
-    @contextmanager
-    def unavailable_guard(*_args, **_kwargs):
-        raise TimeoutError('injected lock timeout')
-        yield  # pragma: no cover
-
-    monkeypatch.setattr(
-        'daecore.memory.consent.state_write_guard',
-        unavailable_guard,
-    )
-
-    with (
-        pytest.raises(SourceConsentError, match='busy or unavailable'),
-        memory_consent.source_transition_guard('src_test'),
-    ):
-        pass
+    with held, monkeypatch.context() as patch_time:
+        patch_time.setattr('time.monotonic', lambda: next(clock))
+        with (
+            pytest.raises(SourceConsentError, match='busy or unavailable: timed out'),
+            memory_consent.source_transition_guard('src_test'),
+        ):
+            pass
 
 
 def test_source_transition_lock_directory_failure_is_a_domain_refusal(

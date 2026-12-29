@@ -58,9 +58,13 @@ MODULE_LEVEL = {
     'consent': frozenset({
         'daecore.read_posture',  # Captured consent during an explicit frozen read.
         'daecore.exception_text',
+        # Its files and their locks, and the workspace a source belongs to.
+        'daecore.held_lock',
         'daecore.memory.native_providers',
         'daecore.paths',
+        'daecore.source_identity',
         'daecore.time_utils',
+        'daecore.workspace.identity',
     }),
     # Probes suppress windows and strip one-hop handoffs with the stdlib leaf.
     'hardware': frozenset({'daecore.subprocesses', 'daecore.relay_support.environment',
@@ -77,17 +81,13 @@ CALL_TIME = {
         'daecore.inference.passage_geometry',
     }),
     'consent': frozenset({
-        # The write and transition guards: their lock files, the operation
-        # authority they require, and the workspace a source belongs to.
+        # The write, and the operation authority that a write or a source transition requires.
         'daecore._atomic_file',
-        'daecore.held_lock',
         'daecore.memory.records.coordinates',
         'daecore.operations.context',
         'daecore.operations.contract',
         'daecore.operations.registry',
         'daecore.operations.runtime',
-        'daecore.source_identity',
-        'daecore.workspace.identity',
     }),
     # Resolve the executable used to inspect a runtime's accelerator.
     'hardware': frozenset({'daecore.relay_support.spawn_broker', 'daecore.runtime_use'}),
