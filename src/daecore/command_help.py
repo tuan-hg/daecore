@@ -158,10 +158,12 @@ COMMANDS: Mapping[str, CommandHelp] = MappingProxyType({
     'sources': CommandHelp(
         'Show connected sources and which files each workspace includes',
         notes=('Each workspace shows up to ten file or folder rows, with problems first. '
-               'Use --review for the files behind each suggestion count, or --path to check a file or folder against the current rules.',),
-        examples=('daecore sources', 'daecore sources -w Atlas --all', 'daecore sources --path notes/plan.md -v'),
+               'Use --review for the files behind each suggestion count, or --path to check a file or folder against the current rules. '
+               '--ignore and --declare save lines in daecore.toml at once; --test-ignore shows first what a line would change. '
+               'Files on disk are untouched.',),
+        examples=('daecore sources', 'daecore sources --path notes/plan.md -v', 'daecore sources -w Atlas --ignore /drafts/'),
         exits={_OK: 'nothing needs attention', _FAILED: None, _DRIFT: 'a source needs attention',
-               _PARTIAL: 'the report is incomplete'},
+               _PARTIAL: 'the report is incomplete', _DISABLED: 'Daecore is off, so --ignore and --declare save nothing'},
     ),
     'sync': CommandHelp(
         'Catch up sources or control automatic syncing',

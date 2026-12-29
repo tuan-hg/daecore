@@ -30,38 +30,46 @@ class SourceSelectionError(ValueError):
     """The requested source scope cannot be identified without guessing."""
 
 
-def _selection(workspace, source_path, include_all, cwd):
-    from daecore.filesystem_walk import logical_relative_path, resolved_logical_path
+def selected_workspace(workspace, option: str, cwd=None):
+    """The workspace a command names, or the one that holds the current folder, and where its relative paths start."""
+    from daecore.filesystem_walk import resolved_logical_path
     from daecore.workspace.registry import load_registry
     from daecore.workspace.scope import resolve_selector
 
+    registry = load_registry()
+    if workspace:
+        entry = resolve_selector(registry, workspace)
+        return entry, Path(entry.root_path)
+    here = resolved_logical_path(cwd or Path.cwd())
+    entry = registry.workspace_for_path(here)
+    if entry is None:
+        raise SourceSelectionError(f'outside a registered workspace; use -w WORKSPACE with {option}')
+    return entry, here
+
+
+def path_in_workspace(entry, base: Path, source_path: str, option: str) -> str:
+    """``source_path`` from the workspace's root; it need not exist."""
+    from daecore.filesystem_walk import logical_relative_path
+
+    path = Path(source_path)
+    try:
+        relative = logical_relative_path(path if path.is_absolute() else base / path, Path(entry.root_path))
+    except (OSError, ValueError) as exc:
+        raise SourceSelectionError(f'{option} must be inside the selected workspace') from exc
+    if relative == '.':
+        raise SourceSelectionError(f'{option} must name a file or folder below the workspace root')
+    return relative
+
+
+def _selection(workspace, source_path, include_all, cwd):
     if include_all and not workspace:
         raise SourceSelectionError('--all requires -w WORKSPACE')
     if include_all and source_path is not None:
         raise SourceSelectionError('--all and --path cannot be combined')
     if workspace is None and source_path is None:
         return None, None
-    registry = load_registry()
-    if workspace:
-        entry = resolve_selector(registry, workspace)
-    else:
-        here = resolved_logical_path(cwd or Path.cwd())
-        entry = registry.workspace_for_path(here)
-    if entry is None:
-        raise SourceSelectionError('outside a registered workspace; use -w WORKSPACE with --path')
-    if source_path is None:
-        return entry, None
-    root = Path(entry.root_path)
-    path = Path(source_path)
-    if not path.is_absolute():
-        path = (root if workspace else here) / path
-    try:
-        relative = logical_relative_path(path, root)
-    except (OSError, ValueError) as exc:
-        raise SourceSelectionError('--path must be inside the selected workspace') from exc
-    if relative == '.':
-        raise SourceSelectionError('--path must name a file or folder below the workspace root')
-    return entry, relative
+    entry, base = selected_workspace(workspace, '--path', cwd)
+    return entry, None if source_path is None else path_in_workspace(entry, base, source_path, '--path')
 
 
 def _file_entry(item):

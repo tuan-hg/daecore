@@ -117,8 +117,8 @@ You can act on the list in three ways:
   marks the workspace with `offer_cleanup`, and the agent offers once to review
   the files with you. It proposes lines, tests them, and writes them only after
   you approve.
-- **By hand.** The list prints its lines as one block to paste into
-  `daecore.toml`.
+- **By hand.** Save a line with `daecore sources --ignore`, or paste the
+  printed block into `daecore.toml`.
 
 `daecore status` shows the flagged count beside each workspace's out-of-date,
 not-indexed-yet and left-out files. `health` lists a workspace only when one of

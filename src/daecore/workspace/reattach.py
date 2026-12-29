@@ -286,6 +286,7 @@ def _move_registration(plan: ReattachPlan, moved) -> None:
     from daecore.workspace.project_membership import apply_project, local_descriptor
     from daecore.workspace.registry import load_registry, save_registry_unlocked
     from daecore.workspace.registry_changes import with_entry
+    from daecore.workspace.settings_writes import renew_heading
 
     descriptor = local_descriptor(moved)
     if stale := revalidate_plan(plan):
@@ -316,6 +317,7 @@ def _move_registration(plan: ReattachPlan, moved) -> None:
         updated = with_entry(current, moved)
         save_registry_unlocked(updated)
         apply_project(updated, descriptor)
+        renew_heading(entry_from_payload(plan.entry_preimage), moved)
         reattach_journal_path().unlink(missing_ok=True)
 
 
@@ -369,6 +371,7 @@ def _finish_landed(record: dict, registry, live) -> ReattachRecovery:
     from daecore.workspace.project_membership import apply_project
     from daecore.workspace.registry import load_registry, save_registry_unlocked
     from daecore.workspace.registry_changes import with_entry
+    from daecore.workspace.settings_writes import renew_heading
 
     if live.availability == 'available':
         save_registry_unlocked(with_entry(registry, replace(
@@ -377,6 +380,7 @@ def _finish_landed(record: dict, registry, live) -> ReattachRecovery:
     if descriptor.original_id != live.workspace_id:
         return ReattachRecovery('corrupt', 'workspace journal names a different project descriptor')
     apply_project(load_registry(), descriptor)
+    renew_heading(entry_from_payload(record['entry_preimage']), live)
     # Retire this exact journal while its writer lock is held. A slow
     # corpus build cannot later unlink another workspace's journal.
     reattach_journal_path().unlink(missing_ok=True)

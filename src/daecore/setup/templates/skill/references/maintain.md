@@ -48,16 +48,17 @@ retrying; continue with [diagnosis](diagnose.md) when the cause is unclear.
    matching passages and memory citations. Open files when the evidence is
    insufficient to decide what to keep.
 2. Propose the fewest ignore lines that cover the intended discovered files.
-   A declared file requires a change to its declaration.
+   A declared file requires a change to its declaration in `daecore.toml`.
 3. Test all the lines together with `daecore sources -w WORKSPACE --json --test-ignore '/drafts/'`,
    quoting each pattern and repeating `--test-ignore` for each line. In Git Bash,
    prefix the command with `MSYS_NO_PATHCONV=1` so a leading slash stays literal.
    Show the exact lines, the files
    they exclude and which of those files a memory cites. If any cited or
    unintended file is selected, narrow the lines and test again. Keep every cited file.
-4. Back up `daecore.toml`. Write the tested lines into the workspace's
-   ignore stanza only after the operator approves them. As in Git, a later line
-   overrides an earlier one, so append the lines after any `!` line they must
-   override. A `!` line cannot bring back a file whose folder is excluded: to keep
+4. Only after the operator approves the lines, save them with
+   `daecore sources -w WORKSPACE --json --ignore '/drafts/'`, repeating
+   `--ignore` for each line. It adds them after the lines the workspace has and
+   reports the files Daecore will no longer index. As in Git, a later line
+   overrides an earlier one. A `!` line cannot bring back a file whose folder is excluded: to keep
    one file of a folder, exclude the folder's contents (`/drafts/*`), not the
    folder. Search reflects the change after the next sync. Never delete a file.

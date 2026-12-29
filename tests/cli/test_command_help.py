@@ -73,4 +73,4 @@ def test_every_help_spelling_argparse_accepts_honours_all(capsys, spelling):
 def test_exit_codes_read_as_one_note_with_the_shared_codes_in_order():
     note = command_help.exit_note('sources')
     assert note == ('Exit codes: 0 nothing needs attention; 1 failed; 2 invalid usage; '
-                    '3 a source needs attention; 4 the report is incomplete; 130 cancelled')
+                    '3 a source needs attention; 4 the report is incomplete; 5 Daecore is off, so --ignore and --declare save nothing; 130 cancelled')

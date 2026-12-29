@@ -79,6 +79,7 @@ _DYNAMIC_SUFFIXES: Mapping[str, tuple[str, ...]] = {
     "setup": ("", "bootstrap", "accelerator", "guide", "check"),
     "add": ("", "preview"),
     "remove": ("", "preview"),
+    "sources": ("", "change"),
     "memory restore": ("", "preview"),
     "relocate": ("preview", "apply"),
     "uninstall": ("preview", "system"),
@@ -428,7 +429,11 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
         "resource": "heavy-io",
     },
     # Read-only surfaces.
-    "sources": _SAFE_READ,
+    "sources": {
+        "": _SAFE_READ,
+        # Saves lines in the settings file; the running service or the next sync applies them.
+        "change": {"claims": _READ_CLAIMS + _claims((Authority.CONFIGURATION, Effect.MUTATE))},
+    },
     # Not read-only despite its reporting framing: backup seals a recovery
     # artifact and appends its assurance receipt.
     "memory backup": {
@@ -1288,6 +1293,8 @@ def operation_type_for_cli(args: Any) -> str:
         return _cli_variant_type('setup', 'bootstrap')
     if _DYNAMIC_SUFFIXES.get(path) == ("", "preview"):
         return f"{base}.preview" if bool(getattr(args, "dry_run", False)) else base
+    if base == "daecore.cli.reports.sources":
+        return f"{base}.change" if getattr(args, "ignore", None) or getattr(args, "declare", None) else base
     if base == "daecore.cli.store.relocate":
         return f"{base}.preview" if bool(getattr(args, "dry_run", False)) else f"{base}.apply"
     if base == "daecore.cli.sync":

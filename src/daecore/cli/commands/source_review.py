@@ -58,10 +58,11 @@ def _render_suggested(workspace, dot) -> None:
         term.step('info', 'No files suggested for review', stream=sys.stdout)
     lines = [group['ignore_line'] for group in workspace['groups'] if group['ignore_line'] and not group['declaration']]
     if lines:
-        # One block, as written: it pastes into the workspace's ignore patterns in daecore.toml.
+        # As written, so a line can go to `--ignore` or into the workspace's ignore patterns in daecore.toml.
         _write('Suggested ignore patterns', 2)
         for line in lines:
             _write(json.dumps(line, ensure_ascii=False) + ',', 4)
+        term.paragraph('Save one with `daecore sources -w WORKSPACE --ignore LINE`', indent=2, copy=True, stream=sys.stdout)
 
 
 def _render_flagged(group, dot) -> None:

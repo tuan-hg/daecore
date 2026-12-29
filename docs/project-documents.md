@@ -102,8 +102,40 @@ for example `daecore sources -w your-project --test-ignore "/drafts/" --test-ign
 In Git Bash prefix the command with `MSYS_NO_PATHCONV=1` to keep the leading
 slashes. As in Git, a later pattern overrides an earlier one, but a `!`
 pattern cannot bring back a file whose folder is excluded: exclude the
-folder's contents (`/drafts/*`) instead of the folder. After saving the
-approved lines, run `daecore sync` to update search.
+folder's contents (`/drafts/*`) instead of the folder.
+
+To save a pattern, use `--ignore` in place of `--test-ignore`:
+
+```bash
+daecore sources -w your-project --ignore "/drafts/"
+```
+
+Daecore adds it to the workspace's settings in `daecore.toml` at once. It names
+the first files it will no longer index (`-v` names them all) and any of them
+that a saved memory cites.
+The files themselves stay where they are. With automatic sync on, Daecore
+updates search in the background. Otherwise run `daecore sync`. To undo the
+change, delete the line from `daecore.toml`.
+
+## Add files Daecore does not find by itself
+
+Plain text, logs, HTML and records such as CSV and JSON are indexed only when
+you declare them. Declare one file by its path:
+
+```bash
+daecore sources -w your-project --declare records/builds.csv
+```
+
+For a folder, also name the files to take, as `.gitignore` patterns relative to
+that folder. Repeat `--files` for more than one pattern, or use `--files "*"`
+for every file that Daecore can read:
+
+```bash
+daecore sources -w your-project --declare handbook --files "*.html"
+```
+
+Inside the workspace's folder you can leave out `-w`; the path then starts at
+your current folder.
 
 ## Stop indexing a folder
 

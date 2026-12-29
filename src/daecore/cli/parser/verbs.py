@@ -207,11 +207,18 @@ def _wire_versioning_verbs(sub):
     detail.add_argument('--review', action='store_true', help='Show suggested exclusions and their evidence')
     detail.add_argument('--test-ignore', action='append', metavar='LINE',
                         help='Preview one candidate ignore line per option without saving changes')
+    detail.add_argument('--ignore', action='append', metavar='LINE',
+                        help="Save one ignore line per option in the workspace's settings and show the files it leaves out")
+    detail.add_argument('--declare', metavar='PATH',
+                        help="Save a file or folder in the workspace's settings, for files Daecore does not find by itself. "
+                             'A folder needs --files')
     detail.add_argument('--path', help='Show the current rule for a file or folder and any recorded file state. '
                                        'Paths are relative to the current folder, or to the workspace root with -w')
     detail.add_argument('--all', action='store_true',
                         help='Show all recorded file decisions and unlisted folders; '
                              'requires -w WORKSPACE')
+    sources_p.add_argument('--files', action='append', metavar='LINE',
+                           help='With --declare, one pattern per option for the files to take from a folder, such as "*.html"')
     sources_p.add_argument('-v', '--verbose', action='store_true',
                            help="Also show source folders and connection details")
     sources_p.add_argument('--json', action='store_true', help=JSON_RESULT_HELP)

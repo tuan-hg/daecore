@@ -1,0 +1,1 @@
+Added `daecore sources --ignore` and `--declare`, which save an ignore pattern or a declared file or folder in the settings of a workspace and show which files that changes, so you no longer edit its section of `daecore.toml` by hand.

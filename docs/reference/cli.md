@@ -318,7 +318,7 @@ Exit codes: 0 success; 1 failed; 2 invalid usage; 4 some parts could not be read
 
 Show connected sources and which files each workspace includes
 
-Each workspace shows up to ten file or folder rows, with problems first. Use --review for the files behind each suggestion count, or --path to check a file or folder against the current rules.
+Each workspace shows up to ten file or folder rows, with problems first. Use --review for the files behind each suggestion count, or --path to check a file or folder against the current rules. --ignore and --declare save lines in daecore.toml at once; --test-ignore shows first what a line would change. Files on disk are untouched.
 
 | Argument | Meaning |
 |---|---|
@@ -326,8 +326,11 @@ Each workspace shows up to ten file or folder rows, with problems first. Use --r
 | `-w, --workspace WORKSPACE` | Workspace name or NAME@SUFFIX (default: all workspaces) |
 | `--review` | Show suggested exclusions and their evidence |
 | `--test-ignore LINE` | Preview one candidate ignore line per option without saving changes |
+| `--ignore LINE` | Save one ignore line per option in the workspace's settings and show the files it leaves out |
+| `--declare PATH` | Save a file or folder in the workspace's settings, for files Daecore does not find by itself. A folder needs --files |
 | `--path PATH` | Show the current rule for a file or folder and any recorded file state. Paths are relative to the current folder, or to the workspace root with -w |
 | `--all` | Show all recorded file decisions and unlisted folders; requires -w WORKSPACE |
+| `--files LINE` | With --declare, one pattern per option for the files to take from a folder, such as "*.html" |
 | `-v, --verbose` | Also show source folders and connection details |
 | `--json` | Emit a JSON result |
 
@@ -336,14 +339,14 @@ daecore sources
 ```
 
 ```bash
-daecore sources -w Atlas --all
-```
-
-```bash
 daecore sources --path notes/plan.md -v
 ```
 
-Exit codes: 0 nothing needs attention; 1 failed; 2 invalid usage; 3 a source needs attention; 4 the report is incomplete; 130 cancelled
+```bash
+daecore sources -w Atlas --ignore /drafts/
+```
+
+Exit codes: 0 nothing needs attention; 1 failed; 2 invalid usage; 3 a source needs attention; 4 the report is incomplete; 5 Daecore is off, so --ignore and --declare save nothing; 130 cancelled
 
 ## `daecore doctor`
 

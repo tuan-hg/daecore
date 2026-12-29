@@ -188,6 +188,10 @@ def cmd_sources(args) -> int:
     as_json = bool(getattr(args, 'json', False))
     asks_review = getattr(args, 'review', False) or getattr(args, 'test_ignore', None)
     try:
+        if getattr(args, 'files', None) and not getattr(args, 'declare', None):
+            raise SourceSelectionError('--files needs --declare PATH')
+        if getattr(args, 'ignore', None) or getattr(args, 'declare', None):
+            return _change(args, as_json)
         return _review(args, as_json) if asks_review else _report(args, as_json)
     except (SourceSelectionError, WorkspaceSelectorError) as exc:
         return _refused(str(exc), as_json, code='source_selection', exit_code=exit_codes.USAGE)
@@ -201,6 +205,23 @@ def _refused(reason: str, as_json: bool, *, exit_code: int, code: str | None = N
     else:
         term.step('fail', label or reason, detail=reason if label else None, stream=sys.stderr)
     return exit_code
+
+
+def _change(args, as_json: bool) -> int:
+    from .source_changes import render_change, save_change
+
+    try:
+        with nullcontext() if as_json else term.waiting('Checking files'):
+            change = save_change(args)
+    except (SourceSelectionError, WorkspaceSelectorError):
+        raise
+    except (OSError, ValueError) as exc:
+        return _refused(str(exc), as_json, code='settings_not_saved', label='Nothing was saved', exit_code=exit_codes.FAILED)
+    if as_json:
+        machine.emit_success(change.payload(), schema_version=SOURCES_SCHEMA_VERSION)
+    else:
+        render_change(change, verbose=bool(getattr(args, 'verbose', False)))
+    return exit_codes.OK
 
 
 def _review(args, as_json: bool) -> int:

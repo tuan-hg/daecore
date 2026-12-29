@@ -364,8 +364,13 @@ def test_review_reads_inbound_links_and_current_citations_at_report_time(source_
     assert cmd_sources(SimpleNamespace(workspace='Alpha', review=True, json=False)) == 0
     body, block = capsys.readouterr().out.split('Suggested ignore patterns')
     assert 'cited by a memory' in body
+    assert '--ignore LINE' in block
     assert '"/docs/index.md"' in block and '"/docs/rule.md"' in block
     assert 'note.md' not in block and '"/docs/"' not in block
+    # A saved line can be wider than the suggested ones, so it names the files a memory cites.
+    assert cmd_sources(SimpleNamespace(workspace='Alpha', ignore=['/docs/'], json=False)) == 0
+    shown = ' '.join(capsys.readouterr().out.split())
+    assert 'Daecore will no longer index 3 files' in shown and f'Saved memories cite 1 of these files — {path}' in shown
 
 
 @pytest.fixture

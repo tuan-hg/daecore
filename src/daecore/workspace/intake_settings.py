@@ -7,6 +7,8 @@ from dataclasses import dataclass, replace
 
 from daecore.exception_text import SINCE_REVIEW
 
+EVIDENCE_HINT = '# Evidence: daecore sources --workspace '
+
 
 @dataclass(frozen=True)
 class ReviewLines:
@@ -16,10 +18,10 @@ class ReviewLines:
 
     def block(self, workspace_id: str) -> str:
         return '\n'.join((f'# Document review, {self.day}', f'[workspace."{workspace_id}".ignore]',
-                          'patterns = [', *(f'    {_toml_string(p)},' for p in self.patterns), ']'))
+                          'patterns = [', *(f'    {toml_string(p)},' for p in self.patterns), ']'))
 
 
-def _toml_string(value: str) -> str:
+def toml_string(value: str) -> str:
     # Keep literal filenames legible while making control and bidi characters
     # valid TOML escapes. Terminal rendering must show exactly the saved bytes.
     return ''.join(c if c.isprintable() else f'\\u{ord(c):04x}' if ord(c) <= 0xffff else f'\\U{ord(c):08x}'
@@ -65,19 +67,19 @@ def with_workspace_section(payload: bytes, entry, registry, review: ReviewLines 
     return extended
 
 
-def _section(entry, registry, review: ReviewLines | None) -> str:
+def heading(entry, registry) -> tuple[str, str]:
+    """The comment above a workspace's section, which names its folder for a person who reads the file."""
     from daecore.workspace.scope import selector_argument
 
     label = json.dumps(f'{entry.display_name} — {entry.root_path}', ensure_ascii=False)[1:-1].replace('\x7f', '\\u007f')
     selector = selector_argument(entry, registry)
     if any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in selector):
         selector = entry.workspace_id
-    lines = [
-        '',
-        f'# {label}',
-        f'# Evidence: daecore sources --workspace {selector}',
-        f'[workspace."{entry.workspace_id}"]',
-    ]
+    return f'# {label}', f'{EVIDENCE_HINT}{selector}'
+
+
+def _section(entry, registry, review: ReviewLines | None) -> str:
+    lines = ['', *heading(entry, registry), f'[workspace."{entry.workspace_id}"]']
     if review:
         lines += ['', review.block(entry.workspace_id)]
     return '\n'.join(lines) + '\n'
@@ -109,10 +111,13 @@ def perform_workspace_intake(plan):
 
 
 __all__ = [
+    'EVIDENCE_HINT',
     'ReviewLines',
+    'heading',
     'perform_workspace_intake',
     'prospective_workspace_policy',
     'settings_change',
     'settings_sha256',
+    'toml_string',
     'with_workspace_section',
 ]

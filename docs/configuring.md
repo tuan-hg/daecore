@@ -27,6 +27,11 @@ Let setup create the starting file, and keep its `schema_version` line unchanged
 section instead of inventing an ID: every registered workspace, including a
 disabled one, needs exactly one matching section.
 
+`daecore sources -w NAME --ignore LINE` and `--declare PATH` add an ignore
+pattern or a declared source to that section, so you do not have to find it.
+They change nothing else in the file.
+[Leave files out](project-documents.md#leave-files-out) shows both.
+
 Commands normally take the workspace name shown by `daecore sources`, or the
 qualified `NAME@SUFFIX` it prints when names collide. Inside the settings file,
 sections use the stable workspace ID assigned by `add`.
