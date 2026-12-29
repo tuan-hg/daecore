@@ -16,7 +16,7 @@ from daecore.memory.records.origin_rights import recorded_time
 from daecore.request_deadline import check_read_budget
 from daecore.server.reads.attribution import read_creators
 
-from ._exact_documents import document_match, document_rows
+from ._exact_documents import document_match, document_rows, documents_holding
 from ._exact_population import (
     MemoryColumns,
     MemoryPopulation,
@@ -193,12 +193,13 @@ class DocumentLane:
         self.snapshot, self.request, self.selection = snapshot, request, selection
         self.matcher, self.calendar = matcher, calendar
         self.link_read = snapshot.link_read(request.where, selection, counting='link_counts' in request.include)
+        self.holding = documents_holding(snapshot, request.where)
 
     def fetch(self, after, size):
         return document_rows(
             self.snapshot, self.selection, self.request.where, order=self.request.direction,
             after=(after.sort_at, after.id) if after else None, limit=size, calendar=self.calendar,
-            number=self.request.by,
+            number=self.request.by, holding=self.holding,
         )
 
     def project(self, rows):

@@ -36,13 +36,15 @@ _GROUP_SQL = {'id_prefix': f"'{DOCUMENT}'", 'state': "'current'", 'origin_worksp
               'format': 'd.format', 'size': 'd.size'}
 
 
-def _documents_sql(snapshot, selection, filters: Filters, *, count_passages: bool) -> tuple[str, list[str], list[Any]]:
+def _documents_sql(snapshot, selection, filters: Filters, *, count_passages: bool,
+                   holding: tuple[str, tuple, bool] | None) -> tuple[str, list[str], list[Any]]:
     """The documents the reader may see as the relation ``d``, the conditions they meet and their parameters.
 
     The same path in two selected workspaces is two documents. A mirrored
     file an import already represents is not one: it belongs to its source.
     ``count_passages`` adds how many passages each was cut into, which a
-    condition on that number adds by itself.
+    condition on that number adds by itself, and ``holding`` is the condition
+    of :func:`documents_holding`.
     """
     conn = snapshot.searcher.conn
     count_passages = count_passages or filters.passages is not None
@@ -55,6 +57,12 @@ def _documents_sql(snapshot, selection, filters: Filters, *, count_passages: boo
         admitted += (f" AND documents.workspace_id IN ({','.join('?' for _ in selection.workspace_ids)}) "
                      'AND documents.source_path = ?')
         params.extend((*selection.workspace_ids, filters.source_path))
+    few = filters.source_path is not None
+    if holding is not None:
+        condition, condition_params, named = holding
+        admitted += f' AND {condition}'
+        params.extend(condition_params)
+        few = few or named
     if filters.dated is not None:
         clauses.append(dated_sql('d') if filters.dated else f"NOT ({dated_sql('d')})")
     if filters.recorded is not None:
@@ -81,11 +89,11 @@ def _documents_sql(snapshot, selection, filters: Filters, *, count_passages: boo
         clauses.append(clause)
         params.extend(clause_params)
     # The passages search cut the file into, counted as a passage selection counts them: once for all files in the
-    # order their index keeps them, or for the one named.
+    # order their index keeps them, or for each of a few.
     passages, counted = '', ''
     if count_passages:
         live = "p.memory_id IS NULL AND p.invalid_at IS NULL AND p.corpus_state = 'live'"
-        if filters.source_path is not None:
+        if few:
             passages = (f'(SELECT COUNT(*) FROM chunks p WHERE p.workspace_id = documents.workspace_id '
                         f'AND p.source_path = documents.source_path AND {live}) AS passages, ')
         else:
@@ -102,14 +110,15 @@ def _documents_sql(snapshot, selection, filters: Filters, *, count_passages: boo
 
 def document_rows(snapshot, selection, filters: Filters, *, order: str = 'oldest_first',
                   after: tuple[str, str] | None = None, limit: int | None = None,
-                  calendar: Calendar = UTC_CALENDAR, count_passages: bool = False, number: str | None = None):
+                  calendar: Calendar = UTC_CALENDAR, count_passages: bool = False, number: str | None = None,
+                  holding: tuple[str, tuple, bool] | None = None):
     """Ordered rows of the selected documents (see :func:`_documents_sql`), without their text.
 
     ``number`` orders them by their size or their passages, equal numbers by id, in place of their date.
     """
     conn = snapshot.searcher.conn
     relation, clauses, params = _documents_sql(snapshot, selection, filters,
-                                               count_passages=count_passages or number == 'passages')
+                                               count_passages=count_passages or number == 'passages', holding=holding)
     descending = order == 'newest_first'
     direction = 'DESC' if descending else 'ASC'
     key = sort_key_sql('d', descending=descending, calendar=calendar) if number is None else f"printf('%020d', d.{number})"
@@ -123,6 +132,11 @@ def document_rows(snapshot, selection, filters: Filters, *, order: str = 'oldest
         params.append(limit)
     with day_placement(conn, calendar):
         return conn.execute(sql, params).fetchall()
+
+
+def documents_holding(snapshot, filters: Filters) -> tuple[str, tuple, bool] | None:
+    """The condition on a document whose text can hold the words asked for, or None to look at each. Its text decides."""
+    return snapshot.searcher.documents_holding(filters.query) if filters.query is not None else None
 
 
 def linked_document(row) -> LinkedDocument:
@@ -153,7 +167,8 @@ def document_match(conn, row, *, matcher, query, link_read=None) -> ExactMatch |
 
 def _stored_groups(snapshot, selection, filters: Filters, dimensions: tuple[str, ...], *, dates, measured) -> dict[str, Any]:
     """The count of a selection that stored facts decide, taken in SQL without reading a document."""
-    relation, clauses, params = _documents_sql(snapshot, selection, filters, count_passages=measured == 'passages')
+    relation, clauses, params = _documents_sql(snapshot, selection, filters, count_passages=measured == 'passages',
+                                               holding=None)
     values = {**_GROUP_SQL, **(dict.fromkeys(DATE_DIMENSIONS, dates.sql('d')) if dates is not None else {})}
     selected = [values.get(dimension, f"'{INAPPLICABLE}'") for dimension in dimensions]
     selected.append(f'd.{measured}' if measured else 'NULL')
@@ -197,7 +212,8 @@ def count_documents(snapshot, selection, filters: Filters, dimensions: tuple[str
     link_dims = tuple(dimension for dimension in dimensions if dimension in LINK_GROUPS)
     plain_dims = [dimension for dimension in dimensions if dimension not in link_dims]
     folds = reports.stored_folds(dates)
-    for row in document_rows(snapshot, selection, filters, count_passages=measured == 'passages'):
+    for row in document_rows(snapshot, selection, filters, count_passages=measured == 'passages',
+                             holding=documents_holding(snapshot, filters)):
         check_read_budget()
         # A file's text is read only when words need it.
         if filters.query is not None and document_match(conn, row, matcher=matcher, query=filters.query) is None:

@@ -103,22 +103,33 @@ def matching(connection, queries, *, owner=None):
     return reader.matching(terms, native.BLOCK_ROWS)
 
 
+def _word_groups(query):
+    """The index words of each alternative of a compiled predicate, or None when one has no safe word."""
+    # A text that holds one of the predicate's whole words holds every word the index cut it into.
+    groups = [[part for word in group for part in storage.split_word(word)] for group in query.candidate_groups]
+    return groups if all(groups) else None
+
+
+def _frequencies(conn, groups):
+    """How many texts hold each word; one that none holds is absent."""
+    unique = list(dict.fromkeys(word for group in groups for word in group))
+    return dict(conn.execute('SELECT term,documents FROM lexical_terms '
+                             'WHERE term IN (SELECT value FROM json_each(?))', (json.dumps(unique),)))
+
+
 def matching_query(connection, query, *, owner=None):
     """Candidate atoms for a compiled predicate, or None when no safe word narrows it.
 
     Intersect the rarest components first, then union the alternatives. This
     changes posting work, never chronological result order.
     """
-    # A text that holds one of the predicate's whole words holds every word the index cut it into.
-    groups = [[part for word in group for part in storage.split_word(word)] for group in query.candidate_groups]
-    if any(not group for group in groups):
+    groups = _word_groups(query)
+    if groups is None:
         return None
     conn = connection()
     # Also installs the read-only SQL membership table on this provider.
     storage.tokenizer(conn)
-    unique = list(dict.fromkeys(word for group in groups for word in group))
-    frequencies = dict(conn.execute('SELECT term,documents FROM lexical_terms '
-                                   'WHERE term IN (SELECT value FROM json_each(?))', (json.dumps(unique),)))
+    frequencies = _frequencies(conn, groups)
     reader, _, _ = _reader(connection, owner)
     result: dict[int, np.ndarray] = {}
     for group in groups:
@@ -139,6 +150,59 @@ def matching_query(connection, query, *, owner=None):
         for block, bits in (blocks or {}).items():
             result[block] = result[block] | bits if block in result else bits
     return [(block, bits.tobytes()) for block, bits in sorted(result.items())]
+
+
+# Files whose passages hold a word in at most this many texts are looked up; past it, every file is asked whether
+# its passages hold the word, which costs about as much.
+_NAMING_TEXTS = 20_000
+
+
+def documents_holding(connection, query, *, owner=None):
+    """The condition a ``documents`` row meets when its whole text can hold a compiled predicate, its parameters and
+    whether it names few files; None when a part of the predicate has no safe word.
+
+    A file's words can lie in different passages, so each word finds its files by itself, in its passages or among
+    the words of the file that none of them holds.
+    """
+    groups = _word_groups(query)
+    if groups is None:
+        return None
+    conn = connection()
+    # Also installs the read-only SQL membership table on this provider.
+    storage.tokenizer(conn)
+    frequencies = _frequencies(conn, groups)
+    reader, _, _ = _reader(connection, owner)
+    named, clauses, params, few = set(), [], [], True
+
+    def matches(word):
+        return match_parameter(reader.matching([word], native.BLOCK_ROWS)) if frequencies.get(word, 0) else b''
+
+    def files(word):
+        return {str(row[0]) for row in conn.execute(
+            'SELECT d.id FROM daecore_matches(?) m CROSS JOIN search_occurrences o ON o.atom_id=m.atom_id '
+            'CROSS JOIN chunks p ON p.id=o.id CROSS JOIN documents d '
+            'ON d.workspace_id=p.workspace_id AND d.source_path=p.source_path WHERE p.memory_id IS NULL '
+            'UNION SELECT document_id FROM document_loose_words WHERE word=?', (matches(word), word))}
+
+    for group in groups:
+        rarest, *others = sorted(set(group), key=lambda word: (frequencies.get(word, 0), word))
+        if frequencies.get(rarest, 0) > _NAMING_TEXTS:
+            # One word is enough to pass over most files; the text of each that is left decides.
+            clauses.append('(documents.source_uid_bytes IN (SELECT o.source_uid_bytes FROM daecore_matches(?) m '
+                           'CROSS JOIN search_occurrences o ON o.atom_id=m.atom_id WHERE o.memory_id IS NULL) '
+                           'OR documents.id IN (SELECT document_id FROM document_loose_words WHERE word=?))')
+            params.extend((matches(rarest), rarest))
+            few = False
+            continue
+        held = files(rarest)
+        for word in others:
+            if held and frequencies.get(word, 0) <= _NAMING_TEXTS:
+                held &= files(word)
+        named |= held
+    if named or not clauses:
+        clauses.append('documents.id IN (SELECT value FROM json_each(?))')
+        params.append(json.dumps(sorted(named)))
+    return f"({' OR '.join(clauses)})", tuple(params), few
 
 
 def match_parameter(masks):

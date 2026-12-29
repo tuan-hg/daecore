@@ -201,27 +201,29 @@ def test_documents_take_their_place_in_date_order_among_memory_across_pages(serv
     assert ranged['totals']['doc_'] == 5
 
 
-def test_a_word_in_a_late_file_is_reached_by_following_the_cursor(served):
-    """Each page confirms a bounded number of files; a page that found nothing yet says to continue."""
+def test_a_phrase_in_a_late_file_is_reached_at_once_or_by_following_the_cursor(served):
+    """Words that few files hold name those files. A phrase whose words every file holds is confirmed a bounded
+    number of files a page, and a page that found nothing yet says to continue."""
     with closing(connections.open_db(served.base)) as conn:
         for index in range(230):
             _write(conn, WS, f'many/{index:03}.md', f'# File {index}\n\nOrdinary words only.\n')
-        _write(conn, WS, 'many/last.md', '# Last\n\nThe sought phrase sits here.\n')
+        _write(conn, WS, 'many/last.md', '# Last\n\nThe sought words only, ordinary here.\n')
         conn.commit()
-    where = {**DOCUMENTS, 'contains': 'sought phrase', 'match': 'phrase'}
-    found, cursor, pages = [], None, 0
-    while True:
-        page = rendered(served.browse(query={'where': where, 'include': ['totals']}, workspaces=['test'],
-                                      **({'cursor': cursor} if cursor else {})))
-        assert page['totals']['doc_'] == 1
-        found += [item['source_path'] for item in page.get('items', [])]
-        pages += 1
-        cursor = page.get('cursor')
-        if not cursor:
-            break
-        assert pages < 10
-    assert found == ['many/last.md'] and pages > 1
-    assert _counted(served, where)['totals']['doc_'] == 1
+
+    def walk(where):
+        found, cursor, pages = [], None, 0
+        while pages == 0 or cursor:
+            page = rendered(served.browse(query={'where': where, 'include': ['totals']}, workspaces=['test'],
+                                          **({'cursor': cursor} if cursor else {})))
+            assert page['totals']['doc_'] == 1
+            found += [item['source_path'] for item in page.get('items', [])]
+            pages, cursor = pages + 1, page.get('cursor')
+            assert pages < 10
+        assert found == ['many/last.md'] and _counted(served, where)['totals']['doc_'] == 1
+        return pages
+
+    assert walk({**DOCUMENTS, 'contains': 'sought words', 'match': 'phrase'}) == 1
+    assert walk({**DOCUMENTS, 'contains': 'only ordinary', 'match': 'phrase'}) > 1
 
 
 def test_a_document_is_dated_by_the_rule_that_dates_its_passages(served):

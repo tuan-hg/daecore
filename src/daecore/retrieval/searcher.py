@@ -304,9 +304,18 @@ class SemanticSearcher:
         """Native candidate membership inside this reader's current snapshot."""
         from daecore.retrieval.lexical import match_parameter, matching_query
 
-        local = self._query_connections
-        blocks = matching_query(lambda: self.conn, query, owner=getattr(local, 'dense_owner', None))
+        blocks = matching_query(lambda: self.conn, query, owner=self._reading_owner)
         return None if blocks is None else match_parameter(blocks)
+
+    def documents_holding(self, query) -> tuple[str, tuple, bool] | None:
+        """The condition on a file whose whole text can hold ``query`` (see ``lexical.documents_holding``)."""
+        from daecore.retrieval.lexical import documents_holding
+
+        return documents_holding(lambda: self.conn, query, owner=self._reading_owner)
+
+    @property
+    def _reading_owner(self):
+        return getattr(self._query_connections, 'dense_owner', None)
 
     def _open_query_reader(self):
         connection = connections.open_db_readonly(self.resolved_db_path, allow_wal=True)
