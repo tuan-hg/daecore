@@ -16,6 +16,7 @@ import pytest
 from daecore import file_read
 from daecore.documents import import_markdown
 from daecore.input_budget import DocumentLimitExceeded, TimeLimitExceeded
+from daecore.memory import native_import
 from daecore.memory.consent import consent_state
 from daecore.memory.native_import import refresh_consented_native_memory_sources
 from daecore.server.watch import native_sync
@@ -233,6 +234,34 @@ def test_a_failure_that_lasts_is_retried_after_a_growing_delay(tmp_path, monkeyp
 
     # Five minutes, doubling up to a day: eight retries on the first day, then one a day.
     assert waits == [0.0, 300.0, 600.0, 1200.0, 2400.0, 4800.0, 9600.0, 19200.0, 38400.0, 76800.0, DAY, DAY]
+
+
+def test_a_scan_that_fails_is_reported_until_one_finishes(tmp_path, monkeypatch):
+    """The sources already connected still sync, so only this report says that new folders go unseen."""
+    home = _wire_home(monkeypatch, tmp_path)
+    (_memory_folder(home) / 'feedback_rules.md').write_text('A stable rule.', encoding='utf-8')
+    cfg = _config(tmp_path)
+    _connect(home)
+    looked = native_import.discover_native_memory_sources
+    fail = True
+
+    def look(*args, **kwargs):
+        if fail:
+            raise PermissionError(13, 'Access is denied', 'projects')
+        return looked(*args, **kwargs)
+
+    monkeypatch.setattr(native_import, 'discover_native_memory_sources', look)
+
+    sync, waits = _daily_loop(monkeypatch, cfg, stop_at=2)
+
+    assert waits == [0.0, native_sync.NATIVE_DISCOVERY_RETRY_SECONDS]
+    [failure], count = sync.sync_failures()
+    assert count == 1 and failure.startswith('agent memory folders could not be looked for: ')
+    assert next(iter(consent_state().values()))['lifecycle'] == 'current'
+
+    fail = False
+    assert sync.synchronize(cfg, startup=False) is True
+    assert sync.sync_failures() == ([], 0)
 
 
 def test_a_finished_pass_starts_the_delay_again(tmp_path, monkeypatch):

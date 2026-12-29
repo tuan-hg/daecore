@@ -17,6 +17,7 @@ from typing import Any
 
 from daecore import exception_text
 from daecore._atomic_file import atomic_write_bytes
+from daecore.file_replace import read_while_replaced
 from daecore.paths import home
 from daecore.sync.discovered_source import DiscoveredNativeSource
 from daecore.sync.scan_rows import NativeDiscoveryError, ScanContext, scanned_rows
@@ -26,6 +27,10 @@ DISCOVERY_SCHEMA_VERSION = 3
 DISCOVERY_FILENAME = 'native-discovery.json'
 FULL_DISCOVERY_INTERVAL_SECONDS = 24 * 60 * 60
 _DISCOVERY_WRITE_LOCK = threading.RLock()
+
+
+class DamagedDiscoveryError(NativeDiscoveryError):
+    """The scan record holds what no scan could have written. It keeps no decision, so a full scan replaces it."""
 
 
 @dataclass(frozen=True)
@@ -39,7 +44,7 @@ def discovery_path() -> Path:
 
 
 def read_native_discovery() -> tuple[DiscoveredNativeSource, ...]:
-    """Read persisted discovery. Missing or another version's state is empty; corrupt state fails."""
+    """Read persisted discovery. Missing or another version's state is empty; damaged state fails."""
     return read_native_discovery_state().sources
 
 
@@ -47,14 +52,26 @@ def read_native_discovery_state() -> NativeDiscoveryState:
     """Read sources and the durable full-catalog discovery watermark."""
     path = discovery_path()
     try:
-        return _parsed(json.loads(path.read_text(encoding='utf-8')))
+        raw = read_while_replaced(path)
     except FileNotFoundError:
         return NativeDiscoveryState()
     except OSError as exc:
         raise NativeDiscoveryError(
-            f'native discovery is unreadable at {path}: {exception_text.reason(exc)}') from exc
+            f'the agent memory scan record cannot be read at {path}: {exception_text.reason(exc)}') from exc
+    try:
+        return _parsed(json.loads(raw.decode('utf-8')))
     except (TypeError, ValueError, RecursionError) as exc:
-        raise NativeDiscoveryError(f'native discovery is unreadable at {path}: {exc}') from exc
+        raise DamagedDiscoveryError(
+            f'the agent memory scan record is damaged at {path}: {exc}', repair='daecore sync') from exc
+
+
+def _state_to_update(*, complete_scan: bool) -> NativeDiscoveryState:
+    try:
+        return read_native_discovery_state()
+    except DamagedDiscoveryError:
+        if complete_scan:
+            return NativeDiscoveryState()
+        raise
 
 
 def _parsed(payload: object) -> NativeDiscoveryState:
@@ -109,7 +126,7 @@ def persist_native_discovery(
 
     def compared() -> tuple[NativeDiscoveryState, NativeDiscoveryState]:
         """The record as saved, and as this scan leaves it."""
-        saved, now = read_native_discovery_state(), utc_now().isoformat()
+        saved, now = _state_to_update(complete_scan=complete_scan), utc_now().isoformat()
         rows = scanned_rows(folders, ScanContext(
             complete_scan, consent_state(), saved.sources, now, names=workspace_display or {}))
         dated = complete_scan and (touch_unchanged or saved.last_complete_scan_at is None or rows != saved.sources)
@@ -173,10 +190,11 @@ def _write(state: NativeDiscoveryState) -> None:
     }
     encoded = (json.dumps(payload, sort_keys=True, separators=(',', ':')) + '\n').encode('utf-8')
     if not atomic_write_bytes(path, encoded):
-        raise NativeDiscoveryError(f'could not persist native discovery at {path}')
+        raise NativeDiscoveryError(f'could not save the agent memory scan record at {path}')
 
 
 __all__ = [
+    'DamagedDiscoveryError',
     'DISCOVERY_FILENAME',
     'DISCOVERY_SCHEMA_VERSION',
     'FULL_DISCOVERY_INTERVAL_SECONDS',

@@ -239,6 +239,7 @@ PUBLIC_MODULES = {
         'daecore.memory.native_folders',
         'daecore.memory.native_import',
         'daecore.memory.native_providers',
+        'daecore.memory.native_state',
         'daecore.memory.policy',
         'daecore.memory.projection_convergence',
         'daecore.memory.projection_outbox',

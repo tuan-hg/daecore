@@ -134,7 +134,8 @@ class NativeSync:
         self._findings.record_failures((problem,), turn, full=False)
         event_log.update_failed(str(abs_path), str(failure))
 
-    def _take_in(self, report, sources, judged: set[Path] | None, turn: int, *, full: bool) -> bool | None:
+    def _take_in(self, report, sources, judged: set[Path] | None, turn: int, *, full: bool,
+                 scan_problems: tuple[ImportProblem, ...] = ()) -> bool | None:
         """Record what an import found and disconnect the sources that are gone. The answer is whether every
         disconnection is finished: False asks for a retry, None waits for its turn."""
         self._findings.record_refusals(report.skipped, judged, turn)
@@ -142,8 +143,8 @@ class NativeSync:
             self._on_pending_removal([item for item in sources if item.path in report.pending_removal_sources])
         retired, not_disconnected = self._retire_sources(report.gone_sources)
         # Published once the pass is over, so what it could not do lands together.
-        self._findings.record_failures((*report.failures, *not_disconnected), turn, full=full and retired is not None,
-                                       cleared=report.cleared)
+        self._findings.record_failures((*scan_problems, *report.failures, *not_disconnected), turn,
+                                       full=full and retired is not None, cleared=report.cleared)
         return retired
 
     def _retire_sources(self, gone) -> tuple[bool | None, tuple[ImportProblem, ...]]:
@@ -211,13 +212,15 @@ class NativeSync:
             self._stopping.wait(0.5)
         raise RuntimeError('native memory synchronization stopped with the daemon')
 
-    def sync_sources(self, config: Config, sources, *, startup: bool = True) -> bool:
-        """Return whether the next pass can wait for its regular schedule, even if a user decision is pending."""
+    def sync_sources(self, config: Config, sources, *, startup: bool = True,
+                     scan_problems: tuple[ImportProblem, ...] = ()) -> bool:
+        """Return whether the next pass can wait for its regular schedule, even if a user decision is pending.
+        ``scan_problems`` is why this pass could not look for folders, reported with what its import finds."""
         turn = self._findings.turn()
         if not sources:
             self._findings.record_refusals((), None, turn)
             retired, not_disconnected = self._retire_sources(())
-            self._findings.record_failures(not_disconnected, turn, full=retired is not None)
+            self._findings.record_failures((*scan_problems, *not_disconnected), turn, full=retired is not None)
             return bool(retired)
         started = time.perf_counter()
         try:
@@ -231,7 +234,7 @@ class NativeSync:
         except Exception as e:  # noqa: BLE001 - a failed sync is reported and recorded, never fatal
             stderr_note(f"daecore: native memory startup sync skipped ({e})")
             self._findings.record_failures(
-                (_problem(f'agent memory sync: {exception_text.reason(e)}'),), turn, full=True)
+                (*scan_problems, _problem(f'agent memory sync: {exception_text.reason(e)}')), turn, full=True)
             event_log.update_failed('native-memory', str(e))
             return False
         _log_import(report, 'native-memory', started, startup=startup)
@@ -243,7 +246,8 @@ class NativeSync:
             )
         # A pass judged every file only when it could read every source.
         complete = all(source.readable and source.scan_complete for source in sources)
-        retired = self._take_in(report, sources, None if complete else _listed_files(sources), turn, full=True)
+        retired = self._take_in(report, sources, None if complete else _listed_files(sources), turn, full=True,
+                                scan_problems=scan_problems)
         if not retired or report.retry_helps:
             return False
         if not report.failures:
@@ -257,7 +261,7 @@ class NativeSync:
             return False
         from daecore.sync.full_scan import FullScan
 
-        scan = FullScan(admission=_scan_admission)
+        scan, scan_problems = FullScan(admission=_scan_admission), ()
         try:
             from daecore.memory.native_import import refresh_consented_native_memory_sources
 
@@ -269,11 +273,12 @@ class NativeSync:
                 return None
         except Exception as exc:  # noqa: BLE001 - catch-up still runs from persisted consent
             stderr_note(f'daecore: native memory discovery skipped ({exc})')
+            scan_problems = (_problem(f'agent memory folders could not be looked for: {exception_text.reason(exc)}'),)
             sources = self._connected_sources()
         if sources is None:
             # With no source inventory there is nothing to judge; the pass failed.
             return False
-        can_wait = self.sync_sources(config, sources, startup=startup)
+        can_wait = self.sync_sources(config, sources, startup=startup, scan_problems=scan_problems)
         if startup:
             self._record_scan(sources)
             return can_wait
