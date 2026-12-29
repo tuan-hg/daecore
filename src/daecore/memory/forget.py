@@ -10,7 +10,6 @@ from __future__ import annotations
 import os
 import re
 import secrets
-import threading
 import time
 from collections.abc import Callable, Iterable
 from contextlib import ExitStack, closing, contextmanager, nullcontext
@@ -29,7 +28,6 @@ from daecore.memory.canonical.erasure_ledger import (
     ErasureRequest,
     ErasureRequestCollisionError,
     daecore_home_for,
-    erasure_admission,
     erasure_ledger_path,
 )
 from daecore.memory.erasure_selection import ForgetError, ForgetPlan
@@ -38,13 +36,6 @@ from daecore.time_utils import utc_now
 
 if TYPE_CHECKING:
     from daecore.memory.store import MemoryStore
-
-_watermark_lock = threading.Lock()
-_watermark_cache: dict[
-    str,
-    tuple[tuple[tuple[int, int, int], ...], datetime | None, bool],
-] = {}
-
 
 class ForgetSweepPartialError(ForgetError):
     """Some due requests committed before another request failed."""
@@ -121,23 +112,6 @@ def due_forget_mutation_unit():
     with yield_operation_admission():
         with background_mutation_unit('due-forget-sweep') as admitted:
             yield admitted
-
-
-def _ledger_stamp(path: Path) -> tuple[tuple[int, int, int], ...]:
-    stamp: list[tuple[int, int, int]] = []
-    for candidate in (path, Path(str(path) + '-wal')):
-        try:
-            stat = candidate.stat()
-        except FileNotFoundError:
-            stamp.append((0, 0, 0))
-        else:
-            stamp.append((int(stat.st_ino), int(stat.st_size), int(stat.st_mtime_ns)))
-    return tuple(stamp)
-
-
-def _invalidate_watermark(config) -> None:
-    with _watermark_lock:
-        _watermark_cache.pop(str(erasure_ledger_path(_home(config))), None)
 
 
 def _record_request_error(authority, request_id: str, exc: Exception) -> None:
@@ -261,7 +235,6 @@ def schedule_forget(
                     except ErasureRequestCollisionError:
                         continue
                     else:
-                        _invalidate_watermark(config)
                         return request
                 raise ForgetError(
                     'could not mint a unique forget request id; retry'
@@ -350,7 +323,6 @@ def undo_forget(
     try:
         with _open_authority(config) as authority:
             request = authority.undo_request(_resolve_request(authority, request_id), at=at)
-        _invalidate_watermark(config)
         return request
     except ErasureAuthorityError as exc:
         raise ForgetError(str(exc)) from exc
@@ -372,46 +344,20 @@ def unresolved_forget_requests(config) -> tuple[Any, ...]:
         return tuple(authority.requests())
 
 
+def _work_is_due(authority: ErasureAuthority, at: datetime) -> bool:
+    """Whether a forget has started or reached its time, or an undo is unfinished."""
+    return bool(authority.pending_cancellations()) or any(
+        request.status == 'executing' or request.execute_after <= at for request in authority.requests())
+
+
 def forget_watermark(config, *, now: datetime | None = None) -> bool:
     """Whether encrypted state proves work is due now."""
 
     if not file_probe.path_exists(erasure_ledger_path(_home(config))):
         return False
-    at = now or _utc_now()
-    path = erasure_ledger_path(_home(config))
-    stamp = _ledger_stamp(path)
-    with _watermark_lock:
-        cached = _watermark_cache.get(str(path))
-    if cached is not None and cached[0] == stamp:
-        _cached_stamp, next_deadline, executing = cached
-        return executing or (
-            next_deadline is not None and next_deadline <= at
-        )
     try:
         with ErasureAuthority.open(_home(config), key_config=config, read_only=True) as authority:
-            # Opening or closing SQLite readers can change WAL bookkeeping.
-            # Bind the observation while this reader remains open, so its own
-            # lifetime is not mistaken for a newly requested erasure.
-            observed_stamp = _ledger_stamp(path)
-            requests = authority.requests()
-            executing = bool(authority.pending_cancellations()) or any(request.status == 'executing' for request in requests)
-            deadlines = [
-                request.execute_after
-                for request in requests
-                if request.status == 'pending'
-            ]
-            next_deadline = min(deadlines) if deadlines else None
-            if _ledger_stamp(path) != observed_stamp:
-                # A concurrent authority write invalidates this observation.
-                # Never label stale rows with a newer ledger stamp.
-                return True
-        with _watermark_lock:
-            _watermark_cache[str(path)] = (
-                observed_stamp, next_deadline, executing,
-            )
-        return executing or (
-            next_deadline is not None and next_deadline <= at
-        )
+            return _work_is_due(authority, now or _utc_now())
     except ErasureAuthorityError as exc:
         raise ForgetError(str(exc)) from exc
 
@@ -422,18 +368,21 @@ def erasure_convergence_required(
     store: MemoryStore | None,
     now: datetime | None = None,
 ) -> bool:
-    """Whether a live store needs mutation before it may escape."""
+    """Whether a live store needs mutation before it may escape.
+
+    Every call reads the requests and the generation from the ledger itself. The store's reader spares only
+    the full check of a ledger that has not changed since.
+    """
 
     floor = store.database.erasure_generation_floor() if store is not None else 0
-    if forget_watermark(config, now=now):
-        return True
+    if floor == 0 and not file_probe.path_exists(erasure_ledger_path(_home(config))):
+        return False
     try:
-        snapshot = erasure_admission(
-            _home(config), generation_floor=floor, key_config=config,
-        )
+        with (store.database.ledger.read(_home(config), key_config=config) if store is not None
+              else ErasureAuthority.open(_home(config), key_config=config, read_only=True)) as authority:
+            return _work_is_due(authority, now or _utc_now()) or authority.generation_from(floor) > floor
     except ErasureAuthorityError as exc:
         raise ForgetError(str(exc)) from exc
-    return snapshot.generation > floor
 
 
 def execute_due_forgets(
@@ -567,7 +516,6 @@ def _execute_forgets(config, *, now: datetime | None = None, store: MemoryStore 
                         if approvals is not None:
                             raise
                         _record_request_error(authority, request.request_id, exc)
-                        _invalidate_watermark(config)
                         if first_error is None:
                             first_error = exc
                         continue
@@ -579,9 +527,7 @@ def _execute_forgets(config, *, now: datetime | None = None, store: MemoryStore 
                         # retryable housekeeping, not grounds to expose a
                         # deleted incarnation or wedge every unrelated read.
                         _record_request_error(authority, request.request_id, exc)
-                        _invalidate_watermark(config)
                         continue
-                    _invalidate_watermark(config)
                     results.append(
                         ForgetExecutionResult(
                             request_id=request.request_id,
@@ -657,7 +603,6 @@ def reconcile_erasure_publication(
                 for identity in authority.pending_cancellations():
                     decision = authority.exclusions().cancellations[identity]
                     authority.complete_cancellation(identity, at=max(_utc_now(), parse_time(decision.canceled_at)))
-                _invalidate_watermark(config)
                 return counts.records_deleted
     finally:
         if owned_store:

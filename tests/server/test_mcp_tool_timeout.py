@@ -995,7 +995,6 @@ def test_guard_rechecks_active_filesystems_on_every_tool_operation(
 
     monkeypatch.setattr(serving_context(), 'config', lambda: config)
     monkeypatch.setattr('daecore.paths.home', lambda: system_home)
-    monkeypatch.setattr('daecore.memory.forget.forget_watermark', lambda _config, **_kwargs: False)
     monkeypatch.setattr(serving_context(), 'memory_store', lambda **_kwargs: memory_store_stub())
 
     def guard(checked):

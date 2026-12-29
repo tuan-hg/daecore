@@ -1,6 +1,7 @@
 """Encrypted erasure authority: exact incarnations and rollback fencing."""
 from __future__ import annotations
 
+import os
 import shutil
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -15,13 +16,14 @@ from daecore.memory.canonical.erasure_ledger import (
     ErasureAuthorityError,
     ErasureRequest,
     ErasureTarget,
+    LedgerReader,
     erasure_admission,
     erasure_ledger_path,
     identity_fingerprint,
     marker_fingerprint,
     validate_existing_erasure_authority,
 )
-from tests._helpers.erasure import seal_erasure
+from tests._helpers.erasure import full_ledger_checks, seal_erasure
 from tests._helpers.evidence_ids import mem_ref
 
 _MASTER = b'k' * 32
@@ -289,6 +291,142 @@ def test_open_checks_one_snapshot_while_another_connection_undoes(tmp_path, monk
         with ErasureAuthority.open(tmp_path, master_key=_MASTER, read_only=True) as reader:
             assert fired
             assert reader.request(request.request_id).status == 'undone'
+
+
+@pytest.fixture
+def full_checks(monkeypatch):
+    return full_ledger_checks(monkeypatch)
+
+
+def _pending(digit: str) -> ErasureRequest:
+    return ErasureRequest('fg_' + digit * 32, 'all', None, 1, 1, 0, 0, 0, 'pending', _NOW, _NOW + timedelta(hours=24))
+
+
+_KEY = SimpleNamespace()
+
+
+@pytest.fixture
+def ledger(monkeypatch):
+    """One owner's reader, over ledgers sealed with the test key."""
+    monkeypatch.setattr('daecore.security.key_material.resolve_master', lambda **_: SimpleNamespace(key=_MASTER))
+    reader = LedgerReader()
+    yield reader
+    reader.close()
+
+
+def test_an_open_reader_checks_the_ledger_in_full_only_after_a_change(tmp_path, ledger, full_checks):
+    _mark(tmp_path, _target('forgotten', '1'))
+    full_checks.clear()
+    for _ in range(3):
+        with ledger.read(tmp_path, key_config=_KEY) as authority:
+            assert authority.generation() == 1
+    assert len(full_checks) == 1
+    # A new request leaves every sealed total alone, and the reader must still see it at once.
+    with _write_authority(), ErasureAuthority.open(tmp_path, master_key=_MASTER, create=True) as writer:
+        writer.create_request(_pending('2'), [_target('requested', '2')])
+        full_checks.clear()
+        with ledger.read(tmp_path, key_config=_KEY) as authority:
+            assert [request.request_id for request in authority.requests()] == [_pending('2').request_id]
+        assert len(full_checks) == 1
+
+
+def test_an_open_reader_sees_every_one_of_many_rapid_changes(tmp_path, ledger, full_checks):
+    """File times miss about half of such changes on Windows, so they cannot prove that nothing changed."""
+    _mark(tmp_path, _target('forgotten', '1'))
+    with _write_authority(), ErasureAuthority.open(tmp_path, master_key=_MASTER, create=True) as writer:
+        writer.create_request(_pending('2'), [_target('requested', '2')])
+        writer._conn.execute('PRAGMA synchronous=OFF')
+        with ledger.read(tmp_path, key_config=_KEY):
+            full_checks.clear()
+        for number in range(60):
+            writer.set_request_error(_pending('2').request_id, ValueError(str(number)))
+            with ledger.read(tmp_path, key_config=_KEY) as authority:
+                assert authority.request(_pending('2').request_id).last_error == writer.request(
+                    _pending('2').request_id).last_error
+        assert len(full_checks) == 60
+
+
+def test_a_change_during_the_full_check_is_checked_by_the_next_read(tmp_path, ledger, monkeypatch):
+    _mark(tmp_path, _target('forgotten', '1'))
+    with _write_authority(), ErasureAuthority.open(tmp_path, master_key=_MASTER, create=True) as writer:
+        full_checks = full_ledger_checks(
+            monkeypatch, during=lambda: writer.create_request(_pending('2'), [_target('requested', '2')]))
+        met = []
+        for _ in range(3):
+            with ledger.read(tmp_path, key_config=_KEY) as authority:
+                met.append((len(authority.requests()), len(full_checks)))
+        assert met == [(0, 1), (1, 2), (1, 2)]
+
+
+def test_an_open_reader_refuses_a_ledger_damaged_after_it_was_checked(tmp_path, ledger):
+    _mark(tmp_path, _target('forgotten', '1'))
+    with ledger.read(tmp_path, key_config=_KEY):
+        pass
+    with _write_authority(), ErasureAuthority.open(tmp_path, master_key=_MASTER, create=True) as writer:
+        # The totals and the generation still agree. Only the full check reads this column.
+        writer._conn.execute("UPDATE erasure_markers SET committed_at = '2026-08-29 12:00'")
+        writer._conn.commit()
+    for _ in range(2):
+        with pytest.raises(ErasureAuthorityError), ledger.read(tmp_path, key_config=_KEY):
+            pass
+
+
+def test_an_open_reader_never_serves_a_replaced_ledger(tmp_path, ledger):
+    home, other = tmp_path / 'home', tmp_path / 'other'
+    for root, count in ((home, 1), (other, 2)):
+        root.mkdir()
+        for number in range(count):
+            _mark(root, _target(f'forgotten {number}', str(number + 1)))
+    with ledger.read(home, key_config=_KEY) as authority:
+        assert authority.generation() == 1
+    if os.name == 'nt':
+        # Windows keeps an open file in place, so nothing can replace it under the reader.
+        with pytest.raises(PermissionError):
+            os.replace(erasure_ledger_path(other), erasure_ledger_path(home))
+        ledger.close()
+    os.replace(erasure_ledger_path(other), erasure_ledger_path(home))
+    with ledger.read(home, key_config=_KEY) as authority:
+        assert authority.generation() == 2
+
+
+def test_calls_read_the_ledger_side_by_side_within_their_own_time(tmp_path, ledger):
+    from daecore.request_deadline import ReadBudgetExceeded, read_budget
+
+    _mark(tmp_path, _target('forgotten', '1'))
+    with ledger.read(tmp_path, key_config=_KEY) as one, ledger.read(tmp_path, key_config=_KEY) as other:
+        assert one.generation() == other.generation() == 1
+    with pytest.raises(ReadBudgetExceeded), read_budget(within=0), ledger.read(tmp_path, key_config=_KEY):
+        pass
+    with ledger.read(tmp_path, key_config=_KEY) as authority:
+        assert authority.generation() == 1
+
+
+def test_a_writer_empties_the_log_while_a_reader_stays_open(tmp_path, ledger):
+    """The log would otherwise keep the targets of a finished forget until the service stops."""
+    _mark(tmp_path, _target('forgotten', '1'))
+    with ledger.read(tmp_path, key_config=_KEY):
+        pass
+    _mark(tmp_path, _target('forgotten later', '2'))
+    log = tmp_path / 'erasure.enc-wal'
+    assert not log.exists() or log.stat().st_size == 0
+    with ledger.read(tmp_path, key_config=_KEY) as authority:
+        assert authority.generation() == 2
+
+
+def test_a_closed_owner_still_answers_but_holds_no_file(tmp_path, ledger, full_checks):
+    _mark(tmp_path, _target('forgotten', '1'))
+    with ledger.read(tmp_path, key_config=_KEY):
+        pass
+    ledger.close()
+    full_checks.clear()
+    for _ in range(2):
+        with ledger.read(tmp_path, key_config=_KEY) as authority:
+            assert authority.generation() == 1
+    assert len(full_checks) == 2
+    for name in ('erasure.enc', 'erasure.enc-wal', 'erasure.enc-shm'):
+        (tmp_path / name).unlink(missing_ok=True)  # Windows refuses to delete a file that is still open.
+    with ledger.read(tmp_path, key_config=_KEY) as authority:
+        assert not authority.ledger_exists
 
 
 def test_marker_fences_one_incarnation_not_a_later_recreation(tmp_path):

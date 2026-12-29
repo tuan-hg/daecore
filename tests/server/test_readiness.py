@@ -693,7 +693,6 @@ class ReadinessGateTests:
         # Admission continues past readiness to the active filesystems and due erasure; those
         # gates have their own tests, so here they admit whatever readiness admits.
         monkeypatch.setattr('daecore.storage.database.ensure_active_config_filesystems', lambda _config: None)
-        monkeypatch.setattr('daecore.memory.forget.forget_watermark', lambda _config, **_kwargs: False)
         monkeypatch.setattr(serving_context(), 'memory_store', lambda **_kwargs: memory_store_stub())
 
     def _begin_failed(self, monkeypatch) -> None:
@@ -939,7 +938,6 @@ def test_breach_protected_model_free_read_does_not_wait_for_readiness(
         lambda _config: None,
     )
     monkeypatch.setattr(serving_context(), 'config', lambda: object())
-    monkeypatch.setattr('daecore.memory.forget.forget_watermark', lambda _config, **_kwargs: False)
     monkeypatch.setattr(serving_context(), 'memory_store', lambda **_kwargs: memory_store_stub())
 
     assert tool_runtime.run_mcp_tool(

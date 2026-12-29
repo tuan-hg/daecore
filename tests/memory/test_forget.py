@@ -1,6 +1,7 @@
 """Delayed final erasure through its current encrypted state machine."""
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -10,6 +11,7 @@ from daecore.memory.canonical.erasure_ledger import ErasureAuthority, erasure_le
 from daecore.memory.erasure_selection import ForgetError
 from daecore.memory.forget import (
     FORGET_DELAY,
+    erasure_convergence_required,
     execute_due_forgets,
     find_request,
     forget_watermark,
@@ -20,6 +22,7 @@ from daecore.memory.forget import (
 )
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.store import MemoryStore
+from tests._helpers.erasure import full_ledger_checks
 
 pytestmark = pytest.mark.usefixtures('frozen_forget_clock', 'forget_executor_authority')
 
@@ -91,27 +94,62 @@ def test_due_execution_deletes_the_exact_incarnation(tmp_path):
     assert store.database.erasure_generation_floor() == 1
 
 
-def test_watermark_does_not_cache_a_stale_snapshot_under_a_newer_ledger(tmp_path, monkeypatch):
+def test_every_call_reads_the_live_forget_state_and_checks_an_unchanged_ledger_once(tmp_path, monkeypatch):
+    from daecore.memory.publication import current_stamp, preparation_scope
+
     config = _config(tmp_path)
     store = MemoryStore(config)
-    request, _record = _schedule(config, store)
-    requests = ErasureAuthority.requests
-    changed = []
+    _schedule(config, store)
+    assert execute_due_forgets(config, now=_DUE, store=store)
+    store.close()
+    full_checks = full_ledger_checks(monkeypatch)
 
-    def race(authority, **kwargs):
-        result = requests(authority, **kwargs)
-        if not changed:
-            changed.append(True)
-            with ErasureAuthority.open(config.memory_root.parent, key_config=config) as writer:
-                writer.begin_execution(request.request_id, at=_DUE)
-        return result
+    def call(at=_NOW):
+        owed = erasure_convergence_required(config, store=store, now=at)
+        if not owed:
+            with preparation_scope(config, store):
+                pass
+        return owed
 
-    monkeypatch.setattr(ErasureAuthority, 'requests', race)
-    # The captured pending request is not due at _NOW; the newer executing
-    # state must nevertheless force convergence now and on the next lookup.
-    assert forget_watermark(config, now=_NOW)
-    assert forget_watermark(config, now=_NOW)
-    assert find_request(config, request.request_id).status == 'executing'
+    assert not call()
+    full_checks.clear()
+    assert not call() and not call()
+    assert full_checks == [], 'a call made the full check of a ledger that had not changed'
+    # Time alone makes the next request due, and another connection can start it early.
+    request, _record = _schedule(config, store, 'erase me too')
+    assert not call() and call(_DUE + FORGET_DELAY)
+    with preparation_scope(config, store):
+        prepared = current_stamp()
+    assert prepared.is_current()
+    with ErasureAuthority.open(config.memory_root.parent, key_config=config) as writer:
+        writer.begin_execution(request.request_id, at=_DUE + FORGET_DELAY)
+    assert call() and forget_watermark(config, now=_NOW)
+    with pytest.raises(RuntimeError, match='need recovery'):
+        prepared.is_current()
+    store.close()
+
+
+def test_a_missing_or_older_ledger_refuses_after_it_was_proven(tmp_path):
+    config = _config(tmp_path)
+    store = MemoryStore(config)
+    _schedule(config, store)
+    ledger = erasure_ledger_path(config.memory_root.parent)
+    earlier = tmp_path / 'earlier.enc'
+    with ErasureAuthority.open(config.memory_root.parent, key_config=config) as writer:
+        writer._conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+    earlier.write_bytes(ledger.read_bytes())
+    assert execute_due_forgets(config, now=_DUE, store=store)
+    assert not erasure_convergence_required(config, store=store, now=_NOW)
+    if os.name == 'nt':
+        store.database.ledger.close()  # Windows keeps an open file in place.
+    for sidecar in ('-wal', '-shm'):
+        ledger.with_name(ledger.name + sidecar).unlink(missing_ok=True)
+    ledger.unlink()
+    with pytest.raises(ForgetError, match='missing'):
+        erasure_convergence_required(config, store=store, now=_NOW)
+    earlier.replace(ledger)
+    with pytest.raises(ForgetError, match='rolled back or replaced'):
+        erasure_convergence_required(config, store=store, now=_NOW)
     store.close()
 
 

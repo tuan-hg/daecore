@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Mapping
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Self
 
@@ -80,8 +80,10 @@ class StoreConnections(RecordReads, HistoryReads):
         self._conn: Any | None = None
         self._open_maintenance_pending = False
         from daecore.memory.canonical.admission import CanonicalAdmission
+        from daecore.memory.canonical.erasure_ledger import LedgerReader
         from daecore.storage.database import ReadPool
 
+        self.ledger = LedgerReader()
         self._admission = CanonicalAdmission(stopped)
         self._owns_admission = True
         # A connection opened before this process has checked the rows itself only reads.
@@ -335,6 +337,7 @@ class StoreConnections(RecordReads, HistoryReads):
 
     def close(self) -> None:
         from daecore.memory.canonical.admission import CanonicalAdmission
+        from daecore.memory.canonical.erasure_ledger import LedgerReader
         from daecore.storage.database import ReadPool
 
         with self._conn_lock:
@@ -348,17 +351,16 @@ class StoreConnections(RecordReads, HistoryReads):
                 self._admission.abandon()
             self._admission, self._owns_admission = CanonicalAdmission(), True
             self._awaiting_check = False
-            try:
-                retired.close()
-            finally:
-                try:
-                    health_readers.close()
-                finally:
-                    if self._conn is not None:
-                        try:
-                            self._conn.close()
-                        finally:
-                            self._conn = None
+            # A prepared reply keeps the retired reader, which holds no file open again.
+            ledger, self.ledger = self.ledger, LedgerReader()
+            conn, self._conn = self._conn, None
+            # Last in, first out, and each one closes even when another fails.
+            with ExitStack() as resources:
+                if conn is not None:
+                    resources.callback(conn.close)
+                resources.callback(ledger.close)
+                resources.callback(health_readers.close)
+                resources.callback(retired.close)
 
     def _open_query_reader(self):
         from daecore.storage.database import READ_PAGE_CACHE_KIB

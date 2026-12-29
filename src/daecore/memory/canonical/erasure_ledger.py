@@ -25,7 +25,7 @@ erased intermediate's raw identity or incarnation.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from contextlib import nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -75,6 +75,7 @@ if TYPE_CHECKING:
 ERASURE_LEDGER_FILENAME = 'erasure.enc'
 ERASURE_GENERATION_FLOOR_META_KEY = 'erasure_generation_floor'
 CLOSED_REQUEST_RETENTION = 256
+_LOCK_WAIT_MS = 5000
 
 def daecore_home_for(config) -> Path:
     memory_root = getattr(config, 'memory_root', None)
@@ -100,6 +101,20 @@ def _resolve_master_key(config) -> bytes:
             'the erasure authority cannot resolve the installation key '
             f'({exception_text.reason(exc)}); refusing to treat erasure state '
             'as empty'
+        ) from exc
+
+
+@contextmanager
+def _refusing_unreadable(path: Path):
+    try:
+        yield
+    except ErasureAuthorityError:
+        raise
+    except Exception as exc:
+        raise ErasureAuthorityError(
+            f'the erasure ledger at {path} is unreadable '
+            f'({exception_text.reason(exc)}); refusing to treat erasure '
+            'state as empty'
         ) from exc
 
 
@@ -131,12 +146,12 @@ class _LedgerOpening:
             deadline=self.deadline,
         )
 
-    def open(self):
+    def connect(self):
         from daecore.security.key_material import derive_erasure_ledger_key
         from daecore.storage.database import open_encrypted_db
 
         try:
-            conn = self._connect(open_encrypted_db, derive_erasure_ledger_key)
+            return self._connect(open_encrypted_db, derive_erasure_ledger_key)
         except Exception as exc:
             if isinstance(exc, ErasureAuthorityError):
                 raise
@@ -145,21 +160,19 @@ class _LedgerOpening:
                 f'({exception_text.reason(exc)}); refusing to treat erasure '
                 'state as empty'
             ) from exc
+
+    def open(self):
+        conn = self.connect()
         try:
-            if self.provision:
-                schema.provision(conn)
-            elif self.read_only:
-                with read_snapshot(conn):
-                    schema.validate(conn)
-        except BaseException as exc:
+            with _refusing_unreadable(self.path):
+                if self.provision:
+                    schema.provision(conn)
+                elif self.read_only:
+                    with read_snapshot(conn):
+                        schema.validate(conn)
+        except BaseException:
             conn.close()
-            if not isinstance(exc, Exception) or isinstance(exc, ErasureAuthorityError):
-                raise
-            raise ErasureAuthorityError(
-                f'the erasure ledger at {self.path} is unreadable '
-                f'({exception_text.reason(exc)}); refusing to treat erasure '
-                'state as empty'
-            ) from exc
+            raise
         return conn
 
 
@@ -185,8 +198,9 @@ class _ExecutionApproval:
 class ErasureAuthority:
     """One validated handle over ``erasure.enc``."""
 
-    def __init__(self, *, conn: Any | None, master_key: bytes, path: Path) -> None:
+    def __init__(self, *, conn: Any | None, master_key: bytes | None, path: Path, writes: bool = False) -> None:
         self._conn = conn
+        self._writes = writes
         self._master_key = master_key
         self._path = path
 
@@ -221,11 +235,17 @@ class ErasureAuthority:
         if not exists:
             require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
         conn = _LedgerOpening(path, key, create, read_only, deadline).open()
-        return cls(conn=conn, master_key=key, path=path)
+        return cls(conn=conn, master_key=key, path=path, writes=not read_only)
 
     def close(self) -> None:
         if self._conn is not None:
             try:
+                if self._writes:
+                    from daecore.storage.database import DB_ERRORS
+
+                    # SQLite empties its log when the last connection closes, but a service keeps a reader open.
+                    with suppress(*DB_ERRORS):
+                        self._conn.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
                 self._conn.close()
             finally:
                 self._conn = None
@@ -244,6 +264,22 @@ class ErasureAuthority:
         if self._conn is None:
             return 0
         return int(self._meta_value('generation'))
+
+    def generation_from(self, floor: int) -> int:
+        """The current generation, refused when the canonical store proves a later one."""
+        if not self.ledger_exists and floor > 0:
+            raise ErasureAuthorityError(
+                f'the canonical store proves erasure generation {floor} '
+                f'but the ledger at {self._path} is missing'
+            )
+        generation = self.generation()
+        if generation < floor:
+            raise ErasureAuthorityError(
+                f'the erasure ledger is at generation {generation}, but the '
+                f'canonical store proves generation {floor}; the ledger has '
+                'been rolled back or replaced'
+            )
+        return generation
 
     def marker_count(self) -> int:
         """Total opaque marker rows, not the number of forgotten records.
@@ -706,6 +742,86 @@ class ErasureAuthority:
         )
 
 
+class _LedgerHandle:
+    """One pooled connection to a ledger, and the state of it that last passed the full check."""
+
+    def __init__(self) -> None:
+        self._conn: Any | None = None
+        self._file: tuple | None = None
+        self._checked: int | None = None
+
+    def open(self, path: Path, key_config: Any) -> ErasureAuthority | None:
+        """The ledger at ``path``, opened again if its file changed outside SQLite; None if there is no telling."""
+        info = file_probe.path_stat(path)
+        file = ((path, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+                if info is not None and info.st_dev and info.st_ino else None)
+        if self._file != file:
+            self.close()
+        if file is None:
+            return None
+        if self._conn is None:
+            self._conn = _LedgerOpening(path, _resolve_master_key(key_config), False, True, None).connect()
+            self._file = file
+            # An opener short of time leaves its brief lock wait on the handle, which outlives that opener.
+            self._conn.execute(f'PRAGMA busy_timeout={_LOCK_WAIT_MS}')
+        # Only the opening needed the installation's key, so no pooled handle keeps it.
+        return ErasureAuthority(conn=self._conn, master_key=None, path=path)
+
+    def check(self, path: Path) -> None:
+        """Check this snapshot in full unless the last full check saw the same one."""
+        with _refusing_unreadable(path):
+            version = self._conn.execute('PRAGMA data_version').fetchone()[0]
+            if version != self._checked:
+                schema.validate(self._conn)
+                proofs.read(self._conn).composed_routes()
+                self._checked = version
+
+    def close(self) -> None:
+        conn, self._conn, self._file, self._checked = self._conn, None, None, None
+        if conn is not None:
+            conn.close()
+
+
+class LedgerReader:
+    """One store owner's open readers, so a call checks the ledger in full only after it changed.
+
+    Each use reads the generation and the requests in a new transaction; no answer about forgotten memory is kept.
+    SQLite moves ``data_version`` with every commit by another connection. File times cannot stand in for it: rapid
+    commits can leave a log's size and time as they were.
+    """
+
+    def __init__(self) -> None:
+        from daecore.storage.database import ReadPool
+
+        self._handles = ReadPool(_LedgerHandle)
+
+    @contextmanager
+    def read(self, home: Path, *, key_config: Any):
+        """Lend the checked ledger at one snapshot, or an authority without a ledger when there is none."""
+        from daecore.storage.database import ReadPoolRetired, sql_read_budget
+
+        path = erasure_ledger_path(home)
+        with ExitStack() as resources:
+            handle = authority = None
+            # An owner that has closed holds no file open again, however late a prepared reply asks.
+            with suppress(ReadPoolRetired):
+                handle = resources.enter_context(self._handles.acquire())
+            if handle is not None:
+                authority = handle.open(path, key_config)
+            if authority is None:
+                handle = None
+                authority = resources.enter_context(ErasureAuthority.open(home, key_config=key_config, read_only=True))
+            if authority.ledger_exists:
+                resources.enter_context(sql_read_budget((authority._conn,)))
+                resources.enter_context(read_snapshot(authority._conn))
+                if handle is not None:
+                    handle.check(path)
+            yield authority
+
+    def close(self) -> None:
+        self._handles.close()
+
+
 def validate_existing_erasure_authority(
     config,
     *,
@@ -811,23 +927,8 @@ def erasure_admission(
     with ErasureAuthority.open(
         home, master_key=master_key, key_config=key_config, read_only=True,
     ) as authority:
-        if not authority.ledger_exists:
-            if floor > 0:
-                raise ErasureAuthorityError(
-                    f'the canonical store proves erasure generation {floor} '
-                    f'but the ledger at {path} is missing'
-                )
-            return ErasureAdmissionSnapshot(
-                exclusions=Exclusions({}, ()), generation=0,
-            )
-        with read_snapshot(authority._conn):
-            generation = authority.generation()
-            if generation < floor:
-                raise ErasureAuthorityError(
-                    f'the erasure ledger is at generation {generation}, but the '
-                    f'canonical store proves generation {floor}; the ledger has '
-                    'been rolled back or replaced'
-                )
+        with read_snapshot(authority._conn) if authority.ledger_exists else nullcontext():
+            generation = authority.generation_from(floor)
             authority.succession_routes()
             return ErasureAdmissionSnapshot(
                 exclusions=authority.exclusions(),
@@ -849,6 +950,7 @@ __all__ = [
     'ErasureRequest',
     'ErasureRequestCollisionError',
     'ErasureTarget',
+    'LedgerReader',
     'daecore_home_for',
     'erasure_admission',
     'erasure_ledger_path',

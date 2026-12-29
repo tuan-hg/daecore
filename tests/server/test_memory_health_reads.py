@@ -235,6 +235,27 @@ def test_memory_a_due_forget_will_erase_is_never_read(served):
     assert served.store.get(target) is not None
 
 
+def test_a_forget_that_falls_due_between_two_calls_is_applied_before_the_second_reads(served):
+    from daecore.memory.forget import FORGET_DELAY, plan_forget, schedule_forget
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    _with_index(served.config)
+    kept, first, second = (
+        _call(served.tools['remember'], content=f'the {word} release waits for a review', model='claude-test',
+              ctx=_ctx('Codex'))['id'] for word in ('spring', 'summer', 'autumn'))
+    for number, gone in enumerate((first, second), start=1):
+        # The first forget creates the record that the service then keeps open for the second.
+        assert _call(served.tools['inspect'], id=gone)['ok'] and _call(served.tools['inspect'], id=kept)['ok']
+        with operation_scope('daecore.cli.forget.schedule', initiator=Initiator.CLI):
+            schedule_forget(served.config, plan_forget(served.config, reference=stored(served.store, gone)),
+                            now=utc_now() - FORGET_DELAY - timedelta(minutes=1))
+        refused = _call(served.tools['inspect'], id=gone)
+        assert not refused['ok'] and refused['code'] == 'not_found', refused
+        assert served.store.database.erasure_generation_floor() == number
+    assert _call(served.tools['inspect'], id=kept)['ok']
+
+
 def test_recent_changes_and_ages_count_only_their_own_days(served):
     long_ago = utc_now() - timedelta(days=60)
     served.store.remember('the build cache lives under the home folder', now=long_ago)

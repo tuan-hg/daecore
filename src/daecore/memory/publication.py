@@ -11,6 +11,7 @@ from threading import get_ident
 from daecore import file_probe, read_posture
 from daecore.memory.canonical.erasure_ledger import (
     ErasureAuthority,
+    LedgerReader,
     daecore_home_for,
     erasure_ledger_path,
 )
@@ -18,13 +19,14 @@ from daecore.operations.context import current_operation_context
 from daecore.operations.lease import acquire_content_publication_lease
 
 
-def exclusion_generation(home, floor, *, key_config=None, master_key=None):
+def exclusion_generation(home, floor, *, key_config=None, master_key=None, ledger: LedgerReader | None = None):
     """Require a captured canonical view to have applied all current decisions."""
     if not file_probe.path_exists(erasure_ledger_path(home)):
         if floor:
             raise RuntimeError('exclusion authority is missing')
         return 0
-    with ErasureAuthority.open(home, key_config=key_config, master_key=master_key, read_only=True) as authority:
+    with (ledger.read(home, key_config=key_config) if ledger is not None else
+          ErasureAuthority.open(home, key_config=key_config, master_key=master_key, read_only=True)) as authority:
         if authority.pending_cancellations():
             raise RuntimeError('cancellation recovery is pending')
         generation = authority.generation()
@@ -33,10 +35,10 @@ def exclusion_generation(home, floor, *, key_config=None, master_key=None):
         return generation
 
 
-def _generation(config, home, floor):
+def _generation(config, home, floor, ledger):
     if daecore_home_for(config).resolve() != home:
         raise RuntimeError('the prepared response belongs to another home')
-    return exclusion_generation(home, floor(), key_config=config)
+    return exclusion_generation(home, floor(), key_config=config, ledger=ledger)
 
 
 @dataclass(frozen=True)
@@ -46,11 +48,12 @@ class PublicationStamp:
     generation: int
     floor: Callable[[], int]
     validate: Callable[[], None] | None = None
+    ledger: LedgerReader | None = None
 
     def is_current(self):
         if self.validate is not None:
             self.validate()
-        return _generation(self.config, self.home, self.floor) == self.generation
+        return _generation(self.config, self.home, self.floor, self.ledger) == self.generation
 
 
 @dataclass(frozen=True)
@@ -100,8 +103,9 @@ def preparation_scope(config, store):
     else:
         floor = store.database.publication_generation_floor
     home = daecore_home_for(config).resolve()
-    stamp = PublicationStamp(config, home, _generation(config, home, floor), floor,
-                             frozen.check_response if frozen is not None else None)
+    ledger = store.database.ledger if frozen is None and store is not None else None
+    stamp = PublicationStamp(config, home, _generation(config, home, floor, ledger), floor,
+                             frozen.check_response if frozen is not None else None, ledger)
     context = current_operation_context()
     marker = context.content_commit if context is not None else None
     token = _current.set(_Preparation(stamp, context, marker[2] if marker is not None else 0))
@@ -166,7 +170,8 @@ def mutation_publication(config, database, *, timeout_seconds):
             if recovering:
                 return
             try:
-                exclusion_generation(daecore_home_for(config), database.erasure_generation_floor(), key_config=config)
+                exclusion_generation(daecore_home_for(config), database.erasure_generation_floor(), key_config=config,
+                                     ledger=database.ledger)
             except RuntimeError as exc:
                 raise MemoryRecoveryRequired() from exc
 
