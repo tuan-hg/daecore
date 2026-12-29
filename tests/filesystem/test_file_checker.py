@@ -250,5 +250,5 @@ def test_check_worker_isolation_and_recovery(worker, checker, tmp_path):
     finally:
         pool.close()
     assert not [t for t in threading.enumerate() if t not in threads and t.name == 'file-check-pipe']
-    assert not _workers(parent, existing)
-    assert not psutil.wait_procs(children, timeout=0)[1]
+    # Windows can list a process for an instant after its end. A checker that close() left behind stays.
+    assert not psutil.wait_procs(_workers(parent, existing) | children, timeout=1)[1]

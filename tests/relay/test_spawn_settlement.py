@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.daemon import spawning
-from tests._helpers.processes import require_breakaway
+from tests._helpers.processes import assert_stopped, require_breakaway
 from tests._helpers.runtime_targets import make_runtime_target
 from tests.relay._settlement_trace import traced_settlement
 from tests.relay._support import LOOPBACK, load_relay
@@ -196,7 +196,8 @@ def test_relay_election_replaces_an_abandoned_start_holding_the_port(isolated_ho
     started = []
 
     def start(*_args, **_kwargs):
-        started.append((child.poll() is not None, relay.tcp_alive(LOOPBACK, port)))
+        assert_stopped(child)
+        started.append(relay.tcp_alive(LOOPBACK, port))
         return True, object()
 
     for name in (
@@ -215,7 +216,7 @@ def test_relay_election_replaces_an_abandoned_start_holding_the_port(isolated_ho
         assert relay.tcp_alive(LOOPBACK, port)
         assert relay.maybe_spawn_daemon(LOOPBACK, port, timeout=10.0) is True
         # Settlement stopped the abandoned process and freed its port before the new start.
-        assert started == [(True, False)]
+        assert started == [False]
         assert not attempt.pending_path.exists()
     finally:
         _cleanup(attempt)
@@ -233,7 +234,10 @@ def test_package_settlement_frees_only_an_abandoned_starts_port(isolated_home, t
     try:
         # A live spawner's start is still in progress and is never stopped.
         assert spawning.settle_abandoned_start(LOOPBACK, port) is abandoned
-        assert (attempt.process.poll() is not None) is abandoned
+        if abandoned:
+            assert_stopped(attempt.process)
+        else:
+            assert attempt.process.poll() is None
         assert relay.tcp_alive(LOOPBACK, port) is not abandoned
     finally:
         _cleanup(attempt)
@@ -306,7 +310,7 @@ def test_unsettled_child_blocks_both_elections_until_identity_is_settled(isolate
         monkeypatch.setattr(relay, '_stop_spawn_process', stop)
         with spawning.spawn_lock(.2) as elected:
             assert elected
-            assert attempt.process.poll() is not None
+            assert_stopped(attempt.process)
         assert not attempt.pending_path.exists()
     finally:
         _cleanup(attempt)
@@ -487,7 +491,7 @@ def test_broker_paused_in_dispatch_keeps_election_blocked(isolated_home, monkeyp
         assert not broker.is_alive() and results == [0]
         with spawning.spawn_lock(.2) as elected:
             assert elected
-            assert children[0].poll() is not None
+            assert_stopped(children[0])
     finally:
         resume.set()
         broker.join(5)

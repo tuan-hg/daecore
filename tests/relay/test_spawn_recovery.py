@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from tests._helpers.processes import require_breakaway
+from tests._helpers.processes import assert_stopped, require_breakaway
 from tests.relay._support import load_relay
 
 WAIT = 915.0  # Three 300-second readiness intervals and the broker's 15 seconds.
@@ -176,7 +176,8 @@ def test_expiry_cannot_retire_a_paused_brokers_reservation(recovery, monkeypatch
                 if elected or time.monotonic() >= deadline:
                     child_exit = children[0].poll() if children else 'no child'
                     assert elected, f'child exit {child_exit}; pending {attempt.pending_path.exists()}'
-                    assert len(children) == 1 and children[0].poll() is not None
+                    assert len(children) == 1
+                    assert_stopped(children[0])
                     break
             time.sleep(0.2)
         assert not attempt.pending_path.exists()
@@ -286,7 +287,7 @@ def test_a_recorded_live_child_is_stopped_before_releasing(recovery, interrupted
     try:
         with relay.daemon_spawn_election(home) as elected:
             assert elected
-            assert attempt.process.poll() is not None
+            assert_stopped(attempt.process)
         assert not attempt.pending_path.exists()
     finally:
         if attempt.process.poll() is None:

@@ -173,7 +173,7 @@ def _darwin_start_token(pid):
     query.restype = ctypes.c_int
     info = BsdInfo()
     if query(pid, 3, 0, ctypes.byref(info), ctypes.sizeof(info)) != ctypes.sizeof(info):
-        # It answers ESRCH once the process is gone and reaped.
+        # It answers ESRCH from early in the exit, shortly before the files close and the parent can collect it.
         return '' if ctypes.get_errno() == errno.ESRCH else None
     if info.status == 5:  # SZOMB
         return ''

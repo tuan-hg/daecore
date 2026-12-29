@@ -688,26 +688,29 @@ def test_serialization_and_publication_share_the_tool_deadline(frozen_world, mon
     from daecore.server.packets import PendingToolResult
     from daecore.server.tool_runtime import request_deadline
 
-    entered, release = threading.Event(), threading.Event()
+    entered, release, clock = threading.Event(), threading.Event(), [0.]
     serialize = PendingToolResult.serialize
 
     def delayed(result, started):
+        clock[0] = 1.  # Only a reply that is being written meets the deadline, however slow the read was.
         entered.set()
-        assert release.wait(5)
+        assert release.wait(20)
         return serialize(result, started)
 
     def call():
-        with request_deadline(time.perf_counter(), 0.3):
+        with request_deadline(clock[0], 0.3):
             return frozen_world.view.call(tool, **arguments(frozen_world, tool))
 
+    monkeypatch.setattr('daecore.request_deadline.time', SimpleNamespace(
+        monotonic=time.monotonic, perf_counter=lambda: clock[0]))
     monkeypatch.setattr(PendingToolResult, 'serialize', delayed)
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '30')
     with ThreadPoolExecutor(1) as callers:
         result = callers.submit(call)
         try:
-            assert entered.wait(3)
+            assert entered.wait(30)
             with pytest.raises(MCPError, match='timed out'):
-                result.result(timeout=2)
+                result.result(timeout=10)
         finally:
             release.set()
 

@@ -91,6 +91,16 @@ def require_breakaway() -> None:
         pytest.skip("this process's job forbids breakaway, so Daecore would start through its broker")
 
 
+def assert_stopped(process: subprocess.Popen) -> None:
+    """Check a child that Daecore stopped by its recorded identity, not as its parent.
+
+    macOS says that a killed process is gone shortly before its parent can collect it.
+    """
+    if sys.platform == 'darwin':
+        process.wait(timeout=5)
+    assert process.poll() is not None
+
+
 def kill_process_tree(process: subprocess.Popen, *, timeout: float = 10.0) -> None:
     """Kill ``process`` and wait for every captured descendant to exit.
 

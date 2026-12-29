@@ -11,7 +11,7 @@ import time
 import pytest
 
 from daecore.daemon import pidfile
-from tests._helpers.processes import require_breakaway
+from tests._helpers.processes import assert_stopped, require_breakaway
 from tests._helpers.renames import lands_at
 from tests.relay._settlement_trace import traced_settlement
 from tests.relay._support import load_relay
@@ -125,7 +125,7 @@ def test_publication_cannot_enter_between_decision_and_stop(attempt, monkeypatch
             relay, monitor, (lambda: relay.settle_pending_spawn(home)) if expiry else monitor.finish,
         )
         assert settled, account
-        assert monitor.process.poll() is not None
+        assert_stopped(monitor.process)
     finally:
         for worker in workers:
             worker.join(3)
