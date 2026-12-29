@@ -105,6 +105,48 @@ def test_unknown_memory_revision_recomputes_both_lanes(native_text_searcher, dat
     assert not first.stages.get('first_stage_cached') and not second.stages.get('first_stage_cached')
 
 
+def test_a_memory_change_keeps_what_is_known_of_the_files_and_every_selection_exact(native_text_searcher, database, monkeypatch):
+    """Files and memories are judged apart, so a saved or retired memory is read alone, also one that shares its text
+    with a file, and each selection still returns what a fresh read of everything returns."""
+    from daecore.retrieval import dense
+
+    searcher = native_text_searcher
+    files = ChunkSelection.corpus() & ChunkSelection.workspaces(('a',))
+    selections = {'files': files, 'memories': ChunkSelection.memory(), 'both': ChunkSelection.memory() | files}
+    shared = make_record('anchor text a file holds too')
+    kept, retired = make_record('anchor kept memory'), make_record('anchor memory to retire')
+    commit_test_records(database, [shared, kept, retired])
+    for path, text, workspace in (('a.md', 'anchor file', 'a'), ('twin.md', shared.content, 'a'), ('b.md', 'anchor elsewhere', 'b')):
+        _put(searcher, path, text, workspace=workspace)
+    for record in (shared, kept, retired):
+        _project(searcher, record)
+    judged, original = [], dense.eligibility_mask
+    monkeypatch.setattr(dense, 'eligibility_mask', lambda *args: judged.append(1) or original(*args))
+
+    def found():
+        return {name: {row['text'] for row in searcher.hybrid_search(
+            'anchor', [1., 0., 0.], selection=selection, memory_database=database, rerank=False)}
+                for name, selection in selections.items()}
+
+    paths = {'anchor file', shared.content}
+    memories = {shared.content, kept.content, retired.content}
+    assert found() == {'files': paths, 'memories': memories, 'both': paths | memories}
+    judged.clear()
+    late = make_record('anchor saved later')
+    commit_test_records(database, [late])
+    _project(searcher, late)
+    for record in (shared, retired):
+        record.invalid_at = utc_now() + timedelta(seconds=1)
+        record.succession = TERMINAL_SUCCESSION
+    commit_test_records(database, [shared, retired])
+    memories = {kept.content, late.content}
+    assert found() == {'files': paths, 'memories': memories, 'both': paths | memories}
+    assert not judged, 'no file passage changed'
+    _put(searcher, 'c.md', 'anchor new file')
+    assert found()['both'] == paths | memories | {'anchor new file'}
+    assert judged
+
+
 @pytest.mark.parametrize('retirement', ['invalidated', 'superseded'])
 def test_retired_projection_rows_cannot_fill_the_memory_candidate_window(native_text_searcher, database, retirement):
     records = [make_record(f'anchor retired {number}') for number in range(60)]

@@ -17,6 +17,9 @@ from daecore.time_utils import DateSelection
 # Wildcard for every corpus partition; ``None`` scopes mean every partition.
 CORPUS_SCOPES = 'corpus:*'
 MEMORY_SCOPE = 'memory'
+# Every indexed memory row, found by its own index: few rows, however many file passages the index holds.
+MEMORY_ROWS_SQL = ('(SELECT o.* FROM chunks held INDEXED BY idx_chunks_memory_id '
+                   'CROSS JOIN search_occurrences o ON o.id=held.id WHERE held.memory_id IS NOT NULL)')
 
 
 def scope_matches(scope: str, patterns) -> bool:
@@ -79,18 +82,22 @@ class ChunkSelection:
             _union(self.scopes, other.scopes),
         )
 
+    @property
+    def _memory_only(self) -> bool:
+        return self.scopes is not None and self.scopes <= {MEMORY_SCOPE}
+
     def count(self, conn) -> int:
         if conn is None:
             raise ValueError('selection counts require an open index')
-        return int(conn.execute(
-            f'SELECT count(*) FROM search_occurrences c WHERE {self.sql}', self.parameters,
-        ).fetchone()[0])
+        rows = f'{MEMORY_ROWS_SQL} c' if self._memory_only else 'search_occurrences c'
+        return int(conn.execute(f'SELECT count(*) FROM {rows} WHERE {self.sql}', self.parameters).fetchone()[0])
 
     def exists(self, conn) -> bool:
         if conn is None:
             raise ValueError('selection membership requires an open index')
         return conn.execute(
-            f'SELECT 1 FROM search_occurrences c WHERE {self.sql} LIMIT 1', self.parameters,
+            f"SELECT 1 FROM {MEMORY_ROWS_SQL if self._memory_only else 'search_occurrences'} c WHERE {self.sql} LIMIT 1",
+            self.parameters,
         ).fetchone() is not None
 
     def revision(self, conn, *, include_vectors=True) -> int:

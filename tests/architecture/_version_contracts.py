@@ -754,7 +754,7 @@ NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
         1, 'lower bound of a mutable memory change counter, not a format version',
     ),
     'src/daecore/retrieval/searcher.py:reader:canonical_revision=0': LiteralExclusion(
-        3, 'mutable memory change counter; zero denotes no canonical reader',
+        1, 'mutable memory change counter; zero denotes no canonical reader',
     ),
     'src/daecore/memory/canonical/reference_index.py:reader:revision=0': LiteralExclusion(
         count=1,

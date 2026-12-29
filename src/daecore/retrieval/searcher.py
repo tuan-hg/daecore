@@ -113,6 +113,11 @@ DENSE_RANK_DEPTH = 200
 _QUERY_VARIANT_MAX = 3
 
 
+def _known_revision(canonical_revision) -> int | None:
+    """The memory revision a cached list may be kept under; 0 when no memory is read, None when it is unknown."""
+    return canonical_revision if type(canonical_revision) is int and canonical_revision >= 0 else None
+
+
 _WH_WORDS = ("what", "why", "how", "where", "when", "who", "which")
 
 
@@ -681,10 +686,9 @@ class SemanticSearcher:
 
         selected = selection if selection is not None else ChunkSelection()
         with self.read_snapshot():
-            revision = ((selected.revision(self.conn, include_vectors=False), canonical_revision)
-                        if type(canonical_revision) is int and canonical_revision >= 0 else None)
             return retrieve(self.conn, self._query_connections.dense_owner, query_embeddings, int(top_n), selected,
-                            stats=stats, eligibility_revision=revision, observe_capacity=observe_capacity)
+                            stats=stats, canonical_revision=_known_revision(canonical_revision),
+                            observe_capacity=observe_capacity)
 
     def _lexical_retrieve_many(self, queries, *, selection, canonical_revision=0, stats=None, watched=()):
         """Share keyword posting reads across all forms inside the query snapshot."""
@@ -692,10 +696,8 @@ class SemanticSearcher:
 
         with self.read_snapshot():
             local = self._query_connections
-            revision = ((selection.revision(self.conn, include_vectors=False), canonical_revision)
-                        if type(canonical_revision) is int and canonical_revision >= 0 else None)
             return retrieve(lambda: local.connection, local.dense_owner, queries, selection,
-                            eligibility_revision=revision, stats=stats, watched=watched)
+                            canonical_revision=_known_revision(canonical_revision), stats=stats, watched=watched)
 
     @staticmethod
     def _rrf_scores(rankings, k=RRF_K_DEFAULT):
@@ -974,8 +976,7 @@ class SemanticSearcher:
         watermark = selection.revision(self.conn)
         # Zero means no canonical reader. An attached reader with an unknown
         # revision must recompute eligibility and candidates on every request.
-        if (owner is None or watermark is None
-                or type(canonical_revision) is not int or canonical_revision < 0):
+        if owner is None or watermark is None or _known_revision(canonical_revision) is None:
             fusion, fusion_scores, dense_scores, stages = self._first_stage(
                 variants, selection=selection, canonical_revision=canonical_revision)
         else:

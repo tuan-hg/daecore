@@ -60,7 +60,7 @@ def _reader(connection, owner):
     return reader, count, length
 
 
-def retrieve(connection, owner, queries, selection, *, eligibility_revision=None, stats=None, watched=()):
+def retrieve(connection, owner, queries, selection, *, canonical_revision=None, stats=None, watched=()):
     """Rank each form's best texts, with the watched ones tied at the cutoff."""
     conn = connection()
     reader, count, length = _reader(connection, owner)
@@ -71,12 +71,9 @@ def retrieve(connection, owner, queries, selection, *, eligibility_revision=None
     forms = [[(term, frequencies.get(term, 0)) for term in form] for form in terms]
     masks = []
     mask_bytes = 0
+    eligibility = dense.Eligibility(conn, owner, selection, canonical_revision)
     for (block,) in conn.execute('SELECT block FROM lexical_blocks ORDER BY block'):
-        def load(block=block):
-            return dense.eligibility_mask(conn, selection, block)
-
-        mask = load() if owner is None or eligibility_revision is None else dense.DENSE_CACHE.get(
-            (owner, 'mask', selection, block, *eligibility_revision), load, lambda value: value.nbytes + 256)
+        mask = eligibility.mask(block)
         mask_bytes += mask.nbytes + 256
         if mask.any():
             masks.append((block, np.packbits(mask, bitorder='little').tobytes()))
