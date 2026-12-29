@@ -442,21 +442,38 @@ def test_a_connect_whose_import_fails_after_reattaching_names_the_source_as_it_i
     assert (outcome.plan.source_id, outcome.plan.source_ref) == (kept['source_id'], kept['source_ref'])
 
 
-def test_a_scan_never_publishes_a_name_its_workspace_cannot_carry(tmp_path, monkeypatch):
-    """Discovery that wrote such a row could not read its own file again, so the scan refuses instead."""
+def test_a_scan_row_keeps_the_workspace_its_connection_is_named_by(tmp_path, monkeypatch):
+    """A row whose name belongs to another workspace could not be read back."""
     from daecore.memory.consent import consent_write_guard, save_consent_entries
-    from daecore.sync.discovery import NativeDiscoveryError
     from daecore.workspace.identity import short_suffix
 
     _cfg, sources, _kept, _before, _noted, _report = _reattached(tmp_path, monkeypatch)
+    name = f'claude:proj@{short_suffix("ws-gone")}'
     with consent_write_guard():
         entries = consent_state()
-        entries[KEY] = {**entries[KEY], 'workspace_id': 'ws-gone',
-                        'source_ref': f'claude:proj@{short_suffix("ws-gone")}'}
+        entries[KEY] = {**entries[KEY], 'workspace_id': 'ws-gone', 'source_ref': name}
         save_consent_entries(entries)
-    before = read_native_discovery()
 
-    with pytest.raises(NativeDiscoveryError, match='cannot carry'):
-        persist_native_discovery(sources, complete_scan=True)
+    persist_native_discovery(sources, complete_scan=True)
 
-    assert read_native_discovery() == before
+    [row] = [row for row in read_native_discovery() if row.consent_key == KEY]
+    assert (row.source_ref, row.workspace_id) == (name, 'ws-gone')
+
+
+def test_a_source_nobody_decided_about_is_named_for_its_present_workspace(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    (_memory_folder(fake_home) / 'feedback_a.md').write_text('A stable rule.', encoding='utf-8')
+    [source] = discover_native_memory_sources(fake_home)
+    names = {'ws-oldaaaaaaa': 'old', 'ws-newbbbbbbb': 'new'}
+
+    rows = [
+        persist_native_discovery([replace(source, workspace_id=workspace_id)], complete_scan=True,
+                                 workspace_display=names)[0]
+        for workspace_id in (*names, None)
+    ]
+
+    assert len({row.source_id for row in rows}) == 1
+    assert [row.source_ref.partition('@')[0] for row in rows] == ['claude:old', 'claude:new', 'claude:unregistered']
+    assert read_native_discovery() == (rows[-1],)

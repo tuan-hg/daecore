@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,6 +38,7 @@ class WorkspaceRoots:
         # The deepest root wins, so a nested workspace keeps its own projects.
         self._roots = sorted(((project_dir_name(root), root, workspace_id) for root, workspace_id in roots),
                              key=lambda item: len(item[0]), reverse=True)
+        self._registered = frozenset(entry.workspace_id for entry in registry.workspaces)
         self._places: dict[str, ProjectPlace | None] = {}
 
     @classmethod
@@ -52,6 +53,15 @@ class WorkspaceRoots:
             return cls(load_registry())
         except Exception:  # noqa: BLE001 - durable consent preserves prior attribution
             return cls(Registry())
+
+    def registers(self, workspace_id: str | None) -> bool:
+        return workspace_id in self._registered
+
+    def holding_all(self, project_names: Iterable[str]) -> str | None:
+        """The one registered workspace that holds each of these projects, if there is one."""
+        places = {self.place(name) for name in project_names}
+        owners = {None if place is None else place.workspace_id for place in places}
+        return owners.pop() if len(owners) == 1 else None
 
     def place(self, project_name: str) -> ProjectPlace | None:
         """The workspace holding the project Claude's folder ``project_name`` belongs to."""

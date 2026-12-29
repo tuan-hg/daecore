@@ -220,7 +220,11 @@ def _apply_native_memory_plan(
 
 
 def _save_choices(plan: NativeMemoryPlan) -> None:
-    from daecore.sync.consent import decline_install_sources, grant_install_sources
+    from daecore.sync.consent import (
+        decline_install_sources,
+        follow_workspaces,
+        grant_install_sources,
+    )
     from daecore.sync.discovery import persist_native_discovery
     from daecore.workspace.registry import load_registry
 
@@ -229,6 +233,7 @@ def _save_choices(plan: NativeMemoryPlan) -> None:
         entry.workspace_id: entry.display_name
         for entry in (registry.workspaces if registry is not None else ())
     }
+    follow_workspaces(plan.discovered)
     persist_native_discovery(
         plan.discovered,
         complete_scan=True,

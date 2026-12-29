@@ -76,6 +76,10 @@ connects at the next sync, whether Claude ran there before or after
 `daecore add`, because adding the folder already said yes to that project. A
 source you disconnected, or left unticked in setup, stays out.
 
+A connection belongs to its folders, not to a workspace. It keeps syncing when
+you remove, move or add workspaces. If you connected two projects and later add
+the folder that holds both, `daecore sources` still shows two connections.
+
 ## What Daecore reads
 
 - **Claude Code:** `projects/<encoded-project>/memory/` under its configuration

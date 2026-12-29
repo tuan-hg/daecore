@@ -553,65 +553,6 @@ def test_workspace_claude_directories_share_consent_and_reconcile_together(
     assert set(entry['source_segments'].values()) == {'', 'docs'}
 
 
-def test_absorbed_parent_refuses_to_merge_existing_claude_sources(
-    tmp_path,
-    monkeypatch,
-):
-    """Two connected source identities cannot silently become one workspace."""
-    from daecore.memory import native_import as ni
-
-    fake_home = _wire_home(monkeypatch, tmp_path)
-    parent = tmp_path / 'workspace'
-    children = (parent / 'one', parent / 'two')
-    for child in children:
-        child.mkdir(parents=True)
-        memory = (
-            fake_home / '.claude' / 'projects'
-            / _claude_project_dir_name(child) / 'memory'
-        )
-        memory.mkdir(parents=True)
-        (memory / 'feedback_rules.md').write_text(
-            f'{child.name} rule.', encoding='utf-8',
-        )
-    monkeypatch.setattr(
-        'daecore.workspace.registry.load_registry',
-        lambda: SimpleNamespace(workspaces=()),
-    )
-    separate = [
-        source
-        for source in ni.discover_native_memory_sources(fake_home)
-        if source.kind == SOURCE_CLAUDE
-    ]
-    assert len({source.consent_key for source in separate}) == 2
-    _grant_consent(*separate)
-
-    monkeypatch.setattr(
-        'daecore.workspace.registry.load_registry',
-        lambda: SimpleNamespace(workspaces=(SimpleNamespace(
-            workspace_id='ws-parent',
-            root_path=str(parent),
-        ),)),
-    )
-
-    with pytest.raises(
-        memory_consent.NativeConsentError,
-        match='will not merge their stored identities',
-    ):
-        ni.discover_native_memory_sources(fake_home)
-
-    for source in separate:
-        _revoke_consent(source)
-    consolidated = [
-        source
-        for source in ni.discover_native_memory_sources(fake_home)
-        if source.kind == SOURCE_CLAUDE
-    ]
-    assert len({source.consent_key for source in consolidated}) == 1
-    assert consolidated[0].consent_key not in {
-        source.consent_key for source in separate
-    }
-
-
 def test_absorbing_parent_preserves_an_existing_claude_record_identity(
     tmp_path,
     monkeypatch,

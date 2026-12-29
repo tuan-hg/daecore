@@ -23,6 +23,7 @@ from daecore.sync.consent.contracts import ConnectPlan, ConsentOutcome, Disconne
 from daecore.sync.consent.entries import (
     connect_registered_workspaces,
     decline_install_sources,
+    follow_workspaces,
     grant_install_sources,
     read_entry,
     write_transition,
@@ -215,6 +216,7 @@ __all__ = [
     'apply_disconnect',
     'connect_registered_workspaces',
     'decline_install_sources',
+    'follow_workspaces',
     'grant_install_sources',
     'iter_disconnection_errors',
     'plan_connect',

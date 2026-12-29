@@ -1,6 +1,7 @@
 """Write native-source consent: first decisions, and one plan's transitions."""
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from daecore.memory.consent import (
@@ -12,7 +13,8 @@ from daecore.memory.consent import (
 from daecore.memory.native_providers import provider_for_kind
 from daecore.sync.consent.contracts import ConnectPlan, DisconnectPlan, entry_revision, mirror_label
 from daecore.sync.consent.plans import changed_since_review
-from daecore.sync.identity import consent_identity_fields
+from daecore.sync.identity import consent_identity_fields, mint_native_source_ref
+from daecore.workspace.identity import qualified_name
 
 
 def grant_install_sources(sources: list[Any], *, names: dict[str, str] | None = None) -> None:
@@ -93,6 +95,51 @@ def connect_registered_workspaces(sources: list[Any], registry: Any | None) -> t
             )
             save_consent_entries(entries)
     return tuple(sorted(keys))
+
+
+def follow_workspaces(sources: Iterable[Any]) -> None:
+    """Move each connection to the workspace a scan placed its folders in.
+
+    A workspace that was removed and added again, or replaced by one that
+    holds the same project, has a new id. The connection, or the refusal,
+    goes with the project. A refusal made outside any workspace stays outside:
+    it covers the folders it lists, not a workspace added later.
+    """
+    from daecore.memory.consent import (
+        consent_state,
+        consent_write_guard,
+        save_consent_entries,
+    )
+
+    placed = {source.consent_key: source.workspace_id for source in sources if source.workspace_id is not None}
+
+    def moved(entries: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+        return [
+            entry for key, entry in entries.items()
+            if placed.get(key, entry['workspace_id']) != entry['workspace_id']
+            and (entry['enabled'] or entry['workspace_id'] is not None)
+        ]
+
+    if not moved(consent_state()):
+        return
+    with consent_write_guard():
+        entries = consent_state()
+        for entry in moved(entries):
+            others = {other['source_ref'] for other in entries.values() if other is not entry}
+            entries[entry['consent_key']] = _in_workspace(entry, placed[entry['consent_key']], others)
+        save_consent_entries(entries)
+
+
+def _in_workspace(entry: dict[str, Any], workspace_id: str, taken: set[str]) -> dict[str, Any]:
+    """The entry under another workspace, with its name kept unless another source there has it."""
+    from daecore.memory.consent import utc_timestamp
+
+    ref, source_id = entry['source_ref'], entry['source_id']
+    if not provider_for_kind(entry['kind']).valid_source_ref(ref, source_id=source_id, workspace_id=workspace_id):
+        ref = qualified_name(ref.rpartition('@')[0], workspace_id)
+    if ref in taken:
+        ref = mint_native_source_ref(kind=entry['kind'], consent_key=entry['consent_key'], source_id=source_id)
+    return {**entry, 'workspace_id': workspace_id, 'source_ref': ref, 'updated_at': utc_timestamp()}
 
 
 def _undecided_keys(sources: list[Any], entries: dict[str, dict[str, Any]]) -> set[str]:

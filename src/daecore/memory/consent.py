@@ -349,8 +349,6 @@ def record_import_complete(
             path: saved_segments[path]
             for path in entry['source_paths']
         }
-        if source.workspace_id is not None:
-            entry['workspace_id'] = source.workspace_id
         entries[source.consent_key] = entry
         save_consent_entries(entries)
         return True

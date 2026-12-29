@@ -103,7 +103,7 @@ def test_folders_someone_refused_stay_out_when_their_parent_is_registered(tmp_pa
         workspace_id='ws-repo', display_name='repo', root_path=str(repo),
     ))
 
-    # Regrouping gives both folders one new key, which is not a new decision.
+    # The workspace that now holds both folders is not a new decision about them.
     discovered = discover_native_memory_sources(fake_home, include_empty=True)
 
     assert {source.workspace_id for source in discovered} == {'ws-repo'}
@@ -136,10 +136,10 @@ def test_a_folder_another_source_lists_never_connects_by_itself(tmp_path, monkey
         workspace_id='ws-sub', display_name='sub', root_path=str(mono / 'sub'),
     ))
 
-    # Its new key is not a new decision, and connecting it would mirror the folder twice.
+    # A nested workspace is not a new decision, and connecting the folder again would mirror it twice.
     discovered = discover_native_memory_sources(fake_home, include_empty=True)
 
-    assert {source.workspace_id for source in discovered} == {'ws-mono', 'ws-sub'}
+    assert {source.workspace_id for source in discovered} == {'ws-mono'}
     assert connect_registered_workspaces(discovered, load_registry()) == ()
 
 

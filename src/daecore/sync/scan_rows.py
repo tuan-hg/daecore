@@ -60,16 +60,15 @@ def _scanned_row(
     source = folders[0]
     if any((item.kind, item.workspace_id) != (source.kind, source.workspace_id) for item in folders):
         raise NativeDiscoveryError(f'native source {consent_key!r} spans incompatible source identities')
-    entry = scan.consent.get(consent_key, {})
+    entry = scan.consent.get(consent_key)
     segments = _folder_segments(folders)
-    unseen = scan.complete_scan and _connected_folder_unseen(entry.get('source_segments') or {}, segments)
+    unseen = scan.complete_scan and _connected_folder_unseen((entry or {}).get('source_segments') or {}, segments)
     return DiscoveredNativeSource(
-        **_identity(consent_key, source, scan, entry or _recorded_identity(prior)),
+        **_identity(source, scan, entry, prior),
         kind=source.kind,
         consent_key=consent_key,
         paths=tuple(sorted(segments)),
         segments=tuple(sorted(segments.items())),
-        workspace_id=source.workspace_id,
         file_count=sum(len(item.files) for item in folders),
         readable=any(item.readable for item in folders),
         scan_complete=not unseen and all(item.scan_complete for item in folders),
@@ -78,28 +77,30 @@ def _scanned_row(
     )
 
 
-def _recorded_identity(prior: DiscoveredNativeSource | None) -> dict[str, str]:
-    return {} if prior is None else {'source_id': prior.source_id, 'source_ref': prior.source_ref}
-
-
-def _identity(consent_key: str, source: Any, scan: ScanContext, existing: Mapping[str, Any]) -> dict[str, str]:
-    """The source's id and reference. Consent keeps them once granted and the row follows it, as after a reconnected
-    source took back the identity its kept memory carries; before a grant the earlier scan keeps them."""
+def _identity(
+    source: Any, scan: ScanContext, entry: Mapping[str, Any] | None, prior: DiscoveredNativeSource | None,
+) -> dict[str, str | None]:
+    """The source's id, reference and workspace. Consent keeps them once granted and the row follows it, as after a
+    reconnected source took back the identity its kept memory carries; before a grant the earlier scan keeps them."""
+    provider = validate_provider_identity(source.kind, source.consent_key)
+    known = dict(entry or ({} if prior is None else {'source_id': prior.source_id, 'source_ref': prior.source_ref}))
+    workspace_id = source.workspace_id
+    if known and not provider.valid_source_ref(
+            known['source_ref'], source_id=known['source_id'], workspace_id=workspace_id):
+        # The reference names another workspace, which changed since. A decision keeps both until the next scan
+        # moves it; a source nobody decided about is named afresh.
+        if entry:
+            workspace_id = entry['workspace_id']
+        else:
+            del known['source_ref']
     identity = consent_identity_fields(
         kind=source.kind,
-        consent_key=consent_key,
-        workspace_display=scan.names.get(source.workspace_id or ''),
-        workspace_id=source.workspace_id,
-        existing=existing,
+        consent_key=source.consent_key,
+        workspace_display=scan.names.get(workspace_id or ''),
+        workspace_id=workspace_id,
+        existing=known,
     )
-    if not validate_provider_identity(source.kind, consent_key).valid_source_ref(
-            identity['source_ref'], source_id=identity['source_id'], workspace_id=source.workspace_id):
-        # Published, the row would make the whole file unreadable.
-        raise NativeDiscoveryError(
-            f"native source {consent_key!r} is named {identity['source_ref']!r}, which its scanned workspace "
-            'cannot carry'
-        )
-    return identity
+    return {**identity, 'workspace_id': workspace_id}
 
 
 def _folder_segments(folders: list[Any]) -> dict[str, str]:

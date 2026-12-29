@@ -53,6 +53,7 @@ def _catchup_home(tmp_path, monkeypatch, *, entries=None, native=()):
     consent = {
         source.consent_key: {
             'enabled': True,
+            'workspace_id': source.workspace_id,
             **consent_identity_fields(kind=source.kind, consent_key=source.consent_key),
         }
         for source in native

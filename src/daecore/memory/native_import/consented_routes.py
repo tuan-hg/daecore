@@ -44,7 +44,7 @@ def select_consented_native_memory_sources(
         if not entry or entry.get('enabled') is not True:
             continue
         live_sources = by_key.get(consent_key, [])
-        out.extend(_attributed_sources(live_sources, entry.get('workspace_id')))
+        out.extend(live_sources)
         live_path_keys = {root_key(source.path) for source in live_sources}
         routes = _entry_routes(consent_key, entry, already_read=live_path_keys)
         if live_sources and not include_all_consent:
@@ -52,14 +52,6 @@ def select_consented_native_memory_sources(
         live_segments = {source.segment_key for source in live_sources}
         out.extend(_consented_route(route, live_segments) for route in routes)
     return out
-
-
-def _attributed_sources(sources, prior_workspace):
-    """Keep durable attribution through transient registry failures."""
-    for source in sources:
-        if source.workspace_id is None and prior_workspace:
-            source = replace(source, workspace_id=str(prior_workspace))
-        yield source
 
 
 def _entry_routes(
