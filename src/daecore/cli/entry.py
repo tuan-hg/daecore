@@ -29,10 +29,7 @@ def _render_operation_refusal(refusal, term, *, debug: bool) -> None:
         )
     elif refusal.code == 'operation.uninstall_pending':
         title = 'An unfinished uninstall needs attention'
-        detail = (
-            'Daecore will not start other work until the uninstall is '
-            'completed or recovered.'
-        )
+        detail = 'Daecore will not start other work until the uninstall is finished.'
     elif refusal.code == 'operation.unknown':
         title = 'This command is unavailable'
         detail = 'The current Daecore runtime does not recognize this operation.'

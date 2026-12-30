@@ -220,7 +220,8 @@ class LifecycleFlow(Flow):
         interrupted = isinstance(exc_type, type) and issubclass(exc_type, KeyboardInterrupt)
         try:
             if interrupted or exc_type is None:
-                self.finish('interrupted')
+                # An interruption can carry what was left behind and how to go on.
+                self.finish('interrupted', detail=str(exc or '') or None)
             else:
                 self.finish('failed', detail=reason(exc) if exc is not None else None)
             if interrupted:

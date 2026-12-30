@@ -25,7 +25,7 @@ from tests.relay._spawn import capture_spawn_commands
 @pytest.fixture
 def admitted_home(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setattr(uninstall_barrier, 'recover_uninstall_transaction', lambda: SimpleNamespace(spawn_allowed=True))
+    monkeypatch.setattr(uninstall_barrier, 'inspect_uninstall_transaction', lambda: SimpleNamespace(spawn_allowed=True))
     monkeypatch.setattr(spawn_guard, 'maintenance_artifact_spawn_refusal', lambda: None)
     monkeypatch.setattr(spawn_guard, 'user_disabled_spawn_refusal', lambda: None)
     return tmp_path

@@ -48,7 +48,7 @@ class InstallationBarriers(Protocol):
         """The maintenance records now."""
 
     def interrupted_uninstall(self) -> str | None:
-        """Why an interrupted uninstall must converge first ('' when it gives no reason), or None when none must."""
+        """Why an unfinished uninstall stops new work, or None when there is none."""
 
     def recover_maintenance(self, *, wait_for_update_recovery: bool) -> str | None:
         """Run the bounded automatic recovery of abandoned maintenance: why it stopped when it is blocked, else None."""

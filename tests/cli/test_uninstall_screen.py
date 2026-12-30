@@ -20,14 +20,14 @@ def _watch(monkeypatch) -> list[tuple[str, str | None]]:
     from daecore.setup import (
         uninstall,
         uninstall_bundle_proof,
-        uninstall_execution,
+        uninstall_earlier,
         uninstall_home,
         uninstall_intent,
     )
 
     seen = []
     for owner, name in (
-            (uninstall_execution, 'recover_before_uninstall'), (uninstall, 'build_uninstall_plan'),
+            (uninstall_earlier, 'earlier_uninstall'), (uninstall, 'build_uninstall_plan'),
             (key_material, 'plan_key_deletion'), (uninstall_bundle_proof, 'prove_bundle_adoptable'),
             (uninstall_home, 'revalidate_home_safety'), (activation, 'request_daemon_stop'),
             (retirement, 'remove_for_purge'), (uninstall, 'apply_uninstall'),
@@ -62,9 +62,10 @@ def test_each_row_names_the_work_that_keeps_your_memory(home, tmp_path, monkeypa
     assert _uninstall(tmp_path, purge=False) == 0
 
     assert seen == [
-        ('recover_before_uninstall', 'Checking for an unfinished uninstall'),
+        ('earlier_uninstall', 'Checking for an unfinished uninstall'),
         ('build_uninstall_plan', 'Reading agent files'),
         ('prove_bundle_adoptable', 'Checking your memory'),
+        ('earlier_uninstall', 'Checking that nothing changed'),
         ('revalidate_home_safety', 'Checking that nothing changed'),
         ('prove_bundle_adoptable', 'Checking that nothing changed'),
         ('request_daemon_stop', 'Stopping Daecore'),
@@ -81,9 +82,10 @@ def test_each_row_names_the_work_of_a_purge(home, tmp_path, monkeypatch):
     assert _uninstall(tmp_path, purge=True) == 0
 
     assert seen == [
-        ('recover_before_uninstall', 'Checking for an unfinished uninstall'),
+        ('earlier_uninstall', 'Checking for an unfinished uninstall'),
         ('build_uninstall_plan', 'Reading agent files'),
         ('plan_key_deletion', 'Checking what will be deleted'),
+        ('earlier_uninstall', 'Checking that nothing changed'),
         ('revalidate_home_safety', 'Checking that nothing changed'),
         ('request_daemon_stop', 'Stopping Daecore'),
         ('remove_for_purge', 'Deleting old folders'),

@@ -6,8 +6,9 @@ import sys
 from daecore import term
 
 from . import execute
-from ._contracts import UNFINISHED_UNINSTALL, ResolvedSetupPlan
+from ._contracts import ResolvedSetupPlan
 from ._planning import validate_setup_plan
+from ._uninstall_block import stopped_by_uninstall
 from .interaction import show_failed_writes
 from .merge.types import SetupError
 from .plan import HostPlan
@@ -24,30 +25,10 @@ def apply_setup_plan(
     ``allow_completed_uninstall`` is reserved for the enclosing install DAG:
     it permits that already-approved rebuild to restore host wiring while the
     completed full-uninstall tombstone continues fencing every daemon spawn.
-    Pending or failed recovery always blocks, and standalone setup never opts
+    An unfinished uninstall always blocks, and standalone setup never opts
     into this exception.
     """
-    from daecore.daemon.uninstall_barrier import RecoveryStatus, recover_uninstall_transaction
-
-    recovery = recover_uninstall_transaction()
-    blocked = recovery.status in {
-        RecoveryStatus.FAILED,
-        RecoveryStatus.PENDING,
-    } or (
-        recovery.status is RecoveryStatus.UNINSTALLED
-        and not allow_completed_uninstall
-    )
-    if blocked:
-        term.step(
-            'fail',
-            UNFINISHED_UNINSTALL,
-            detail=(
-                'run `daecore setup` to install Daecore again'
-                if recovery.status is RecoveryStatus.UNINSTALLED
-                else recovery.reason
-            ),
-            stream=sys.stderr,
-        )
+    if stopped_by_uninstall(finished_too=not allow_completed_uninstall):
         return 1
     from daecore.lifecycle_gate import acquire_host_config_lease
 

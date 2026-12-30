@@ -143,11 +143,11 @@ def test_disable_lease_refusals_carry_the_disabled_kind(relay):
     )
 
 
-def test_uninstall_verdict_is_retryable_only_while_pending(relay):
+def test_waiting_never_cures_an_uninstall_verdict(relay):
     pending = relay.uninstall_recovery_refusal(status="pending", spawn_allowed=False, reason="r")
     done = relay.uninstall_recovery_refusal(status="uninstalled", spawn_allowed=False, reason="r")
 
-    assert (pending["retryable"], done["retryable"]) == (True, False)
+    assert (pending["retryable"], done["retryable"]) == (False, False)
     assert set(done) == {
         "kind", "status", "spawn_allowed", "retryable", "reason",
         "transaction_id", "disposition", "applied",

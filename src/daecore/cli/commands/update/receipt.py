@@ -71,13 +71,13 @@ def display_version(version: str | None) -> str | None:
 
 def finish_blocked(version: str | None, flow) -> int | None:
     """Read startup permission at the verdict, after all required install work succeeded."""
-    from daecore.daemon.uninstall_barrier import RecoveryStatus, inspect_uninstall_transaction
+    from daecore.daemon.uninstall_barrier import UninstallState, inspect_uninstall_transaction
     from daecore.relay_support.startup import refusal_sentence
 
     recovery = inspect_uninstall_transaction()
     if recovery.spawn_allowed:
         return None
-    needs_setup = recovery.status is RecoveryStatus.UNINSTALLED
+    needs_setup = recovery.status is UninstallState.UNINSTALLED
     shown = display_version(version)
     release = 'Version' if shown is None else term.version(shown)
     title = f'{release} installed · ' + ('setup required' if needs_setup else 'startup blocked')

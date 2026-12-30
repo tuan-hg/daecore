@@ -755,10 +755,7 @@ def test_cmd_serve_returns_uninstalled_tombstone_without_singleton_or_bind(
     )
     transaction = begin_uninstall_transaction(intent)
     commit_uninstall_transaction(transaction)
-    complete_uninstall_transaction(
-        transaction.transaction_id,
-        disposition='uninstalled',
-    )
+    complete_uninstall_transaction(transaction.transaction_id)
     monkeypatch.setattr(
         daemon_serve,
         '_check_singleton',
@@ -775,7 +772,7 @@ def test_cmd_serve_returns_uninstalled_tombstone_without_singleton_or_bind(
     ))
 
     assert rc == exit_codes.OK
-    payload = json.loads(capsys.readouterr().err.strip())
+    payload = json.loads(capsys.readouterr().err.splitlines()[-1])
     assert payload['kind'] == 'daecore.lifecycle.uninstall-recovery'
     assert payload['status'] == 'uninstalled'
     assert payload['spawn_allowed'] is False
@@ -811,10 +808,7 @@ def test_cmd_serve_accepts_only_the_matching_approved_install_start(
     )
     transaction = begin_uninstall_transaction(intent)
     commit_uninstall_transaction(transaction)
-    complete_uninstall_transaction(
-        transaction.transaction_id,
-        disposition='purged',
-    )
+    complete_uninstall_transaction(transaction.transaction_id)
     monkeypatch.setenv(INSTALL_TRANSACTION_ENV_VAR, transaction.transaction_id)
     from daecore.relay_support.environment import handoff_value
     from tests._helpers.handoffs import capture_handoffs

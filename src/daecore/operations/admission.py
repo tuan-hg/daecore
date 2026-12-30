@@ -170,12 +170,8 @@ def _uninstall_transaction_refusal(
     *,
     trace: bool,
 ) -> OperationRefusedError | None:
-    # A committed-but-incomplete uninstall means the installation is mid-
-    # destruction (or was, when the coordinator died). Ordinary operations
-    # must not run against a half-removed home; only the uninstall command
-    # itself stays admissible so it can converge its own journal. The journal
-    # file does not exist outside that window, so the common-path cost is one
-    # stat miss.
+    # Ordinary work must not run in a half-removed home. Only the uninstall command
+    # can finish the removal. Without a record this costs one failed file lookup.
     if request.operation_type in _UNINSTALL_OPERATION_TYPES:
         return None
     reason = reader.interrupted_uninstall()
@@ -183,14 +179,12 @@ def _uninstall_transaction_refusal(
         return None
     return request.refusal(
         "operation.uninstall_pending",
-        reason=reason or "an interrupted uninstall requires convergence",
+        reason=reason,
         blocked_by="uninstall",
         posture=Posture.OFFLINE,
-        retryable=True,
-        retry_after_class="after-maintenance",
         recovery_action=(
-            "run `daecore uninstall --dry-run` to inspect the interrupted "
-            "transaction, then `daecore uninstall` to converge it"
+            "run `daecore uninstall --dry-run` to see what is left to remove, "
+            "then `daecore uninstall` to finish; neither deletes your memory"
         ),
         trace=trace,
     )

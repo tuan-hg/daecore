@@ -153,7 +153,7 @@ def test_keys_changed_after_the_review_stop_a_purge(setup, monkeypatch, capsys):
 
 @pytest.fixture
 def stopped(setup, monkeypatch):
-    """The same home, after a committed uninstall whose process died before it removed anything."""
+    """The same home, after an uninstall that stopped right after the service did."""
     from daecore.setup import uninstall_execution
 
     apply, attempts = uninstall_execution.execute_uninstall, []
@@ -161,7 +161,8 @@ def stopped(setup, monkeypatch):
     def dies_once(plan, **options):
         attempts.append(plan)
         if len(attempts) == 1:
-            raise RuntimeError('simulated process death after commit')
+            options['checkpoint']('daemon-stopped')
+            raise RuntimeError('simulated process death after a step')
         return apply(plan, **options)
 
     monkeypatch.setattr(uninstall_execution, 'execute_uninstall', dies_once)
@@ -169,26 +170,25 @@ def stopped(setup, monkeypatch):
     return setup
 
 
-def test_a_retry_never_removes_a_home_whose_memory_was_replaced(stopped, capsys):
+def test_a_retry_shows_and_keeps_the_memory_that_is_there_now(stopped, capsys):
     replacement = stopped.store.with_name('another-store')
     replacement.write_bytes(b'ENC')
     os.replace(replacement, stopped.store)
     capsys.readouterr()
 
-    assert stopped.run() == 1
+    assert stopped.run() == 0
 
-    assert 'the preserved memory bundle diverged from the committed proof' in capsys.readouterr().err
-    assert (stopped.home / 'index.db.gen-0001').exists() and stopped.stops == []
+    assert 'An earlier uninstall did not finish' in capsys.readouterr().out
+    assert stopped.store.read_bytes() == b'ENC' and not (stopped.home / 'index.db.gen-0001').exists()
 
 
-def test_a_retry_is_not_finished_until_its_result_is_checked(stopped, monkeypatch):
-    from daecore.daemon import uninstall_barrier, uninstall_transaction
+def test_a_retry_is_not_finished_until_its_result_is_checked(stopped, monkeypatch, capsys):
+    from daecore.daemon.uninstall_transaction import read_uninstall_transaction
     from daecore.setup import uninstall_intent
 
     monkeypatch.setattr(uninstall_intent, 'verify_host_postimages', lambda _intent: (False, 'an entry came back'))
 
-    recovered = uninstall_barrier.recover_uninstall_transaction()
+    assert stopped.run() == 1
 
-    assert recovered.status is uninstall_barrier.RecoveryStatus.FAILED
-    assert 'an entry came back' in recovered.reason
-    assert uninstall_transaction.read_uninstall_transaction().phase == 'recovery_failed'
+    assert 'an entry came back' in capsys.readouterr().err
+    assert read_uninstall_transaction().unfinished

@@ -82,8 +82,7 @@
  ],
  "daemon->setup": [
   "daemon/candidate_checks.py",
-  "daemon/trust.py",
-  "daemon/uninstall_barrier.py"
+  "daemon/trust.py"
  ],
  "daemon->transfer": [
   "daemon/operation_hooks.py"
@@ -122,18 +121,18 @@
   "setup/bootstrap/doctor.py"
  ],
  "setup->daemon": [
-  "setup/_application.py",
   "setup/_planning.py",
+  "setup/_uninstall_block.py",
   "setup/_uninstall_removal.py",
   "setup/_uninstall_runtime.py",
   "setup/assurance_provider.py",
-  "setup/bootstrap/__init__.py",
   "setup/bootstrap/_acceleration.py",
   "setup/bootstrap/planning.py",
   "setup/bootstrap/readiness.py",
   "setup/cli.py",
   "setup/refresh_snapshot.py",
   "setup/render.py",
+  "setup/uninstall_earlier.py",
   "setup/uninstall_execution.py",
   "setup/uninstall_intent.py"
  ],

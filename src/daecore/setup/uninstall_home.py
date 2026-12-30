@@ -209,8 +209,8 @@ def _refuse_home_reduction(target: Path) -> str | None:
     Two independent blast-radius gates: dangerous roots are refused
     unconditionally, and any other directory must carry a Daecore ownership
     marker before its unrecognised entries may be deleted. A marker-less
-    directory with nothing to delete passes (an empty or never-provisioned
-    home reduces to a no-op, not an error).
+    directory with nothing to delete passes: an empty or never-provisioned
+    home, or the empty folders that a stopped purge left.
     """
     reason = _dangerous_root_reason(target)
     if reason is not None:
@@ -218,7 +218,8 @@ def _refuse_home_reduction(target: Path) -> str | None:
     if _looks_like_daecore_home(target):
         return None
     try:
-        has_entries = any(target.iterdir())
+        has_entries = any(
+            _is_fs_link(entry) or not file_probe.path_is_dir(entry) or any(entry.iterdir()) for entry in target.iterdir())
     except OSError as exc:
         return f'cannot enumerate {target} ({exception_text.reason(exc)})'
     if has_entries:
@@ -358,14 +359,17 @@ def _same_entry(entry: Path, named: Path) -> bool:
     return entry_stat is not None and named_stat is not None and os.path.samestat(entry_stat, named_stat)
 
 
-def _remove_path(path: Path, *, dry_run: bool, bundle_payload: bool = False) -> UninstallReport:
+def _remove_path(
+    path: Path, *, dry_run: bool, bundle_payload: bool = False, first: Path | None = None,
+) -> UninstallReport:
     """Remove one non-bundle home artifact (file or dir tree), best-effort.
 
     A busy or ACL-denied path reports ``error`` rather than raising, so the
     reduce pass finishes and the receipt shows exactly what could not go.
     A symlink or junction is unlinked as a link — the target tree is never
     entered (``os.unlink`` removes directory links on Windows without
-    touching their contents).
+    touching their contents). ``first`` goes before the rest of its folder, so
+    that its absence shows a later uninstall that the removal had begun.
     """
     item = UninstallItem(
         target_path=path,
@@ -380,6 +384,8 @@ def _remove_path(path: Path, *, dry_run: bool, bundle_payload: bool = False) -> 
             return UninstallReport(item=item, status='removed', detail=f'dry-run: would remove {path}')
         linked_store = path.resolve(strict=True) if bundle_payload and linked else None
         if not linked and file_probe.path_is_dir(path):
+            if first is not None:
+                physical_path(first).unlink(missing_ok=True)
             shutil.rmtree(physical_path(path))
         else:
             path.unlink()
@@ -565,7 +571,8 @@ def remove_bundle_payload(
         ) if file_probe.path_exists(path)
     )
     for path in targets:
-        reports.append(_remove_path(path, dry_run=dry_run, bundle_payload=True))
+        # A folder without store.enc no longer counts as memory.
+        reports.append(_remove_path(path, dry_run=dry_run, bundle_payload=True, first=path / 'store.enc'))
     return reports
 
 
@@ -580,17 +587,20 @@ def remove_bundle_custody(
     frozen key-deletion plan completed. Ownership is verified from content,
     never from the two filenames alone.
     """
+    from daecore.security.key_material import provider_record_path
+
     target = Path(daecore_home if daecore_home is not None else home())
     if not file_probe.path_exists(target):
         return []
-    targets: list[Path] = []
+    reports: list[UninstallReport] = []
     keystore = target / _KEYSTORE_DIRNAME
     if file_probe.path_exists(keystore) and _is_daecore_keystore(keystore):
-        targets.append(keystore)
+        # A provider record left without its home identity would refuse every later purge.
+        reports.append(_remove_path(keystore, dry_run=dry_run, first=provider_record_path(target)))
     manifest = target / BUNDLE_MANIFEST_FILENAME
     if file_probe.path_exists(manifest) and _is_daecore_manifest(manifest):
-        targets.append(manifest)
-    return [_remove_path(path, dry_run=dry_run) for path in targets]
+        reports.append(_remove_path(manifest, dry_run=dry_run))
+    return reports
 
 
 def remove_home_root(

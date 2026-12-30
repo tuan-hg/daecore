@@ -445,21 +445,24 @@ def _stage_uninstall_transaction(*, commit: bool) -> None:
         commit_uninstall_transaction(transaction)
 
 
-@pytest.mark.parametrize("commit", [False, True])
-def test_pending_uninstall_transaction_refuses_ordinary_admission(
-    isolated_control: Path,
-    commit: bool,
-) -> None:
-    """A prepared or committed uninstall journal is a durable admission
-    barrier: ordinary operations must not run against a home that is (or was,
-    when the coordinator died) mid-destruction. Only the uninstall verb stays
-    admissible so it can converge its own journal."""
-    _stage_uninstall_transaction(commit=commit)
+def test_an_uninstall_that_never_began_stops_no_work(isolated_control: Path) -> None:
+    """Its process died before the commit, so it removed nothing."""
+    _stage_uninstall_transaction(commit=False)
+
+    context = admit_operation("daecore.cli.refresh", initiator=Initiator.CLI)
+    context.close()
+
+
+def test_an_unfinished_uninstall_refuses_ordinary_admission(isolated_control: Path) -> None:
+    """Ordinary operations must not run against a home that is, or was, half removed. Only the uninstall
+    itself stays admissible, because it alone can finish."""
+    _stage_uninstall_transaction(commit=True)
 
     with pytest.raises(OperationRefusedError) as raised:
         admit_operation("daecore.cli.refresh", initiator=Initiator.CLI)
-    assert raised.value.refusal.code == "operation.uninstall_pending"
-    assert raised.value.refusal.retryable is True
+    refusal = raised.value.refusal
+    assert refusal.code == "operation.uninstall_pending" and refusal.retryable is False
+    assert "`daecore uninstall`" in refusal.recovery_action
 
     context = admit_operation(
         "daecore.cli.uninstall.preview", initiator=Initiator.CLI,

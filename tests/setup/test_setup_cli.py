@@ -17,7 +17,6 @@ from daecore.setup import cli
 from daecore.setup import render as render_mod
 from daecore.setup.hosts import HOST_KEYS
 from tests._helpers.setup import run_host_setup
-from tests.term.shape import closing_verdicts
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -294,7 +293,7 @@ def test_check_behind_an_uninstall_names_the_block_and_full_setup_as_the_fix(wir
 
     record = staged_uninstall()
     commit_uninstall_transaction(record)
-    complete_uninstall_transaction(record.transaction_id, disposition='uninstalled')
+    complete_uninstall_transaction(record.transaction_id)
 
     assert run_host_setup(['--check']) == 1
 
@@ -316,7 +315,7 @@ def test_check_behind_an_uninstall_still_names_the_block_when_files_are_current(
     assert run_host_setup(['--host', 'claude', '--yes']) == 0
     record = staged_uninstall()
     commit_uninstall_transaction(record)
-    complete_uninstall_transaction(record.transaction_id, disposition='uninstalled')
+    complete_uninstall_transaction(record.transaction_id)
     capsys.readouterr()
 
     assert run_host_setup(['--check']) == 1
@@ -335,7 +334,7 @@ def test_check_behind_an_uninstall_names_the_block_when_planning_fails(wired, mo
 
     record = staged_uninstall()
     commit_uninstall_transaction(record)
-    complete_uninstall_transaction(record.transaction_id, disposition='uninstalled')
+    complete_uninstall_transaction(record.transaction_id)
     monkeypatch.setattr(cli, 'resolve_setup_plan', lambda _opts, **_kwargs: 1)
 
     assert run_host_setup(['--check']) == 1
@@ -756,14 +755,14 @@ def test_invalid_utf8_in_a_selected_host_is_a_failed_preflight(wired, capsys):
 
 
 def test_only_install_rebuild_may_apply_setup_behind_completed_uninstall(monkeypatch, tmp_path):
-    from daecore.daemon.uninstall_barrier import RecoveryResult, RecoveryStatus
+    from daecore.daemon.uninstall_barrier import UninstallBarrier, UninstallState
     from daecore.setup.execute import ApplyReport
 
-    recovery = RecoveryResult(
-        RecoveryStatus.UNINSTALLED, False, 'system was uninstalled', disposition='uninstalled',
+    recovery = UninstallBarrier(
+        UninstallState.UNINSTALLED, 'system was uninstalled', disposition='uninstalled',
     )
     monkeypatch.setattr(
-        'daecore.daemon.uninstall_barrier.recover_uninstall_transaction', lambda: recovery,
+        'daecore.daemon.uninstall_barrier.inspect_uninstall_transaction', lambda: recovery,
     )
     released = []
     lease = SimpleNamespace(release=lambda: released.append(True))
@@ -965,75 +964,6 @@ def test_connected_picker_does_not_repeat_the_command_header(wired, monkeypatch,
     assert [host.host for host in plan.host_plans if host.enabled] == ['shared']
 
     assert 'daecore setup' not in capsys.readouterr().err
-
-
-# === Uninstall-recovery receipts ===
-
-
-def _nothing_to_change():
-    """A resolved plan with no agent, no advice and no relay: nothing to change or approve."""
-    return SimpleNamespace(has_actions=False, host_plans=(), options=SimpleNamespace(refresh_templates=False),
-                           advisories=(), relay=None)
-
-
-def test_recovery_receipt_survives_a_standalone_setup_lifecycle(monkeypatch, capsys):
-    from daecore.daemon.uninstall_barrier import RecoveryResult, RecoveryStatus
-
-    recovery = RecoveryResult(
-        RecoveryStatus.ROLLED_BACK,
-        True,
-        'staged host changes were restored before setup',
-        transaction_id='tx-setup-recovery',
-        applied=True,
-    )
-    monkeypatch.setattr(
-        'daecore.daemon.uninstall_barrier.recover_uninstall_transaction',
-        lambda: recovery,
-    )
-    resolved = _nothing_to_change()
-    monkeypatch.setattr(cli, 'resolve_setup_plan', lambda _opts, **_kwargs: resolved)
-
-    def apply_setup_plan(_plan, *, flow=None, **_kwargs):
-        flow.finish('ready', detail='host configuration verified; written=0; unchanged=1')
-        return 0
-
-    monkeypatch.setattr(cli, 'apply_setup_plan', apply_setup_plan)
-
-    rc = run_host_setup(['--host', 'codex', '--yes'])
-
-    rendered = capsys.readouterr().out
-    assert rc == 0
-    assert 'Undid an earlier uninstall that did not finish' in rendered
-    assert 'staged host changes were restored before setup' in rendered
-    assert sum(v.startswith('Ready —') for v in closing_verdicts(rendered)) == 1
-
-
-def test_previously_completed_rollback_does_not_print_an_applied_receipt(
-    monkeypatch, capsys,
-):
-    from daecore.daemon.uninstall_barrier import RecoveryResult, RecoveryStatus
-
-    recovery = RecoveryResult(
-        RecoveryStatus.ROLLED_BACK,
-        True,
-        'prepared uninstall staging was already rolled back',
-        transaction_id='tx-rolled-back',
-        applied=False,
-    )
-    monkeypatch.setattr(
-        'daecore.daemon.uninstall_barrier.recover_uninstall_transaction',
-        lambda: recovery,
-    )
-    monkeypatch.setattr(
-        cli, 'resolve_setup_plan',
-        lambda _opts, **_kwargs: _nothing_to_change(),
-    )
-    monkeypatch.setattr(cli, 'apply_setup_plan', lambda *_a, **_kw: 0)
-
-    rc = run_host_setup(['--host', 'codex', '--yes'])
-
-    assert rc == 0
-    assert 'prior uninstall recovery applied' not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize('selected,node,warning', [

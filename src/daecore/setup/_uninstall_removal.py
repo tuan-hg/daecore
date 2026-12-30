@@ -1,4 +1,4 @@
-"""Run the same ordered removal phases for a command or journal recovery."""
+"""Take an approved uninstall's targets away in their fixed order."""
 from __future__ import annotations
 
 import os
@@ -15,8 +15,7 @@ _DELETING_REST = 'Deleting the index, models and backups'
 class RemovalExecution:
     """Take one approved plan apart in its fixed order. The journal records each step that finished."""
 
-    def __init__(self, plan: types.ApprovedUninstallPlan, checkpoint, completed_steps, on_notice,
-                 leave_runtime: bool = False):
+    def __init__(self, plan: types.ApprovedUninstallPlan, checkpoint, on_notice, leave_runtime: bool = False):
         self.checkpoint = checkpoint
         self.on_notice = on_notice
         self.leave_runtime = leave_runtime
@@ -24,7 +23,6 @@ class RemovalExecution:
         self.dry_run = plan.dry_run
         self.purge = plan.purge
         self.system_home = plan.system_home
-        self.completed = set(completed_steps)
         self.host_reports: list[types.UninstallReport] = []
         self.system_reports: list[types.UninstallReport] = []
         self._memory = PurgedMemory(self, plan) if plan.purge else KeptMemory(self, plan)
@@ -41,7 +39,6 @@ class RemovalExecution:
     def complete_step(self, step: str) -> None:
         if self.checkpoint is not None:
             self.checkpoint(step)
-        self.completed.add(step)
 
     def run(self) -> types.UninstallResult:
         for allowed in (self._targets_are_current, self._stop_daemon, self._remove_document_reader):
@@ -83,15 +80,13 @@ class RemovalExecution:
         if self.dry_run:
             return True  # A preview stops nothing; its review says what uninstall would do.
         self.starting('Stopping Daecore')
-        if 'daemon-stopped' in self.completed:
-            self.notify('skip', 'Stop Daecore', detail='already completed')
-            return True
         stop_status, stop_detail = stop_daemon(self.system_home)
         if stop_status == 'failed':
             self.notify('fail', 'Stop Daecore', detail=stop_detail, error_stream=True)
             return False
         if stop_status != 'stopped':
             self.notify('skip', 'Stop Daecore', detail=stop_detail)
+        # Nothing is removed before this step: an uninstall without any finished step can be undone.
         self.complete_step('daemon-stopped')
         return True
 
@@ -117,7 +112,7 @@ class RemovalExecution:
         """
         from daecore.daemon.relocation.retirement import left_by_moves, remove_for_purge
 
-        if self.dry_run or 'moves-finished' in self.completed:
+        if self.dry_run:
             return
         self.starting('Deleting old folders')
         try:
@@ -157,12 +152,10 @@ class RemovalExecution:
         venv can't crash the sweep."""
         from daecore.setup.uninstall_home import reduce_home_to_bundle
 
-        if not self.dry_run and 'home-reduced' in self.completed:
-            return
         self.starting(_DELETING_REST)
         self.system_reports = reduce_home_to_bundle(
             self.system_home, dry_run=self.dry_run, remove_runtime=self._remove_runtime)
-        # A runtime left for the launcher is not gone yet, so a recovery must still see this step as open.
+        # A runtime left for the launcher is not gone yet.
         if not self.dry_run and not self._has(self.system_reports, 'error', 'deferred'):
             self.complete_step('home-reduced')
 

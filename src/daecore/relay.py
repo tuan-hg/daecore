@@ -1542,12 +1542,12 @@ def uninstall_recovery_refusal(
     disposition=None,
     applied: bool = False,
 ) -> dict:
-    """The structured uninstall-journal verdict; only ``pending`` is retryable."""
+    """The structured uninstall-journal verdict. Waiting cures none: a person finishes or repairs it."""
     return {
         'kind': UNINSTALL_RECOVERY_KIND,
         'status': status,
         'spawn_allowed': spawn_allowed,
-        'retryable': status == 'pending',
+        'retryable': False,
         'reason': reason,
         'transaction_id': transaction_id,
         'disposition': disposition,
@@ -5644,8 +5644,8 @@ def refusal_sentence(refusal: dict) -> str:
     if refusal.get('kind') == UNINSTALL_RECOVERY_KIND:
         sentence = {
             'uninstalled': 'Daecore is uninstalled; run `daecore setup` to install it again.',
-            'pending': 'Daecore is finishing an interrupted uninstall; retry when it is done.',
-        }.get(refusal.get('status'), 'Daecore cannot confirm its uninstall state; run `daecore status`.')
+            'pending': 'An uninstall of Daecore is running or did not finish; run `daecore uninstall` to finish it.',
+        }.get(refusal.get('status'), 'Daecore cannot use its uninstall record; run `daecore uninstall`.')
     elif refusal.get('kind') == LIFECYCLE_DISABLED_KIND:
         sentence = f'{TURNED_OFF_NOTICE}.'
     elif refusal.get('kind') == HOME_UNAVAILABLE_KIND:
@@ -5768,7 +5768,7 @@ def _native_uninstall_spawn_refusal() -> dict | None:
         return None
     if phase in UNINSTALL_RECOVERABLE_PHASES:
         status = 'pending'
-        reason = 'a committed uninstall requires automatic recovery'
+        reason = 'an uninstall is running or stopped before it finished'
     else:
         status = 'uninstalled'
         reason = 'Daecore is uninstalled; run daecore setup before startup'

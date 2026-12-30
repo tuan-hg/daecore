@@ -3,12 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import os
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from daecore import exception_text
-from daecore.relay_support import protocol
 from daecore.setup.uninstall_types import UninstallItem
 
 
@@ -65,7 +63,7 @@ def build_uninstall_intent(
     bundle_proof: dict[str, Any] | None = None,
     store_targets: tuple[tuple[Path, Path], ...] = (),
 ) -> dict[str, Any]:
-    """Freeze one non-secret, recovery-sufficient uninstall intent."""
+    """Everything one uninstall approves, without the content of any file."""
     if home_id is not None and not isinstance(home_id, str):
         raise ValueError('home_id must be a string or None')
     return {
@@ -116,28 +114,17 @@ def verify_store_terminal_states(intent: dict[str, Any]) -> tuple[bool, str]:
     return True, 'physical store targets are absent'
 
 
-def _descriptor_item(value: dict[str, Any]) -> Any:
-    from daecore.daemon.uninstall_transaction import TransactionIntegrityError
-
-    if 'reviewed_entry' not in value:
-        raise TransactionIntegrityError('uninstall journal lacks the reviewed entry')
-    reviewed = value['reviewed_entry']
-    if reviewed is not None and (
-        not protocol.is_lower_hex(reviewed, 64) or value.get('planned_status') != 'removed'
-    ):
-        raise TransactionIntegrityError('invalid reviewed entry in uninstall journal')
-    try:
-        return UninstallItem(
-            target_path=Path(value['target_path']),
-            kind=str(value['kind']),
-            sentinels=list(value.get('sentinels') or ()),
-            json_paths=list(value.get('json_paths') or ()),
-            md_section=value.get('md_section'),
-            rationale=str(value.get('rationale') or ''),
-            reviewed_entry=reviewed,
-        )
-    except (KeyError, TypeError, ValueError) as exc:
-        raise TransactionIntegrityError('invalid host item in uninstall journal') from exc
+def recorded_item(value: dict[str, Any]) -> UninstallItem:
+    """One agent file as a record names it, without the outcome that was planned for it."""
+    return UninstallItem(
+        target_path=Path(value['target_path']),
+        kind=value['kind'],
+        sentinels=list(value['sentinels']),
+        json_paths=list(value['json_paths']),
+        md_section=value['md_section'],
+        rationale=value['rationale'],
+        reviewed_entry=value.get('reviewed_entry'),
+    )
 
 
 def _current_bytes(path: Path) -> bytes | None:
@@ -149,7 +136,7 @@ def _current_bytes(path: Path) -> bytes | None:
         return None
     except OSError as exc:
         raise UninstallTransactionError(
-            f'cannot read recovery target {path}: {exception_text.reason(exc)}',
+            f'cannot read uninstall target {path}: {exception_text.reason(exc)}',
         ) from exc
 
 
@@ -165,68 +152,6 @@ def _matches_image(
     )
 
 
-def reconstruct_host_plan(intent: dict[str, Any]) -> list[Any]:
-    """Rebuild the exact host plan by hash-only compare-and-swap.
-
-    Preimage targets are deterministically replanned and their resulting
-    postimage hash must equal the committed hash. Already-applied targets are
-    represented as no-ops. A changed file other programs also write must
-    still hold the approved entry or have nothing left to remove.
-    """
-    from daecore.daemon.uninstall_transaction import (
-        TransactionIntegrityError,
-        UninstallTransactionError,
-    )
-    from daecore.setup.hosts import shares_file
-    from daecore.setup.uninstall import resolve_removal, resolve_uninstall_plan
-
-    raw_items = intent.get('host_items')
-    if not isinstance(raw_items, list):
-        raise TransactionIntegrityError('uninstall host intent is invalid')
-    plan: list[Any] = []
-    for value in raw_items:
-        if not isinstance(value, dict):
-            raise TransactionIntegrityError('uninstall host descriptor is invalid')
-        item = _descriptor_item(value)
-        current = _current_bytes(item.target_path)
-        exists, digest = current is not None, None if current is None else hashlib.sha256(current).hexdigest()
-        if _matches_image(exists, digest, value, 'postimage'):
-            plan.append(replace(
-                item,
-                planned_status='noop',
-                planned_detail='already matches committed uninstall postimage',
-                preimage_exists=exists,
-                preimage_hash=digest,
-                reviewed_entry=None,
-            ))
-            continue
-        if not _matches_image(exists, digest, value, 'preimage'):
-            latest = _latest_shared_removal(item, current)
-            if latest is None:
-                raise UninstallTransactionError(
-                    f'uninstall recovery target diverged: {item.target_path}',
-                )
-            plan.append(latest)
-            continue
-        # An app can save a shared file again at any moment, so its removal is planned from the bytes just
-        # compared with the journal; a second read could see that save and look like a broken journal.
-        resolved = (resolve_removal(item, current) if current is not None and shares_file(item.kind)
-                    else resolve_uninstall_plan([item])[0])
-        computed = _host_descriptor(resolved)
-        if (
-            computed['postimage_exists'] is not value.get('postimage_exists')
-            or computed['postimage_hash'] != value.get('postimage_hash')
-            or computed['planned_status'] != value.get('planned_status')
-            or computed['reviewed_entry'] != item.reviewed_entry
-        ):
-            raise TransactionIntegrityError(
-                f'uninstall host action no longer reproduces committed intent: '
-                f'{item.target_path}',
-            )
-        plan.append(resolved)
-    return plan
-
-
 def verify_host_postimages(intent: dict[str, Any]) -> tuple[bool, str]:
     """Verify every host target equals its frozen committed postimage, or holds none of Daecore's entry
     when other programs also write it."""
@@ -239,7 +164,7 @@ def verify_host_postimages(intent: dict[str, Any]) -> tuple[bool, str]:
         if not isinstance(value, dict):
             return False, 'uninstall host descriptor is invalid'
         try:
-            item = _descriptor_item(value)
+            item = recorded_item(value)
             current = _current_bytes(item.target_path)
         except UninstallTransactionError as exc:
             return False, str(exc)
@@ -268,7 +193,7 @@ def _latest_shared_removal(item: Any, current: bytes | None) -> Any | None:
 
 __all__ = [
     'build_uninstall_intent',
-    'reconstruct_host_plan',
+    'recorded_item',
     'verify_host_postimages',
     'verify_store_terminal_states',
 ]

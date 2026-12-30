@@ -961,76 +961,6 @@ def plan_key_deletion(
     return KeyDeletionPlan(home_id, ordered)
 
 
-def key_deletion_plan_from_dict(
-    value: Any, *, home: Path | None = None,
-) -> KeyDeletionPlan:
-    """Rehydrate one journaled plan without accepting arbitrary delete targets.
-
-    The journal contains paths and credential-account names. Treating either as
-    executable input without checking it would turn a corrupt control file into
-    a deletion primitive. Every target is therefore rebuilt from its provider
-    and this home's identity, then compared with the serialized spelling.
-    """
-    import daecore.security.key_material._dpapi as _dpapi
-    import daecore.security.key_material._os_keychain as _os_keychain
-
-    if not isinstance(value, dict):
-        raise ValueError('key-deletion intent is not an object')
-    home_id = value.get('home_id')
-    if home_id is not None and not isinstance(home_id, str):
-        raise ValueError('key-deletion home identity is invalid')
-    raw_targets = value.get('targets')
-    if not isinstance(raw_targets, list):
-        raise ValueError('key-deletion targets are invalid')
-
-    root = _home_root(home)
-    current_sealed = _dpapi.sealed_path(root)
-    allowed_paths = {
-        str(current_sealed.resolve(strict=False)): current_sealed,
-    }
-    allowed_account = _os_keychain.account_for(home_id) if home_id else None
-    targets: list[KeyDeletionTarget] = []
-    seen: set[tuple[ProviderId, str]] = set()
-    for raw in raw_targets:
-        if not isinstance(raw, dict):
-            raise ValueError('key-deletion target is not an object')
-        try:
-            provider = ProviderId(raw['provider'])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError('key-deletion target provider is invalid') from exc
-        locator_text = raw.get('locator')
-        locator_kind = raw.get('locator_kind')
-        if not isinstance(locator_text, str) or not locator_text:
-            raise ValueError('key-deletion target locator is invalid')
-        if provider is ProviderId.WINDOWS_DPAPI:
-            if locator_kind != 'path':
-                raise ValueError('sealed key target must be a path')
-            normalized = str(Path(locator_text).resolve(strict=False))
-            locator = allowed_paths.get(normalized)
-            if locator is None:
-                raise ValueError('sealed key target lies outside this home')
-        elif provider is ProviderId.OS_KEYCHAIN:
-            if locator_kind != 'account' or locator_text != allowed_account:
-                raise ValueError('credential target does not belong to this home')
-            locator = locator_text
-        else:
-            raise ValueError('key-deletion target names a non-persistent provider')
-        identity = (provider, str(locator))
-        if identity in seen:
-            raise ValueError('key-deletion target is duplicated')
-        seen.add(identity)
-        label = _deletion_label(provider, locator)
-        primary = raw.get('primary')
-        if raw.get('label') != label or not isinstance(primary, bool):
-            raise ValueError('key-deletion target description is inconsistent')
-        targets.append(KeyDeletionTarget(provider, locator, label, primary))
-    if [target.primary for target in targets] != sorted(
-        target.primary for target in targets
-    ):
-        raise ValueError('key-deletion targets are not in safe order')
-    return KeyDeletionPlan(home_id, tuple(targets))
-
-
 def revalidate_key_deletion_plan(
     plan: KeyDeletionPlan, *, home: Path | None = None,
 ) -> str | None:
@@ -1106,7 +1036,6 @@ __all__ = [
     'execute_key_deletion',
     'home_id_path',
     'home_identity',
-    'key_deletion_plan_from_dict',
     'keystore_dir',
     'owns_keystore_dir',
     'plan_key_deletion',

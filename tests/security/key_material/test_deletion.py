@@ -83,24 +83,6 @@ class TestPlan:
         assert plan.refused is True
         assert 'no provider record' in str(plan.refusal)
 
-    def test_journal_round_trip_rebuilds_only_the_same_home_target(
-        self, provisioned, keychain_only,
-    ):
-        plan = km.plan_key_deletion()
-
-        restored = km.key_deletion_plan_from_dict(plan.as_dict())
-
-        assert restored == plan
-
-    def test_journal_target_for_another_home_is_refused(
-        self, provisioned, keychain_only,
-    ):
-        payload = km.plan_key_deletion().as_dict()
-        payload['targets'][0]['locator'] = 'daecore.main.' + 'f' * 32
-
-        with pytest.raises(ValueError, match='does not belong'):
-            km.key_deletion_plan_from_dict(payload)
-
     def test_credential_backend_availability_probes_the_real_operation(
         self, fake_keyring,
     ):

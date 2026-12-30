@@ -164,43 +164,23 @@ def run(args) -> int:
 
 
 def _uninstall_state(*, check: bool, flow=None) -> bool | None:
-    """None refuses a write or an unfinished uninstall. Only inspection may report a completed block."""
-    from daecore.daemon.uninstall_barrier import (
-        RecoveryStatus,
-        inspect_uninstall_transaction,
-        recover_uninstall_transaction,
-    )
+    """None refuses. True is a finished uninstall that the read-only check goes on behind, and names first."""
+    from daecore.daemon.uninstall_barrier import UninstallState, inspect_uninstall_transaction
+    from daecore.setup._uninstall_block import stopped_by_uninstall
 
-    if check:
-        recovery = inspect_uninstall_transaction()
-    else:
-        recovery = recover_uninstall_transaction()
-    # The check only reads, so a finished uninstall's block does not stop it; the check names the block
-    # first, so a planning failure below still leaves it on screen.
-    blocked = check and recovery.status is RecoveryStatus.UNINSTALLED
-    if blocked:
+    barrier = inspect_uninstall_transaction()
+    if check and barrier.status is UninstallState.UNINSTALLED:
         from daecore.relay_support.startup import refusal_sentence
 
-        term.step('warn', 'Daecore cannot start', detail=refusal_sentence(recovery.as_dict()),
+        # Named before the plan, so that a planning failure below still leaves it on screen.
+        term.step('warn', 'Daecore cannot start', detail=refusal_sentence(barrier.as_dict()),
                   persistent=True, stream=sys.stdout)
-    if not blocked and recovery.status in {
-        RecoveryStatus.FAILED,
-        RecoveryStatus.PENDING,
-        RecoveryStatus.UNINSTALLED,
-    }:
-        gone = recovery.status is RecoveryStatus.UNINSTALLED
-        term.step('fail', 'Daecore was uninstalled' if gone else 'An earlier uninstall is not finished',
-                  detail=None if gone else recovery.reason, fix='daecore setup' if gone else None, stream=sys.stderr)
-        if flow is not None:
-            flow.finish('failed', detail='nothing changed')
-        return None
-    if (
-        recovery.applied
-        and recovery.status is RecoveryStatus.ROLLED_BACK
-    ):
-        term.step('ok', 'Undid an earlier uninstall that did not finish', detail=recovery.reason, persistent=True,
-                  stream=sys.stdout)
-    return blocked
+        return True
+    if not stopped_by_uninstall():
+        return False
+    if flow is not None:
+        flow.finish('failed', detail='nothing changed')
+    return None
 
 
 def _run(opts: CliOptions, *, flow=None) -> int:

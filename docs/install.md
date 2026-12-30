@@ -214,9 +214,19 @@ program that connects it to Daecore, and the purge then names the files that
 remain so you can delete them once the chat is closed.
 
 Review [purge approvals](reference/approvals.md#uninstall-and-purge) first. To
-remove selected memories while keeping Daecore, use [erasure](erasure.md). If
-removal is interrupted, keep the reported recovery state and follow
-[maintenance troubleshooting](troubleshooting.md#commands-refuse-because-maintenance-is-active).
+remove selected memories while keeping Daecore, use [erasure](erasure.md).
+
+### If uninstalling stops partway
+
+After a crash or Ctrl-C, other commands refuse until the uninstall is finished.
+Run `daecore uninstall --dry-run` to see what is left, then `daecore uninstall`.
+It shows its plan and asks before it removes anything more. If nothing had been
+removed yet, Daecore keeps working and you can leave it installed.
+
+Plain `daecore uninstall` keeps your memory, also after an interrupted purge, as
+long as the purge had not begun to delete it. If it had, the command says so, and
+only `daecore uninstall --purge` can finish. To use Daecore again, finish the
+uninstall and then run `daecore setup`.
 
 ## Related pages
 

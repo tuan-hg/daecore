@@ -218,14 +218,15 @@ def _old_folder() -> dict[str, Any] | None:
 
 def _startup_block() -> dict[str, Any] | None:
     """Read, never recover: status must not change the uninstall record it reports."""
-    from daecore.daemon.uninstall_barrier import RecoveryStatus, inspect_uninstall_transaction
+    from daecore.daemon.uninstall_barrier import UninstallState, inspect_uninstall_transaction
     from daecore.relay_support.startup import refusal_sentence
 
     recovery = inspect_uninstall_transaction()
     if recovery.spawn_allowed:
         return None
-    detail = (f'the uninstall record could not be read: {recovery.reason}'
-              if recovery.status is RecoveryStatus.FAILED else refusal_sentence(recovery.as_dict()))
+    detail = refusal_sentence(recovery.as_dict())
+    if recovery.status is UninstallState.FAILED:
+        detail = f'{detail} ({recovery.reason})'
     return {'status': recovery.status.value, 'detail': detail}
 
 

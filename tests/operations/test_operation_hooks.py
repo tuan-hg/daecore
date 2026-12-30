@@ -99,7 +99,7 @@ def test_the_daemon_reader_finds_no_barrier_in_a_fresh_home(isolated_control: Pa
 def test_update_is_still_admitted_behind_a_finished_uninstall(isolated_control: Path):
     """An installation that a keep-memory uninstall blocks can still update, so a release that lifts the
     block can reach it; only an interrupted uninstall stops an update."""
-    from daecore.daemon.uninstall_barrier import RecoveryStatus, inspect_uninstall_transaction
+    from daecore.daemon.uninstall_barrier import UninstallState, inspect_uninstall_transaction
     from daecore.daemon.uninstall_transaction import (
         commit_uninstall_transaction,
         complete_uninstall_transaction,
@@ -110,8 +110,8 @@ def test_update_is_still_admitted_behind_a_finished_uninstall(isolated_control: 
     operation_hooks.install()
     record = staged_uninstall()
     commit_uninstall_transaction(record)
-    complete_uninstall_transaction(record.transaction_id, disposition='uninstalled')
-    assert inspect_uninstall_transaction().status is RecoveryStatus.UNINSTALLED
+    complete_uninstall_transaction(record.transaction_id)
+    assert inspect_uninstall_transaction().status is UninstallState.UNINSTALLED
 
     context = admit_operation(UPDATE_OPERATION_TYPE, initiator=Initiator.CLI)
     try:

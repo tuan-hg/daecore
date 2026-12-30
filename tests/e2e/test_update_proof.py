@@ -57,7 +57,7 @@ if sys.argv[2:] == ['behind-uninstall']:
         manifest_created_at='2026-09-13T00:00:00+00:00', record_count=bundle.record_count,
         bundle_proof=bundle.as_dict()))
     commit_uninstall_transaction(record)
-    complete_uninstall_transaction(record.transaction_id, disposition='uninstalled')
+    complete_uninstall_transaction(record.transaction_id)
 directory = home / 'recovery' / 'updates' / 'proof-drill'
 directory.mkdir(parents=True)
 

@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 from daecore import file_probe, term
-from daecore.setup._contracts import UNFINISHED_UNINSTALL
+from daecore.setup._uninstall_block import stopped_by_uninstall
 from daecore.setup.bootstrap.apply import apply_install
 from daecore.setup.bootstrap.planning import prepare_install
 from daecore.setup.bootstrap.receipt import UNFINISHED, close_unchanged
@@ -175,10 +175,10 @@ def _close(flow, rc: int) -> None:
 
 
 def _run_install(opts: InstallOptions, *, flow, wizard=None) -> int:
-    """Recover prior work, then prepare, approve and apply a new intent."""
-    if not _earlier_uninstall_settled(flow):
-        # Recovery itself may have changed files, so the verdict does not claim that nothing changed.
-        flow.finish('failed', title=UNFINISHED)
+    """Prepare, approve and apply a new intent, unless an unfinished uninstall is in the way."""
+    flow.stage('preflight', 'Checking for an earlier uninstall')
+    if stopped_by_uninstall(finished_too=False):
+        flow.finish('failed', title=UNFINISHED, detail='nothing changed')
         return 1
     while True:
         plan = None
@@ -198,26 +198,6 @@ def _run_install(opts: InstallOptions, *, flow, wizard=None) -> int:
         finally:
             if plan is not None:
                 plan.close()
-
-
-def _earlier_uninstall_settled(flow) -> bool:
-    """Finish or undo an uninstall that stopped, and say what was undone, or why setup cannot go on."""
-    from daecore.daemon.uninstall_barrier import RecoveryStatus, recover_uninstall_transaction
-    from daecore.operations.runtime import yield_operation_admission
-
-    flow.stage('preflight', 'Checking for an earlier uninstall')
-    # Recovery needs exclusive admission. The new install owns no applied
-    # state yet and must release its shared lease before the earlier owner
-    # resumes, then pass the normal barriers again before preparing new work.
-    with yield_operation_admission():
-        recovery = recover_uninstall_transaction()
-    if recovery.status in {RecoveryStatus.FAILED, RecoveryStatus.PENDING}:
-        term.step('fail', UNFINISHED_UNINSTALL, detail=recovery.reason, stream=sys.stderr)
-        return False
-    if recovery.applied and recovery.status is RecoveryStatus.ROLLED_BACK:
-        term.step('ok', 'Undid an earlier uninstall that did not finish', detail=recovery.reason, persistent=True,
-                  stream=sys.stdout)
-    return True
 
 
 def _approve_and_apply(plan, *, flow, wizard):

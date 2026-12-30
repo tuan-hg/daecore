@@ -165,7 +165,7 @@ def _tree(machine, *, hashed='a' * 64) -> Path:
 
 
 def _block_startup(machine) -> None:
-    recovery = SimpleNamespace(status=uninstall_barrier.RecoveryStatus.FAILED, spawn_allowed=False, as_dict=dict)
+    recovery = SimpleNamespace(status=uninstall_barrier.UninstallState.FAILED, spawn_allowed=False, as_dict=dict)
     machine.monkeypatch.setattr(uninstall_barrier, 'inspect_uninstall_transaction', lambda: recovery)
 
 

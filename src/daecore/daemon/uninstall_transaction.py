@@ -1,13 +1,13 @@
-"""The durable record of one uninstall: what was approved, how far it came and how it ended.
+"""The durable record of one uninstall: what was approved, which steps are done and how it ended.
 
 It lives in the user's control directory, outside the Daecore home that the uninstall removes. It holds
-paths, content hashes and finished steps, never the content of an agent file, which can hold secrets.
+paths and content hashes, never the content of an agent file, which can hold secrets.
 """
 from __future__ import annotations
 
 import json
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -22,19 +22,17 @@ from daecore.relay_support.protocol import (
 )
 from daecore.time_utils import utc_now
 
-_TERMINAL_DISPOSITIONS = {
-    'rolled_back',
-    'uninstalled',
-    'purged',
-}
-
 
 class UninstallTransactionError(RuntimeError):
-    """Base durable-uninstall transaction failure."""
+    """The uninstall record cannot be written or changed as asked."""
 
 
 class TransactionIntegrityError(UninstallTransactionError):
-    """The journal cannot be trusted or no longer matches its intent hash."""
+    """The record is damaged or written in a form this version does not know."""
+
+
+class RecordUnreadableError(TransactionIntegrityError):
+    """The record may be sound, but this account cannot read it. The cause carries the refusal."""
 
 
 @dataclass(frozen=True)
@@ -51,18 +49,21 @@ class UninstallTransaction:
     last_error: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return {
-            'schema_version': self.schema_version,
-            'transaction_id': self.transaction_id,
-            'plan_hash': self.plan_hash,
-            'phase': self.phase,
-            'intent': self.intent,
-            'completed_steps': list(self.completed_steps),
-            'created_at': self.created_at,
-            'updated_at': self.updated_at,
-            'disposition': self.disposition,
-            'last_error': self.last_error,
-        }
+        return {**asdict(self), 'completed_steps': list(self.completed_steps)}
+
+    @property
+    def purge(self) -> bool:
+        return self.intent['purge']
+
+    @property
+    def home(self) -> Path:
+        """The Daecore home it takes apart."""
+        return Path(self.intent['system_home'])
+
+    @property
+    def unfinished(self) -> bool:
+        """Whether it may have removed something and did not end. A prepared one never reached its first change."""
+        return self.phase in protocol.UNINSTALL_RECOVERABLE_PHASES
 
 
 def uninstall_journal_path() -> Path:
@@ -88,7 +89,7 @@ def _record_from_dict(value: Any) -> UninstallTransaction:
     reason = protocol.validate_uninstall_journal(value)
     if reason is not None:
         raise TransactionIntegrityError(reason)
-    record = UninstallTransaction(
+    return UninstallTransaction(
         schema_version=value['schema_version'],
         transaction_id=value['transaction_id'],
         plan_hash=value['plan_hash'],
@@ -100,153 +101,18 @@ def _record_from_dict(value: Any) -> UninstallTransaction:
         disposition=value.get('disposition'),
         last_error=value.get('last_error'),
     )
-    _validate_record_semantics(record)
-    return record
-
-
-def _expected_terminal_dispositions(record: UninstallTransaction) -> set[str]:
-    completed = 'purged' if bool(record.intent.get('purge')) else 'uninstalled'
-    return {'rolled_back', completed}
-
-
-def _validate_record_semantics(record: UninstallTransaction) -> None:
-    """Product-side checks the relay's structural validator cannot make.
-
-    A purge journal's frozen key-deletion plan must parse against this home
-    and name its identity; a non-purge journal's bundle proof must belong to
-    this home and account for every store it preserves. A freshly built record
-    passes through the shared structural validator first, so a malformed plan
-    is refused before publication with the same wording a reader would use.
-    """
-    reason = protocol.validate_uninstall_journal(record.as_dict())
-    if reason is not None:
-        raise TransactionIntegrityError(reason)
-    system_home = Path(record.intent['system_home'])
-    key_plan = record.intent.get('key_deletion')
-    bundle_proof = record.intent.get('bundle_proof')
-    if record.intent['purge']:
-        try:
-            from daecore.security.key_material import key_deletion_plan_from_dict
-
-            parsed_key_plan = key_deletion_plan_from_dict(
-                key_plan, home=system_home,
-            )
-        except (TypeError, ValueError) as exc:
-            raise TransactionIntegrityError(
-                f'purge key-deletion plan is invalid: {exc}'
-            ) from exc
-        if parsed_key_plan.home_id != record.intent.get('home_id'):
-            raise TransactionIntegrityError(
-                'purge key-deletion plan home identity is inconsistent'
-            )
-    else:
-        expected_keys = {
-            'home', 'home_id', 'provider', 'stores', 'erasure_present',
-            'erasure_marker_count', 'record_count',
-        }
-        if set(bundle_proof) != expected_keys:
-            raise TransactionIntegrityError(
-                'uninstall bundle proof fields are invalid'
-            )
-        if bundle_proof.get('home') != str(system_home.resolve(strict=False)):
-            raise TransactionIntegrityError(
-                'uninstall bundle proof belongs to another home'
-            )
-        if (
-            bundle_proof.get('home_id') is not None
-            and not isinstance(bundle_proof.get('home_id'), str)
-        ):
-            raise TransactionIntegrityError(
-                'uninstall bundle proof home identity is invalid'
-            )
-        if (
-            bundle_proof.get('provider') is not None
-            and not isinstance(bundle_proof.get('provider'), str)
-        ):
-            raise TransactionIntegrityError(
-                'uninstall bundle proof provider is invalid'
-            )
-        stores = bundle_proof.get('stores')
-        if not isinstance(stores, list):
-            raise TransactionIntegrityError(
-                'uninstall bundle store proof is invalid'
-            )
-        counted = 0
-        for store in stores:
-            if not isinstance(store, dict) or set(store) != {
-                'relative_path', 'physical_path', 'identity', 'record_count',
-            }:
-                raise TransactionIntegrityError(
-                    'uninstall bundle store proof is invalid'
-                )
-            relative = store.get('relative_path')
-            physical = store.get('physical_path')
-            identity = store.get('identity')
-            count = store.get('record_count')
-            if (
-                not isinstance(relative, str)
-                or not relative
-                or Path(relative).is_absolute()
-                or '..' in Path(relative).parts
-                or not isinstance(physical, str)
-                or not Path(physical).is_absolute()
-                or not isinstance(identity, list)
-                or len(identity) != 4
-                or not all(isinstance(part, int) for part in identity)
-                or not isinstance(count, int)
-                or isinstance(count, bool)
-                or count < 0
-            ):
-                raise TransactionIntegrityError(
-                    'uninstall bundle store proof is invalid'
-                )
-            if Path(physical).resolve(strict=False) != (
-                system_home / relative
-            ).resolve(strict=False):
-                raise TransactionIntegrityError(
-                    'uninstall bundle store proof lies outside this home'
-                )
-            counted += count
-        marker_count = bundle_proof.get('erasure_marker_count')
-        declared_count = bundle_proof.get('record_count')
-        if (
-            not isinstance(bundle_proof.get('erasure_present'), bool)
-            or not isinstance(marker_count, int)
-            or isinstance(marker_count, bool)
-            or marker_count < 0
-            or declared_count != counted
-        ):
-            raise TransactionIntegrityError(
-                'uninstall bundle proof counts are invalid'
-            )
-        manifest = record.intent.get('manifest')
-        if (
-            not isinstance(manifest, dict)
-            or manifest.get('record_count') != declared_count
-        ):
-            raise TransactionIntegrityError(
-                'uninstall manifest count disagrees with the bundle proof'
-            )
 
 
 def read_uninstall_transaction() -> UninstallTransaction | None:
     """Read and integrity-check the external transaction journal."""
-    try:
-        path = uninstall_journal_path()
-    except Exception as exc:  # noqa: BLE001 - unsafe control roots fail closed
-        raise TransactionIntegrityError(
-            f'cannot resolve uninstall journal: {exception_text.reason(exc)}',
-        ) from exc
-    try:
-        from daecore.private_files import read_control_bytes
+    from daecore.private_files import read_control_bytes
 
-        raw = read_control_bytes(path, max_bytes=4 * 1024 * 1024)
+    try:
+        raw = read_control_bytes(uninstall_journal_path(), max_bytes=4 * 1024 * 1024)
     except FileNotFoundError:
         return None
-    except OSError as exc:
-        raise TransactionIntegrityError(
-            f'cannot read uninstall journal: {exception_text.reason(exc)}',
-        ) from exc
+    except Exception as exc:  # noqa: BLE001 - an unsafe control folder fails closed as well
+        raise RecordUnreadableError(f'cannot read uninstall journal: {exception_text.reason(exc)}') from exc
     try:
         value = json.loads(raw)
     except (ValueError, RecursionError) as exc:
@@ -255,7 +121,7 @@ def read_uninstall_transaction() -> UninstallTransaction | None:
 
 
 def begin_uninstall_transaction(intent: dict[str, Any]) -> UninstallTransaction:
-    """Durably stage a prepared transaction without applying mutations."""
+    """Durably stage a transaction without applying mutations. It takes the place of any earlier record."""
     # Canonical encoding doubles as a strict serialisability check.
     protocol.canonical_json_bytes(intent)
     now = utc_now().isoformat()
@@ -270,10 +136,10 @@ def begin_uninstall_transaction(intent: dict[str, Any]) -> UninstallTransaction:
         updated_at=now,
         disposition='staged',
     )
-    # Reject an incomplete current intent before it becomes the durable
-    # admission barrier. Writing first and discovering the defect on the next
-    # read strands every command behind a journal no product path can resume.
-    _validate_record_semantics(record)
+    # A record that its next reader refuses would block every command, so refuse it before it is written.
+    reason = protocol.validate_uninstall_journal(record.as_dict())
+    if reason is not None:
+        raise TransactionIntegrityError(reason)
     _write_transaction(record)
     return record
 
@@ -289,32 +155,12 @@ def _load_matching(transaction_id: str) -> UninstallTransaction:
     return current
 
 
-def _publish_transition(
-    transaction_id: str,
-    *,
-    phase: str | None = None,
-    disposition: str | None = None,
-    last_error: str | None = None,
-    completed_steps: tuple[str, ...] | None = None,
-) -> UninstallTransaction:
+def _publish_transition(transaction_id: str, **changes: Any) -> UninstallTransaction:
     current = _load_matching(transaction_id)
     if current.phase == 'complete':
         # A verified terminal disposition is final; a late report cannot reopen it.
         raise UninstallTransactionError('a finished uninstall transaction cannot change')
-    updated = replace(
-        current,
-        phase=phase if phase is not None else current.phase,
-        disposition=(
-            disposition if disposition is not None else current.disposition
-        ),
-        last_error=last_error,
-        completed_steps=(
-            completed_steps
-            if completed_steps is not None
-            else current.completed_steps
-        ),
-        updated_at=utc_now().isoformat(),
-    )
+    updated = replace(current, **{'last_error': None, **changes}, updated_at=utc_now().isoformat())
     _write_transaction(updated)
     return updated
 
@@ -339,37 +185,26 @@ def mark_uninstall_step(transaction_id: str, step: str) -> UninstallTransaction:
     """Durably record one completed idempotent mutation boundary."""
     if not step.strip():
         raise ValueError('transaction step must be non-empty')
-    current = _load_matching(transaction_id)
-    completed = current.completed_steps
-    if step not in completed:
-        completed = (*completed, step)
+    completed = _load_matching(transaction_id).completed_steps
     return _publish_transition(
         transaction_id,
         phase='applying',
         disposition='recovery_required',
-        completed_steps=completed,
+        completed_steps=completed if step in completed else (*completed, step),
     )
 
 
-def complete_uninstall_transaction(
-    transaction_id: str,
-    *,
-    disposition: str,
-) -> UninstallTransaction:
-    """Publish a terminal verified disposition."""
-    if disposition not in _TERMINAL_DISPOSITIONS:
-        raise ValueError(f'invalid uninstall disposition {disposition!r}')
-    current = _load_matching(transaction_id)
-    if disposition not in _expected_terminal_dispositions(current):
-        raise ValueError(
-            f'uninstall disposition {disposition!r} does not match the committed intent',
-        )
-    return _publish_transition(
-        transaction_id,
-        phase='complete',
-        disposition=disposition,
-        last_error=None,
-    )
+def complete_uninstall_transaction(transaction_id: str) -> UninstallTransaction:
+    """Publish the verified end of the approved uninstall. It blocks startup until setup rebuilds the home."""
+    purge = _load_matching(transaction_id).purge
+    return _publish_transition(transaction_id, phase='complete', disposition='purged' if purge else 'uninstalled')
+
+
+def undo_uninstall_transaction(transaction_id: str) -> UninstallTransaction:
+    """Publish that the approved uninstall ended before it removed anything, so nothing stays blocked."""
+    if _load_matching(transaction_id).completed_steps:
+        raise UninstallTransactionError('an uninstall that finished a step cannot be undone')
+    return _publish_transition(transaction_id, phase='complete', disposition='rolled_back')
 
 
 def fail_uninstall_transaction(
@@ -377,7 +212,7 @@ def fail_uninstall_transaction(
     *,
     reason: str,
 ) -> UninstallTransaction:
-    """Keep a committed transaction recoverable after a failed attempt."""
+    """Leave a stopped uninstall for the next one to take over."""
     return _publish_transition(
         transaction_id,
         phase='recovery_failed',
@@ -388,6 +223,7 @@ def fail_uninstall_transaction(
 
 __all__ = [
     'JOURNAL_SCHEMA_VERSION',
+    'RecordUnreadableError',
     'TransactionIntegrityError',
     'UninstallTransaction',
     'UninstallTransactionError',
@@ -397,5 +233,6 @@ __all__ = [
     'fail_uninstall_transaction',
     'mark_uninstall_step',
     'read_uninstall_transaction',
+    'undo_uninstall_transaction',
     'uninstall_journal_path',
 ]

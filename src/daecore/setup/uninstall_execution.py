@@ -1,37 +1,33 @@
-"""Run one approved uninstall under every lease it needs, or finish a committed one from its journal."""
+"""Run one approved uninstall under every lease it needs."""
 from __future__ import annotations
 
-import json
 import sys
 from collections.abc import Callable
 from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
 
-from daecore import file_probe
 from daecore._exclusive_lock import lock_fault
 from daecore.term import diagnostic_text, reason
 
 from . import uninstall_types as types
 from ._uninstall_removal import RemovalExecution
-from ._uninstall_runtime import launcher_removes_runtime, remove_root
+from ._uninstall_runtime import launcher_removes_runtime
 
 RECHECKING = 'Checking that nothing changed'
+NOTHING_REMOVED = 'nothing was removed'
+UNINSTALL_STOPPED = 'part of Daecore is removed; `daecore uninstall` shows what is left and finishes it'
+PURGE_STOPPED = ('the purge is not finished; `daecore uninstall --purge` finishes it, and `daecore uninstall` keeps your '
+                 'memory if all of it is still there')
 
 
 def execute_uninstall(
     plan: types.ApprovedUninstallPlan, *,
     checkpoint: Callable[[str], None] | None = None,
-    completed_steps: tuple[str, ...] = (),
     on_notice: Callable[[types.UninstallNotice], None] | None = None,
     leave_runtime: bool = False,
 ) -> types.UninstallResult:
-    """Apply frozen intent, with the same ordering during command and recovery.
-
-    Only the uninstall command leaves the runtime: its launcher is told what to
-    do by the exit status, which a recovery inside another command cannot send.
-    """
-    return RemovalExecution(plan, checkpoint, completed_steps, on_notice, leave_runtime).run()
+    return RemovalExecution(plan, checkpoint, on_notice, leave_runtime).run()
 
 
 def run_approved_uninstall(
@@ -40,20 +36,22 @@ def run_approved_uninstall(
     *,
     home_safety,
     bundle_proof=None,
+    earlier=None,
     on_notice: Callable[[types.UninstallNotice], None] | None = None,
 ) -> types.UninstallResult:
     """Own exclusion, revalidation, durable commitment and final verification.
 
     Approval belongs to the caller. All leases live outside the removable home
-    and remain held through execution's final notices and verification. A
-    committed journal remains authoritative if execution is interrupted. Once a
-    purge has completed and released its leases, it removes the control
-    directories' lock files too; only the purge record remains.
+    and remain held through execution's final notices and verification.
+    ``earlier`` is the stopped uninstall that the person saw and this one takes
+    over. Once a purge has completed and released its leases, it removes the
+    control directories' lock files too; only the purge record remains.
     """
     if apply_plan.dry_run:
         raise ValueError('a preview cannot start an uninstall transaction')
     result = _ApprovedRun(
-        apply_plan, transaction_intent, home_safety=home_safety, bundle_proof=bundle_proof, on_notice=on_notice,
+        apply_plan, transaction_intent, home_safety=home_safety, bundle_proof=bundle_proof, earlier=earlier,
+        on_notice=on_notice,
     ).run()
     if apply_plan.purge and result.success:
         finish_purge(runtime_left=result.runtime_left, on_notice=on_notice)
@@ -130,9 +128,10 @@ def remove_lock_files_after_purge(
 class _ApprovedRun:
     """The locked part of one approved uninstall, from the last check of its plan to the verified result."""
 
-    def __init__(self, plan: types.ApprovedUninstallPlan, intent: dict, *, home_safety, bundle_proof, on_notice) -> None:
+    def __init__(self, plan: types.ApprovedUninstallPlan, intent: dict, *, home_safety, bundle_proof, earlier,
+                 on_notice) -> None:
         self._plan, self._intent = plan, intent
-        self._home_safety, self._bundle_proof = home_safety, bundle_proof
+        self._home_safety, self._bundle_proof, self._earlier = home_safety, bundle_proof, earlier
         self._on_notice = on_notice
         self._transaction = None
 
@@ -169,12 +168,34 @@ class _ApprovedRun:
             # boundary: authoritative destruction is now sanctioned.
             cutover()
             return self._apply()
-        except Exception as exc:  # noqa: BLE001 - journal keeps post-commit state recoverable
-            _retain_failed_transaction(self._transaction, exc)
+        except KeyboardInterrupt:
+            raise KeyboardInterrupt(self._close_attempt('interrupted')) from None
+        except Exception as exc:  # noqa: BLE001 - the record keeps what this attempt left undone
+            left = self._close_attempt(diagnostic_text(exc))
             if lock_fault(exc) is not None:
                 raise  # A lock fault is the operator's to repair; the command boundary reports it.
-            self._fail('Uninstall transaction', reason(exc))
-            return types.UninstallResult(False, 'uninstall did not complete; rerun to recover')
+            self._fail('Uninstall stopped', reason(exc))
+            return types.UninstallResult(False, left)
+
+    def _close_attempt(self, why: str) -> str:
+        """End the record of an attempt that stopped, and say what the person has to know about it."""
+        from daecore.daemon.uninstall_transaction import (
+            fail_uninstall_transaction,
+            read_uninstall_transaction,
+            undo_uninstall_transaction,
+        )
+
+        if self._transaction is None:
+            return NOTHING_REMOVED
+        try:
+            # What an earlier uninstall removed stays removed, so only a first attempt can be undone.
+            if self._earlier is None and not read_uninstall_transaction().completed_steps:
+                undo_uninstall_transaction(self._transaction.transaction_id)
+                return NOTHING_REMOVED
+            fail_uninstall_transaction(self._transaction.transaction_id, reason=why)
+        except Exception:  # noqa: BLE001 - the attempt's own failure is what the person must see
+            pass
+        return PURGE_STOPPED if self._plan.purge else UNINSTALL_STOPPED
 
     def _admit(self, resources: ExitStack) -> Callable[[], None] | None:
         """Hold the exclusive admission lease until ``resources`` closes; ``None`` when others keep it.
@@ -182,7 +203,7 @@ class _ApprovedRun:
         Full-system removal is an OFFLINE operation, so no new store, index, or host operation is
         admitted while the home is being taken apart. Live holders finish first (the acquire waits
         for them); afterwards ordinary admissions refuse with a retryable after-maintenance decision
-        until this process completes or the journal-led recovery converges. Under CLI dispatch the
+        until this process or a later uninstall finishes. Under CLI dispatch the
         admitted `uninstall.system` context is offline-postured and the lease is bound to it; a
         direct handler call without that context still gets the identical cross-process exclusion.
         Returns what tells that context that the destruction begins.
@@ -213,13 +234,22 @@ class _ApprovedRun:
     # --- the plan, checked again under the leases
 
     def _revalidate(self) -> types.UninstallResult | None:
-        for changed in (self._agent_files_changed, self._home_changed, self._keys_changed, self._memory_changed):
+        for changed in (self._earlier_changed, self._agent_files_changed, self._home_changed, self._keys_changed,
+                        self._memory_changed):
             found = changed()
             if found is not None:
                 label, detail, result_detail = found
                 self._fail(label, detail)
                 return types.UninstallResult(False, result_detail)
         return None
+
+    def _earlier_changed(self) -> tuple[str, str, str] | None:
+        """This run replaces the record of a stopped uninstall, so it must be the one the person saw."""
+        from daecore.setup.uninstall_earlier import earlier_uninstall
+
+        if earlier_uninstall() == self._earlier:
+            return None
+        return ('Another uninstall ran meanwhile', 'nothing was removed', 'the earlier uninstall changed after approval')
 
     def _agent_files_changed(self) -> tuple[str, str, str] | None:
         from daecore.setup.uninstall import validate_uninstall_plan
@@ -282,10 +312,7 @@ class _ApprovedRun:
         mark_uninstall_step(self._transaction.transaction_id, step)
 
     def _apply(self) -> types.UninstallResult:
-        from daecore.daemon.uninstall_transaction import (
-            complete_uninstall_transaction,
-            fail_uninstall_transaction,
-        )
+        from daecore.daemon.uninstall_transaction import complete_uninstall_transaction
 
         purge = self._plan.purge
         applied = execute_uninstall(
@@ -294,13 +321,8 @@ class _ApprovedRun:
         )
         self._starting('Checking the result')
         if not (applied.success and self._verified()):
-            fail_uninstall_transaction(
-                self._transaction.transaction_id,
-                reason='uninstall apply or final verification failed',
-            )
-            return types.UninstallResult(False, 'the final check found something left behind')
-        complete_uninstall_transaction(
-            self._transaction.transaction_id, disposition='purged' if purge else 'uninstalled')
+            return types.UninstallResult(False, self._close_attempt('uninstall apply or final verification failed'))
+        complete_uninstall_transaction(self._transaction.transaction_id)
         return types.UninstallResult(True, _what_remains(purge, applied.runtime_left), runtime_left=applied.runtime_left)
 
     def _verified(self) -> bool:
@@ -369,193 +391,3 @@ def _acquire_exclusion(resources, operation):
         }
         result_detail = 'another host writer owns the control plane'
         return types.UninstallResult(False, result_detail, refusal=refusal_payload)
-
-
-def _retain_failed_transaction(transaction, exc):
-    from daecore.daemon.uninstall_transaction import fail_uninstall_transaction
-
-    if transaction is not None:
-        try:
-            from daecore.daemon.uninstall_transaction import read_uninstall_transaction
-
-            current_transaction = read_uninstall_transaction()
-            if (
-                current_transaction is not None
-                and current_transaction.transaction_id == transaction.transaction_id
-                and current_transaction.phase != 'prepared'
-            ):
-                fail_uninstall_transaction(
-                    transaction.transaction_id,
-                    reason=diagnostic_text(exc),
-                )
-        except Exception:  # noqa: BLE001 - retain the primary failure
-            pass
-
-
-# --- finishing a committed uninstall that a dead process left ---------------------------------
-
-
-def recover_before_uninstall(system_home: Path, *, on_notice=None):
-    """Converge an interrupted uninstall from the uninstall command itself.
-
-    Unlike a recovery inside another command, this one can leave the runtime to
-    its launcher, so a retry does not delete the code it is still running.
-    ``on_notice`` learns only which work starts; the recovery's result says the rest.
-    """
-    from daecore.daemon.uninstall_barrier import recover_uninstall_transaction
-
-    def starting(notice: types.UninstallNotice) -> None:
-        if on_notice is not None and notice.level == 'now':
-            on_notice(notice)
-
-    return recover_uninstall_transaction(executor=partial(
-        recover_committed_uninstall, leave_runtime=launcher_removes_runtime(system_home / 'runtime'),
-        on_notice=starting,
-    ))
-
-
-def recover_committed_uninstall(record, checkpoint, *, leave_runtime=False, on_notice=None) -> tuple[int, str]:
-    """Apply and verify one committed external uninstall journal.
-
-    Recovery is intentionally quiet: guarded callers such as ``serve`` emit
-    one structured recovery result, not an interleaving of human uninstall
-    chrome. The journal contains no host payload bytes; reconstruction uses
-    the frozen pre/post hashes and fails closed on any third state.
-    """
-    from daecore.setup.uninstall_intent import verify_store_terminal_states
-
-    intent = record.intent
-    try:
-        plan = _committed_plan(intent, record.completed_steps)
-    except Exception as exc:  # noqa: BLE001 - corrupt journals fail closed
-        return 1, f'cannot reconstruct committed uninstall intent: {exc}'
-
-    result = execute_uninstall(
-        plan, checkpoint=checkpoint, completed_steps=record.completed_steps, on_notice=on_notice,
-        leave_runtime=leave_runtime,
-    )
-    if result.success:
-        return _verify_postconditions(intent, plan, leave_runtime)
-    if plan.purge:
-        stores_ok, stores_detail = verify_store_terminal_states(intent)
-        if not stores_ok:
-            return 1, stores_detail
-    return 1, 'committed uninstall apply did not converge'
-
-
-def _committed_plan(intent, completed_steps) -> types.ApprovedUninstallPlan:
-    """The plan the journal froze, or an error when what it approved is no longer there."""
-    from daecore.setup.uninstall_intent import reconstruct_host_plan
-
-    items = reconstruct_host_plan(intent)
-    purge = bool(intent['purge'])
-    system_home = Path(str(intent['system_home']))
-    manifest = intent['manifest']
-    if not isinstance(manifest, dict):
-        raise ValueError('manifest intent is not an object')
-    store_targets = tuple(Path(str(target['physical_path'])) for target in intent['store_targets'])
-    keys = None
-    if purge:
-        keys = _committed_keys(intent, system_home, completed_steps)
-    else:
-        _require_same_memory(intent, system_home)
-    return types.ApprovedUninstallPlan(
-        items=tuple(items), dry_run=False, purge=purge, system_home=system_home,
-        frozen_record_count=manifest.get('record_count'),
-        frozen_manifest_version=str(manifest.get('version') or 'unknown'),
-        frozen_manifest_created_at=str(manifest.get('created_at') or ''),
-        frozen_key_plan=keys, frozen_store_targets=store_targets,
-    )
-
-
-def _committed_keys(intent, system_home: Path, completed_steps):
-    from daecore.security.key_material import (
-        credential_backend_available,
-        key_deletion_plan_from_dict,
-        load_home_id,
-    )
-
-    # A home whose identity is already gone may be this one partly purged; another identity is
-    # another installation, and nothing in its folder is part of what was approved.
-    current_home_id = load_home_id(create=False, home=system_home)
-    if current_home_id is not None and current_home_id != intent['home_id']:
-        raise ValueError(
-            f'{system_home} now holds another Daecore installation; '
-            'move it elsewhere, then run the command again'
-        )
-    keys = key_deletion_plan_from_dict(intent['key_deletion'], home=system_home)
-    if keys.refused:
-        raise ValueError(keys.refusal)
-    needs_backend = keys.requires_credential_backend and 'payload-removed' not in completed_steps
-    if needs_backend and not credential_backend_available():
-        raise ValueError(
-            'the credential store is unavailable; encrypted payload '
-            'was left in place for a safe retry'
-        )
-    return keys
-
-
-def _require_same_memory(intent, system_home: Path) -> None:
-    from daecore.setup.uninstall_bundle_proof import bundle_unchanged, prove_bundle_adoptable
-
-    if not bundle_unchanged(intent['bundle_proof'], prove_bundle_adoptable(system_home)):
-        raise ValueError('the preserved memory bundle diverged from the committed proof')
-
-
-def _verify_postconditions(intent, plan: types.ApprovedUninstallPlan, leave_runtime: bool) -> tuple[int, str]:
-    from daecore.setup.uninstall_intent import verify_host_postimages
-
-    hosts_ok, hosts_detail = verify_host_postimages(intent)
-    if not hosts_ok:
-        return 1, hosts_detail
-    if plan.purge:
-        problem = _purge_problem(intent, plan.system_home, leave_runtime)
-        return (0, 'purge postconditions verified') if problem is None else (1, problem)
-    problem = _kept_memory_problem(intent['manifest'], plan.system_home, leave_runtime)
-    return (0, 'uninstalled bundle postconditions verified') if problem is None else (1, problem)
-
-
-def _purge_problem(intent, system_home: Path, leave_runtime: bool) -> str | None:
-    from daecore.paths import memory_store_dirs
-    from daecore.setup.uninstall_intent import verify_store_terminal_states
-
-    if file_probe.path_exists(system_home) and not (leave_runtime and _holds_only_the_runtime(system_home)):
-        return f'purge postcondition failed: {system_home} still exists'
-    stores_ok, stores_detail = verify_store_terminal_states(intent)
-    if not stores_ok:
-        return stores_detail
-    try:
-        store_residue = [path for path in memory_store_dirs(system_home) if file_probe.path_exists(path)]
-    except OSError as exc:
-        return f'cannot verify memory store purge: {exc}'
-    return 'purge postcondition failed: a memory store still exists' if store_residue else None
-
-
-def _holds_only_the_runtime(system_home: Path) -> bool:
-    return [entry.name.casefold() for entry in system_home.iterdir()] == ['runtime']
-
-
-def _kept_memory_problem(manifest: dict, system_home: Path, leave_runtime: bool) -> str | None:
-    from daecore.setup.uninstall_home import reduce_home_to_bundle
-    from daecore.setup.uninstall_manifest import BUNDLE_MANIFEST_FILENAME, MANIFEST_SCHEMA
-
-    try:
-        actual_manifest = json.loads((system_home / BUNDLE_MANIFEST_FILENAME).read_text(encoding='utf-8'))
-    except (OSError, ValueError) as exc:
-        return f'orphaned bundle manifest is not verifiable: {exc}'
-    expected_manifest = {
-        'schema': MANIFEST_SCHEMA,
-        'daecore_version': str(manifest.get('version') or 'unknown'),
-        'created_at': str(manifest.get('created_at') or ''),
-        'record_count': manifest.get('record_count'),
-    }
-    if actual_manifest != expected_manifest:
-        return 'orphaned bundle manifest diverged from committed intent'
-    reduction_probe = reduce_home_to_bundle(
-        system_home,
-        dry_run=True,
-        remove_runtime=lambda path: remove_root(path, dry_run=True, leave_for_launcher=leave_runtime),
-    )
-    if any(report.status in {'removed', 'error'} for report in reduction_probe):
-        return 'uninstall postcondition failed: non-bundle home residue remains'
-    return None

@@ -100,9 +100,9 @@ def offer_update(args, argv: list[str]) -> int | None:
     updated = _run([launcher, 'update'])
     if updated:
         from daecore import exit_codes
-        from daecore.daemon.uninstall_barrier import RecoveryStatus, inspect_uninstall_transaction
+        from daecore.daemon.uninstall_barrier import UninstallState, inspect_uninstall_transaction
 
-        if updated != exit_codes.PARTIAL or inspect_uninstall_transaction().status is not RecoveryStatus.UNINSTALLED:
+        if updated != exit_codes.PARTIAL or inspect_uninstall_transaction().status is not UninstallState.UNINSTALLED:
             return updated
         # The release is installed and explicitly requires the full setup already in progress.
     if before is not None and _selected_runtime() == before:

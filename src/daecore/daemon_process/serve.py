@@ -43,7 +43,7 @@ def run_daemon(*, host: str, port: int | None, pidfile: str | None, allow_remote
     user's disable switch, then a runtime that is no longer the promoted one,
     and only then the startup lease.
     """
-    exit_code, install_transaction_id = _settle_unfinished_uninstall()
+    exit_code, install_transaction_id = _refuse_behind_uninstall()
     if exit_code is None:
         exit_code = _refuse_during_maintenance()
     if exit_code is None:
@@ -58,15 +58,10 @@ def run_daemon(*, host: str, port: int | None, pidfile: str | None, allow_remote
     return _take_startup_lease_and_serve(host=host, port=port, pidfile=pidfile, allow_remote=allow_remote)
 
 
-def _settle_unfinished_uninstall() -> tuple[int | None, str | None]:
-    """Recover an interrupted uninstall, and refuse while one still owns the installation.
+def _refuse_behind_uninstall() -> tuple[int | None, str | None]:
+    """Refuse to start while an uninstall owns the installation, whether it runs, stopped or finished.
 
-    A crashed committed uninstall owns startup semantically even after its
-    process-scoped OS lease is released. Recover it before competing for
-    startup; a verified uninstall tombstone returns ``uninstalled`` and
-    deliberately does not revive the daemon. Every uninstall is
-    installation-wide, so any journal still in a recoverable phase fences
-    startup rather than leaving a daemon serving beside it.
+    Only ``daecore uninstall`` finishes one that stopped, because it asks first.
 
     Returns the refusal's exit code, or None with the install transaction
     this start may complete after a finished uninstall.
@@ -75,23 +70,25 @@ def _settle_unfinished_uninstall() -> tuple[int | None, str | None]:
 
     from daecore.daemon.uninstall_barrier import (
         INSTALL_TRANSACTION_ENV_VAR,
-        RecoveryStatus,
+        UninstallState,
         completed_uninstall_allows_install_start,
-        recover_uninstall_transaction,
+        inspect_uninstall_transaction,
     )
     from daecore.paths import home
     from daecore.relay_support.environment import handoff_value
+    from daecore.relay_support.startup import refusal_sentence
 
     install_transaction_id = handoff_value(INSTALL_TRANSACTION_ENV_VAR, consume=True)
-    recovery = recover_uninstall_transaction()
+    barrier = inspect_uninstall_transaction()
     install_start_allowed = completed_uninstall_allows_install_start(
         install_transaction_id,
         require_home=home(),
     )
-    if recovery.spawn_allowed or install_start_allowed:
+    if barrier.spawn_allowed or install_start_allowed:
         return None, install_transaction_id if install_start_allowed else None
-    stderr_note(json.dumps(recovery.as_dict(), sort_keys=True), bounded=True)
-    uninstalled = recovery.status is RecoveryStatus.UNINSTALLED
+    refusal = barrier.as_dict()
+    stderr_note(f'{refusal_sentence(refusal)}\n{json.dumps(refusal, sort_keys=True)}', bounded=True)
+    uninstalled = barrier.status is UninstallState.UNINSTALLED
     publish_spawn_outcome('uninstalled' if uninstalled else 'maintenance')
     return (exit_codes.OK if uninstalled else exit_codes.FAILED), None
 

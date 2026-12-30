@@ -15,9 +15,9 @@ from pathlib import Path
 from typing import TextIO
 
 from daecore.daemon.uninstall_barrier import (
-    RecoveryResult,
+    UninstallBarrier,
     completed_uninstall_allows_install_start,
-    recover_uninstall_transaction,
+    inspect_uninstall_transaction,
 )
 from daecore.lifecycle_gate import (
     LifecycleGateError,
@@ -291,7 +291,7 @@ def is_peer_startup(decision: object) -> bool:
 def daemon_spawn_refusal(
     *,
     install_transaction_id: str | None = None,
-) -> MaintenanceDecision | RecoveryResult | None:
+) -> MaintenanceDecision | UninstallBarrier | None:
     """Return a durable-recovery or live-lease refusal before spawning."""
     from daecore.home_pointer import set_aside_home
 
@@ -438,7 +438,7 @@ def user_disabled_spawn_refusal() -> MaintenanceDecision | None:
 def uninstall_spawn_refusal(
     *,
     install_transaction_id: str | None = None,
-) -> RecoveryResult | None:
+) -> UninstallBarrier | None:
     """Return only the durable uninstall barrier, ignoring transient leases.
 
     Initial launcher dispatch uses this before any in-process mode or spawn
@@ -454,16 +454,16 @@ def uninstall_spawn_refusal(
             require_home=home(),
         ):
             return None
-    recovery = recover_uninstall_transaction()
+    recovery = inspect_uninstall_transaction()
     return recovery if not recovery.spawn_allowed else None
 
 
-def _refusal_payload(decision: MaintenanceDecision | RecoveryResult) -> dict:
+def _refusal_payload(decision: MaintenanceDecision | UninstallBarrier) -> dict:
     payload = decision.as_dict()
     return maintenance_refusal(**payload) if isinstance(decision, MaintenanceDecision) else payload
 
 
-def describe_spawn_refusal(decision: MaintenanceDecision | RecoveryResult) -> str:
+def describe_spawn_refusal(decision: MaintenanceDecision | UninstallBarrier) -> str:
     """The plain sentence a person reads for a refusal: its cause and the step that clears it."""
     from daecore.relay_support.startup import refusal_sentence
 
@@ -471,7 +471,7 @@ def describe_spawn_refusal(decision: MaintenanceDecision | RecoveryResult) -> st
 
 
 def render_daemon_spawn_refusal(
-    decision: MaintenanceDecision | RecoveryResult,
+    decision: MaintenanceDecision | UninstallBarrier,
     *,
     stream: TextIO | None = None,
     bounded: bool = False,

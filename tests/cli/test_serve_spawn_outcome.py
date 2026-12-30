@@ -1,6 +1,7 @@
 """Serve publishes every admission disposition without changing CLI exit codes."""
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -28,7 +29,7 @@ def attempt(monkeypatch, tmp_path):
         spawn_tracking.tracked_daemon_popen(['synthetic-daemon'], env=env)
     monkeypatch.setenv(spawn_tracking.SPAWN_OUTCOME_ENV, env[spawn_tracking.SPAWN_OUTCOME_ENV])
     capture_handoffs(monkeypatch)
-    monkeypatch.setattr(uninstall_barrier, 'recover_uninstall_transaction', lambda: SimpleNamespace(spawn_allowed=True))
+    monkeypatch.setattr(uninstall_barrier, 'inspect_uninstall_transaction', lambda: SimpleNamespace(spawn_allowed=True))
     monkeypatch.setattr(uninstall_barrier, 'completed_uninstall_allows_install_start', lambda *_a, **_k: False)
     monkeypatch.setattr(automatic_recovery, 'attempt_automatic_maintenance_recovery', lambda **_k: SimpleNamespace(state=None))
     monkeypatch.setattr(spawn_guard, 'maintenance_artifact_spawn_refusal', lambda: None)
@@ -53,9 +54,10 @@ def attempt(monkeypatch, tmp_path):
 def test_uninstall_outcome_is_distinct_from_peer_startup(
     attempt, monkeypatch, uninstalled, capsys, stderr_state,
 ):
-    status = uninstall_barrier.RecoveryStatus.UNINSTALLED if uninstalled else None
-    monkeypatch.setattr(uninstall_barrier, 'recover_uninstall_transaction', lambda: SimpleNamespace(
-        spawn_allowed=False, status=status, as_dict=lambda: {'spawn_allowed': False},
+    status = uninstall_barrier.UninstallState.UNINSTALLED if uninstalled else None
+    monkeypatch.setattr(uninstall_barrier, 'inspect_uninstall_transaction', lambda: SimpleNamespace(
+        spawn_allowed=False, status=status, as_dict=lambda: {
+            'kind': 'daecore.lifecycle.uninstall-recovery', 'status': 'uninstalled' if uninstalled else 'pending'},
     ))
     with monkeypatch.context() as streams:
         if stderr_state != 'open':
@@ -69,7 +71,12 @@ def test_uninstall_outcome_is_distinct_from_peer_startup(
     assert attempt.outcome() == ('uninstalled' if uninstalled else 'maintenance')
     captured = capsys.readouterr()
     assert captured.out == ''
-    assert captured.err == ('{"spawn_allowed": false}\n' if stderr_state == 'open' else '')
+    if stderr_state != 'open':
+        assert captured.err == ''
+        return
+    sentence, record = captured.err.splitlines()
+    assert ('run `daecore setup`' if uninstalled else 'run `daecore uninstall`') in sentence
+    assert json.loads(record)['status'] == ('uninstalled' if uninstalled else 'pending')
 
 
 @pytest.mark.parametrize('barrier', ['disabled', 'maintenance'])

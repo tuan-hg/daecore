@@ -12,8 +12,6 @@ from .plan import HostPlan
 
 # Hosts are selected by exact name, so the hint lists every accepted one.
 HOST_SELECTION_HINT = f"daecore setup --host <{'|'.join(('detected', *HOST_KEYS))}> --yes"
-# Full and focused setup both refuse to start while an uninstall is unfinished.
-UNFINISHED_UNINSTALL = 'An earlier uninstall is not finished'
 
 
 

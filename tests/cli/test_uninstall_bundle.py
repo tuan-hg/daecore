@@ -547,48 +547,6 @@ def test_cmd_uninstall_foreign_home_fails_and_preserves_everything(
     assert 'memory bundle' not in out  # no bundle claim for a refused dir
 
 
-def test_recovery_receipt_survives_uninstall_lifecycle(
-    tmp_path, monkeypatch, capsys,
-):
-    from daecore.cli.commands import uninstall as uninstall_command
-    from daecore.daemon.uninstall_barrier import RecoveryResult, RecoveryStatus
-    from daecore.setup.uninstall_types import UninstallItem, UninstallReport
-
-    recovery = RecoveryResult(
-        RecoveryStatus.ROLLED_BACK,
-        True,
-        'interrupted uninstall staging was rolled back',
-        transaction_id='tx-uninstall-recovery',
-        applied=True,
-    )
-    monkeypatch.setattr(
-        'daecore.daemon.uninstall_barrier.recover_uninstall_transaction',
-        lambda **_options: recovery,
-    )
-    monkeypatch.setattr(uninstall, 'build_uninstall_plan', lambda *_args, **_kwargs: [])
-    monkeypatch.setattr(uninstall, 'resolve_uninstall_plan', lambda items: items)
-    failure = UninstallReport(
-        item=UninstallItem(
-            target_path=tmp_path / 'unsafe-host-target',
-            kind='remove',
-            rationale='test refusal after recovery',
-        ),
-        status='error',
-        detail='host target changed after planning',
-    )
-    monkeypatch.setattr(uninstall, 'validate_uninstall_plan', lambda _items: [failure])
-
-    rc = uninstall_command.cmd_uninstall(
-        _uninstall_args(purge=False, yes=True, tmp=tmp_path),
-    )
-
-    rendered = capsys.readouterr().out
-    assert rc == 1
-    assert 'Undid an earlier uninstall that did not finish' in rendered
-    assert 'interrupted uninstall staging was rolled back' in rendered
-    assert sum(v.startswith('Uninstall did not finish —') for v in closing_verdicts(rendered)) == 1
-
-
 def test_cmd_uninstall_purge_refused_home_is_not_wiped(tmp_path, monkeypatch):
     # The purge extras (bundle removal, keychain, final home rmtree) must all
     # stop behind the refusal — remove_home_root would otherwise delete the
@@ -1024,7 +982,7 @@ def test_cmd_uninstall_finishes_when_the_service_checkpoints_after_approval(tmp_
     assert uninstall_transaction.read_uninstall_transaction().phase == 'complete'
 
 
-def test_cmd_uninstall_precommit_failure_leaves_prepared_staging_for_rollback(
+def test_a_failed_commit_leaves_daecore_usable(
     tmp_path,
     monkeypatch,
 ):
@@ -1048,14 +1006,11 @@ def test_cmd_uninstall_precommit_failure_leaves_prepared_staging_for_rollback(
     assert (home / 'index.db.gen-0001').exists()
     record = uninstall_transaction.read_uninstall_transaction()
     assert record is not None
-    assert record.phase == 'prepared'
-
-    recovered = uninstall_barrier.recover_uninstall_transaction()
-    assert recovered.status is uninstall_barrier.RecoveryStatus.ROLLED_BACK
-    assert (home / 'index.db.gen-0001').exists()
+    assert record.disposition == 'rolled_back'
+    assert uninstall_barrier.inspect_uninstall_transaction().spawn_allowed
 
 
-def test_cmd_uninstall_postcommit_crash_rolls_exact_plan_forward(
+def test_a_stopped_uninstall_is_finished_by_the_next_one(
     tmp_path,
     monkeypatch,
 ):
@@ -1089,16 +1044,15 @@ def test_cmd_uninstall_postcommit_crash_rolls_exact_plan_forward(
     assert pending.phase == 'recovery_failed'
     assert pending.disposition == 'recovery_required'
 
-    recovered = uninstall_barrier.recover_uninstall_transaction()
-    assert recovered.status is uninstall_barrier.RecoveryStatus.UNINSTALLED
-    assert recovered.spawn_allowed is False
+    assert uninstall_command.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path)) == 0
+    assert uninstall_barrier.inspect_uninstall_transaction().status is uninstall_barrier.UninstallState.UNINSTALLED
     assert not (home / 'index.db.gen-0001').exists()
     assert uninstall_manifest.read_orphaned_manifest(home) is not None
 
 
-def test_a_failed_uninstall_recovers_after_the_stopping_service_checkpointed(tmp_path, monkeypatch):
+def test_a_failed_uninstall_finishes_after_the_stopping_service_checkpointed(tmp_path, monkeypatch):
     from daecore.cli.commands import uninstall as uninstall_command
-    from daecore.daemon import activation, uninstall_barrier
+    from daecore.daemon import activation
     from daecore.setup import uninstall_execution
 
     home = _make_home(tmp_path)
@@ -1119,9 +1073,8 @@ def test_a_failed_uninstall_recovers_after_the_stopping_service_checkpointed(tmp
     monkeypatch.setattr(uninstall_execution, 'execute_uninstall', stop_then_fail)
     assert uninstall_command.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path)) == 1
 
-    recovered = uninstall_barrier.recover_uninstall_transaction()
+    assert uninstall_command.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path)) == 0
 
-    assert recovered.status is uninstall_barrier.RecoveryStatus.UNINSTALLED, recovered.reason
     assert (home / 'projects' / 'default' / 'store.enc').exists()
     assert uninstall_manifest.read_orphaned_manifest(home) is not None
 
@@ -1354,7 +1307,6 @@ def test_cmd_uninstall_purge_linked_store_residue_keeps_keys_and_recovers(
     tmp_path, monkeypatch,
 ):
     from daecore.cli.commands import uninstall as uninstall_command
-    from daecore.daemon.uninstall_barrier import RecoveryStatus, recover_uninstall_transaction
     from daecore.daemon.uninstall_transaction import read_uninstall_transaction
 
     home = _make_home(tmp_path)
@@ -1387,20 +1339,18 @@ def test_cmd_uninstall_purge_linked_store_residue_keeps_keys_and_recovers(
         target['physical_path'] for target in journal.intent['store_targets']
     }
 
-    blocked = recover_uninstall_transaction()
-    assert blocked.status is RecoveryStatus.FAILED
-    assert 'physical store target still exists' in blocked.reason
+    # Only the record still names the folder outside the home, so the purge stays unfinished and keeps the key.
+    assert uninstall_command.cmd_uninstall(_uninstall_args(purge=True, yes=True, tmp=tmp_path)) == 1
+    assert (home / '.keystore' / 'windows-dpapi.sealed').exists() and calls['n'] == 0
 
     shutil.rmtree(external)
-    recovered = recover_uninstall_transaction()
+    assert uninstall_command.cmd_uninstall(_uninstall_args(purge=True, yes=True, tmp=tmp_path)) == 0
 
-    assert recovered.status is RecoveryStatus.UNINSTALLED
     assert not home.exists()
 
 
-def test_a_failed_purge_never_recovers_into_another_installation_at_its_folder(tmp_path, monkeypatch):
+def test_a_failed_purge_never_continues_in_another_installation_at_its_folder(tmp_path, monkeypatch, capsys):
     from daecore.cli.commands import uninstall as uninstall_command
-    from daecore.daemon.uninstall_barrier import RecoveryStatus, recover_uninstall_transaction
 
     home = _make_home(tmp_path)
     logical_store = home / 'projects' / 'default'
@@ -1419,18 +1369,19 @@ def test_a_failed_purge_never_recovers_into_another_installation_at_its_folder(t
     shutil.rmtree(external)
     identity = home / '.keystore' / 'home-id.json'
     approved = identity.read_bytes()
-    # Before recovery runs, another installation's home is put at the same folder.
+    # Before the next attempt, another installation's home is put at the same folder.
     identity.write_text(json.dumps({'version': 1, 'home_id': 'fedcba9876543210fedcba9876543210'}), encoding='utf-8')
     (home / 'workspaces.toml').write_text('[another]', encoding='utf-8')
 
-    blocked = recover_uninstall_transaction()
+    capsys.readouterr()
 
-    assert blocked.status is RecoveryStatus.FAILED
-    assert 'another Daecore installation' in blocked.reason
+    for purge in (False, True):
+        assert uninstall_command.cmd_uninstall(_uninstall_args(purge=purge, yes=True, tmp=tmp_path)) == 1
+        assert 'belongs to another Daecore installation' in capsys.readouterr().out
     assert (home / '.keystore' / 'windows-dpapi.sealed').exists() and (home / 'workspaces.toml').exists()
     # The approved home, or one whose identity is already gone, finishes as approved.
     identity.write_bytes(approved)
-    assert recover_uninstall_transaction().status is RecoveryStatus.UNINSTALLED
+    assert uninstall_command.cmd_uninstall(_uninstall_args(purge=True, yes=True, tmp=tmp_path)) == 0
     assert not home.exists()
 
 
@@ -2051,6 +2002,28 @@ def test_the_receipt_ends_with_what_happened_to_the_daecore_command(tmp_path, mo
     assert asked == ([tmp_path / 'seed'] if ending in {'removed', 'failed'} else [])
 
 
+@pytest.mark.parametrize('deleted', ['provider.json', 'home-id.json'])
+def test_a_key_folder_that_is_half_deleted_never_refuses_the_next_purge(tmp_path, monkeypatch, deleted):
+    """A provider record that outlives its home's identity belongs to nobody, so every purge would refuse it."""
+    from daecore.security.key_material import plan_key_deletion
+
+    home = _make_home(tmp_path)
+    (home / '.keystore' / 'windows-dpapi.sealed').unlink()  # the keys go before their folder does
+    unlink = os.unlink
+
+    def dies_after(path, *args, **options):
+        unlink(path, *args, **options)
+        if os.path.basename(os.fspath(path)) == deleted:
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, 'unlink', dies_after)
+        with pytest.raises(KeyboardInterrupt):
+            uninstall_home.remove_bundle_custody(home)
+
+    assert not plan_key_deletion(home=home).refused
+
+
 def test_a_failed_uninstall_keeps_the_daecore_command_for_its_retry(tmp_path, monkeypatch, capsys):
     from daecore.cli.commands import uninstall as uninstall_command
 
@@ -2169,31 +2142,4 @@ def test_cmd_uninstall_removes_the_runtime_itself_unless_it_runs_from_it(tmp_pat
     rc = uninstall_command.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))
 
     assert rc == 0
-    assert not (home / 'runtime').exists()
-
-
-def test_recovery_inside_another_command_never_leaves_the_runtime(tmp_path, monkeypatch):
-    from daecore.cli.commands import uninstall as uninstall_command
-    from daecore.daemon import uninstall_barrier
-    from daecore.setup import uninstall_execution
-
-    home = _make_home(tmp_path)
-    _stub_stopped_daemon(monkeypatch, home)
-    _run_from_runtime(monkeypatch, home)
-    original_apply = uninstall_execution.execute_uninstall
-    attempts = {'count': 0}
-
-    def crash_once(plan, **kwargs):
-        attempts['count'] += 1
-        if attempts['count'] == 1:
-            kwargs['checkpoint']('host-unwired')
-            raise RuntimeError('simulated process death after commit')
-        return original_apply(plan, **kwargs)
-
-    monkeypatch.setattr(uninstall_execution, 'execute_uninstall', crash_once)
-    assert uninstall_command.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path)) == 1
-
-    recovered = uninstall_barrier.recover_uninstall_transaction()
-
-    assert recovered.status is uninstall_barrier.RecoveryStatus.UNINSTALLED
     assert not (home / 'runtime').exists()

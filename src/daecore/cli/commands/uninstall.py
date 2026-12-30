@@ -1,7 +1,6 @@
 """The ``daecore uninstall`` command: its checks, its review and one question, and how it ends."""
 from __future__ import annotations
 
-import json
 import sys
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -9,12 +8,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from daecore import exit_codes, term
-from daecore.cli import data
+from daecore.daemon.uninstall_transaction import RecordUnreadableError, uninstall_journal_path
+from daecore.private_files import ControlCustodyError
 from daecore.relay_support import environment
 from daecore.setup import uninstall_execution, uninstall_types
 
 if TYPE_CHECKING:
     from daecore.setup.uninstall_bundle_proof import BundleAdoptionProof
+    from daecore.setup.uninstall_earlier import EarlierUninstall
     from daecore.setup.uninstall_home import HomeSafetyProof
 
 
@@ -87,18 +88,27 @@ class _Checked:
     home_id: str
     version: str
     created_at: str
+    earlier: EarlierUninstall | None
 
     @property
     def record_count(self) -> int | None:
         return self.memory.record_count if self.memory is not None else None
 
+    @property
+    def stores(self) -> tuple[tuple[Path, Path], ...]:
+        """Each memory folder a purge deletes, as named and as it really is. One behind a link that an earlier
+        purge already removed counts until it is gone: only that purge's record still names it."""
+        found = {physical: self.folder.target / relative for relative, physical, _identity in self.folder.store_identities}
+        earlier = self.earlier.stores() if self.earlier is not None else ()
+        return tuple((named, physical) for physical, named in ({path: path for path in earlier} | found).items())
+
 
 class _Refused(Exception):
     """A check that ends uninstall before anything is removed: each problem's label and its cause."""
 
-    def __init__(self, problems: list[tuple[str, str]], *, stream=None) -> None:
+    def __init__(self, problems: list[tuple[str, str]], *, fix: str | None = None, stream=None) -> None:
         super().__init__(problems)
-        self.problems, self.stream = problems, stream
+        self.problems, self.fix, self.stream = problems, fix, stream
 
 
 class _Uninstall:
@@ -123,11 +133,10 @@ class _Uninstall:
 
     def run(self) -> int:
         try:
-            stopped = self._settle_earlier_uninstall()
-            if stopped is not None:
-                return stopped
-            checked = self._check()
+            earlier = self._find_earlier()
+            checked = self._check(earlier)
             intent = self._intent(checked)
+            self._name_earlier(earlier)
             stopped = self._ask(checked)
             if stopped is not None:
                 return stopped
@@ -139,47 +148,64 @@ class _Uninstall:
 
     def _refuse(self, refused: _Refused) -> int:
         for label, cause in refused.problems:
-            term.step('fail', label, detail=cause, stream=refused.stream or sys.stdout)
+            term.step('fail', label, detail=cause, fix=refused.fix, stream=refused.stream or sys.stdout)
         self.flow.finish('failed', detail='nothing was removed')
         return exit_codes.FAILED
 
-    # --- before the question: read-only, except for finishing an uninstall that stopped part way
+    # --- before the question: read-only
 
-    def _settle_earlier_uninstall(self) -> int | None:
-        """Converge a journaled uninstall that a dead process left, before resolving a new plan.
-
-        A second destructive transaction is never layered over recovery-required state.
-        Returns an exit code when that uninstall still needs recovery.
-        """
-        from daecore.daemon.uninstall_barrier import RecoveryStatus, inspect_uninstall_transaction
+    def _find_earlier(self) -> EarlierUninstall | None:
+        """The uninstall that stopped before this one, once this one can take it over."""
+        from daecore.setup.uninstall_earlier import earlier_uninstall
 
         self.flow.stage('preflight', 'Checking for an unfinished uninstall')
-        recovery = (inspect_uninstall_transaction() if self.options.dry_run
-                    else uninstall_execution.recover_before_uninstall(self.system_home, on_notice=self.notices))
-        if recovery.fault is not None:
-            raise recovery.fault  # Retrying cannot cure it; the command boundary names the operator's repair.
-        if recovery.status in {RecoveryStatus.FAILED, RecoveryStatus.PENDING}:
-            _emit_json(recovery.as_dict())
-            self.flow.finish('failed', detail='a prior uninstall requires recovery; no new plan was applied')
-            return exit_codes.FAILED
-        if recovery.applied and recovery.status is RecoveryStatus.ROLLED_BACK:
-            term.step('ok', 'Undid an earlier uninstall that did not finish', detail=recovery.reason,
-                      persistent=True, stream=sys.stdout)
-        return None
+        try:
+            earlier = earlier_uninstall()
+        except RecordUnreadableError as exc:
+            if isinstance(exc.__cause__, ControlCustodyError):
+                raise exc.__cause__ from None  # The command boundary names the operator's repair.
+            raise _Refused([('The uninstall record cannot be read', term.reason(exc.__cause__))],
+                           fix=f'restore your access to {uninstall_journal_path()}, then run the command again') from exc
+        if earlier is None:
+            return None
+        elsewhere = earlier.elsewhere(self.system_home)
+        if elsewhere is not None:
+            raise _Refused([('An unfinished uninstall belongs to another folder', str(elsewhere))],
+                           fix=f'run the command with DAECORE_HOME set to {elsewhere}')
+        if earlier.replaced(self.system_home):
+            raise _Refused([('An unfinished uninstall belongs to another Daecore installation',
+                             f'{self.system_home} holds a different one now')],
+                           fix='move this folder elsewhere, then run the command again')
+        if earlier.purge and not self.purge and not earlier.left_memory_whole(self.system_home):
+            raise _Refused([('An earlier purge already deleted memory', 'it is no longer complete, so this command cannot keep it')],
+                           fix='daecore uninstall --purge')
+        return earlier
 
-    def _check(self) -> _Checked:
-        """Read everything recovery would need, before approval. The journal is written only after it."""
+    def _name_earlier(self, earlier: EarlierUninstall | None) -> None:
+        if earlier is None:
+            return
+        if earlier.record is None:
+            label = 'The record of an earlier uninstall is damaged'
+            detail = f'this plan starts over from what is there now ({earlier.damage})'
+        elif earlier.purge and not self.purge:
+            label, detail = 'An earlier purge did not finish', 'your memory is still complete, so this plan keeps it'
+        else:
+            label, detail = 'An earlier uninstall did not finish', 'this plan removes what it left'
+        term.step('warn', label, detail=detail, persistent=True, stream=sys.stdout)
+
+    def _check(self, earlier: EarlierUninstall | None) -> _Checked:
+        """Read everything the removal needs, before approval. The record is written only after it."""
         from daecore import __version__
         from daecore.time_utils import utc_now
 
         self.flow.stage('resolved', 'Reading agent files')
-        items = _agent_files()
+        items = _agent_files(earlier)
         self.flow.stage('preflight', 'Checking what will be deleted' if self.purge else 'Checking your memory')
         keys = _keys_to_delete(self.system_home) if self.purge else None
         folder = self._folder()
         memory = None if self.purge else _kept_memory(self.system_home)
         return _Checked(items, keys, folder, memory, _home_id(self.system_home, keys, memory),
-                        __version__, utc_now().isoformat())
+                        __version__, utc_now().isoformat(), earlier)
 
     def _folder(self) -> HomeSafetyProof:
         from daecore.setup.uninstall_home import freeze_home_safety, preflight_home_reduction
@@ -193,7 +219,7 @@ class _Uninstall:
             raise _Refused([('Home check', f'could not record which files are there: {term.reason(exc)}')]) from exc
 
     def _intent(self, checked: _Checked) -> dict:
-        """The recovery journal's content, in memory until approval, revalidation and lease acquisition."""
+        """The record's content, in memory until approval, revalidation and lease acquisition."""
         from daecore.setup.uninstall_intent import build_uninstall_intent
 
         return build_uninstall_intent(
@@ -206,8 +232,7 @@ class _Uninstall:
             record_count=checked.record_count,
             key_deletion=checked.keys.as_dict() if checked.keys is not None else None,
             bundle_proof=checked.memory.as_dict() if checked.memory is not None else None,
-            store_targets=tuple((checked.folder.target / relative, physical)
-                                for relative, physical, _identity in checked.folder.store_identities),
+            store_targets=checked.stores,
         )
 
     # --- the question
@@ -226,7 +251,9 @@ class _Uninstall:
         decision = confirm(self.flow, self.options, home_path=self.system_home,
                            moved_from=tuple(folder.path for folder in moves_left if folder.moved_from))
         if not decision.approved:
-            close_unapproved(self.flow, decision, unchanged='nothing was removed')
+            close_unapproved(self.flow, decision, unchanged=(
+                'nothing was removed' if checked.earlier is None
+                else 'nothing more was removed; the earlier uninstall is still unfinished'))
             return decision.exit_code
         self.flow.stage('apply', uninstall_execution.RECHECKING)
         return None
@@ -242,14 +269,13 @@ class _Uninstall:
     # --- after it
 
     def _approved_plan(self, checked: _Checked) -> uninstall_types.ApprovedUninstallPlan:
-        stores = checked.folder.store_identities if self.purge else ()
         return uninstall_types.ApprovedUninstallPlan(
             items=tuple(checked.items), dry_run=self.options.dry_run, purge=self.purge, system_home=self.system_home,
             frozen_record_count=checked.record_count,
             frozen_manifest_version=checked.version,
             frozen_manifest_created_at=checked.created_at,
             frozen_key_plan=checked.keys,
-            frozen_store_targets=tuple(physical for _relative, physical, _identity in stores),
+            frozen_store_targets=tuple(physical for _named, physical in checked.stores) if self.purge else (),
         )
 
     def _preview(self, plan: uninstall_types.ApprovedUninstallPlan) -> int:
@@ -265,9 +291,12 @@ class _Uninstall:
         # Read while the runtime that names the command's tool environment is still here.
         seed, removal_command = runtime.recorded_seed_venv(), runtime.launcher_removal_command()
         result = uninstall_execution.run_approved_uninstall(
-            plan, intent, home_safety=checked.folder, bundle_proof=checked.memory, on_notice=self.notices)
+            plan, intent, home_safety=checked.folder, bundle_proof=checked.memory, earlier=checked.earlier,
+            on_notice=self.notices)
         if result.refusal is not None:
-            _emit_json(result.refusal)
+            running = result.refusal.get('operation')
+            term.step('fail', 'Uninstall cannot start now', stream=sys.stderr,
+                      detail=f'{running} is still running' if running else result.refusal['reason'])
         if result.success:
             self.flow.stage('verify', 'Removing the daecore command')
             _remove_command_last(result, seed, removal_command)
@@ -288,7 +317,8 @@ class _Uninstall:
 # --- the checks ------------------------------------------------------------------------------
 
 
-def _agent_files() -> list[uninstall_types.UninstallItem]:
+def _agent_files(earlier: EarlierUninstall | None) -> list[uninstall_types.UninstallItem]:
+    """The planned change of every agent file, those included that only an earlier uninstall's record still names."""
     from daecore.setup.merge.types import SetupError
     from daecore.setup.uninstall import (
         build_uninstall_plan,
@@ -297,13 +327,21 @@ def _agent_files() -> list[uninstall_types.UninstallItem]:
     )
 
     try:
-        items = resolve_uninstall_plan(build_uninstall_plan())
+        items = build_uninstall_plan()
+        known = {_entry(item) for item in items}
+        left = earlier.agent_files if earlier is not None else ()
+        items = resolve_uninstall_plan([*items, *(item for item in left if _entry(item) not in known)])
     except (SetupError, ValueError) as exc:
         raise _Refused([('Uninstall refused', str(exc))], stream=sys.stderr) from exc
     failures = validate_uninstall_plan(items)
     if failures:
         raise _Refused([(str(failure.item.target_path), failure.detail) for failure in failures], stream=sys.stderr)
     return items
+
+
+def _entry(item: uninstall_types.UninstallItem) -> tuple:
+    """What tells one planned change from another. A record names the real file, setup's list perhaps a link to it."""
+    return (item.target_path.resolve(), item.kind, *item.sentinels, *item.json_paths, item.md_section)
 
 
 def _keys_to_delete(system_home: Path) -> uninstall_types.KeyDeletionPlan | None:
@@ -446,11 +484,6 @@ def render_notice(notice: uninstall_types.UninstallNotice) -> None:
         stream=sys.stderr if notice.error_stream else sys.stdout,
         persistent=notice.persistent,
     )
-
-
-def _emit_json(value: dict) -> None:
-    with term.suspend_live_output(stream=sys.stderr):
-        data.emit(json.dumps(value, sort_keys=True), stream=sys.stderr)
 
 
 def _launcher_offers(handoff: str) -> bool:

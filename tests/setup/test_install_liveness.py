@@ -47,7 +47,7 @@ def finished_uninstall() -> str:
 
     record = staged_uninstall()
     commit_uninstall_transaction(record)
-    complete_uninstall_transaction(record.transaction_id, disposition="uninstalled")
+    complete_uninstall_transaction(record.transaction_id)
     return record.transaction_id
 
 
@@ -219,7 +219,7 @@ def test_reinstall_passes_only_the_completed_transaction_to_spawn_and_clears_it_
 
     record = staged_uninstall()
     commit_uninstall_transaction(record)
-    complete_uninstall_transaction(record.transaction_id, disposition="uninstalled")
+    complete_uninstall_transaction(record.transaction_id)
     calls = []
     monkeypatch.setattr("daecore.daemon.trust.daemon_trusted", lambda *_a, **_kw: False)
     monkeypatch.setattr("daecore.relay_support.identity.tcp_alive", lambda *_a: False)
@@ -344,11 +344,7 @@ def test_behind_an_uninstalls_block_setup_ends_with_the_one_command_that_lifts_i
     assert (STILL_BLOCKED in ending) is uninstalled
 
 
-def test_cli_reports_recovery_of_an_earlier_uncommitted_uninstall_before_new_install(
-    install_project,
-    install_commands,
-    capsys,
-):
+def test_an_uninstall_that_never_began_does_not_stop_a_new_install(install_project, install_commands):
     from daecore.setup import bootstrap as install
     from daecore.setup.bootstrap.types import InstallOptions
 
@@ -363,7 +359,6 @@ def test_cli_reports_recovery_of_an_earlier_uncommitted_uninstall_before_new_ins
         )
     )
     assert rc == 0
-    assert "Undid an earlier uninstall that did not finish" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("fault", ["none", "skip", "sharing", "changed"])

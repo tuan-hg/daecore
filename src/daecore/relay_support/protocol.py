@@ -595,12 +595,12 @@ def uninstall_recovery_refusal(
     disposition=None,
     applied: bool = False,
 ) -> dict:
-    """The structured uninstall-journal verdict; only ``pending`` is retryable."""
+    """The structured uninstall-journal verdict. Waiting cures none: a person finishes or repairs it."""
     return {
         'kind': UNINSTALL_RECOVERY_KIND,
         'status': status,
         'spawn_allowed': spawn_allowed,
-        'retryable': status == 'pending',
+        'retryable': False,
         'reason': reason,
         'transaction_id': transaction_id,
         'disposition': disposition,

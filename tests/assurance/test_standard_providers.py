@@ -300,7 +300,7 @@ def test_background_provider_reads_the_uninstall_block_itself(tmp_path, uninstal
     if uninstalled:
         record = staged_uninstall()
         commit_uninstall_transaction(record)
-        complete_uninstall_transaction(record.transaction_id, disposition="uninstalled")
+        complete_uninstall_transaction(record.transaction_id)
 
     result = BackgroundServicesProvider(tmp_path, reading=lambda: ServiceProbe(listening=False)).observe(
         _health("background.services.health"))

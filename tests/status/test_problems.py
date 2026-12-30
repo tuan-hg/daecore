@@ -50,7 +50,7 @@ def _interrupted_uninstall(_home):
 def _finished_uninstall(home):
     from daecore.daemon.uninstall_transaction import complete_uninstall_transaction
 
-    complete_uninstall_transaction(_interrupted_uninstall(home).transaction_id, disposition='uninstalled')
+    complete_uninstall_transaction(_interrupted_uninstall(home).transaction_id)
 
 
 def _disabled(_home):
@@ -82,7 +82,7 @@ def installed(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(('plant', 'code', 'state', 'fix'), [
     (_killed_service, 'runtime_ownership_unresolved', 'runtime ownership unresolved', 'fix: daecore restart'),
-    (_interrupted_uninstall, 'startup_blocked', 'startup blocked by an uninstall', 'retry when it is done'),
+    (_interrupted_uninstall, 'startup_blocked', 'startup blocked by an uninstall', 'run `daecore uninstall` to finish it'),
     (_finished_uninstall, 'startup_blocked', 'startup blocked by an uninstall', 'run `daecore setup`'),
 ])
 def test_a_stopped_service_that_needs_attention_closes_on_a_warning(installed, plant, code, state, fix):

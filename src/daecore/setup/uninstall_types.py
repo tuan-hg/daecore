@@ -38,8 +38,7 @@ class UninstallItem:
     preimage_hash: str | None = None
     # SHA-256 of the content approved for removal from a shared file. None authorizes no new removal.
     reviewed_entry: str | None = None
-    # The removal recipe above survives resolution and journal replay. Its
-    # outcome is separate: publish payload bytes or unlink the target.
+    # The planned outcome: publish these bytes or unlink the target.
     payload: bytes | None = None
     unlink: bool = False
 

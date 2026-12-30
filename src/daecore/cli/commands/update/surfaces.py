@@ -85,9 +85,9 @@ def refresh_connections(daecore: str) -> int:
     Behind a finished uninstall only full setup may write agent files, and it rewrites them itself, so the
     update leaves them to it and names that step instead of failing on a refused refresh.
     """
-    from daecore.daemon.uninstall_barrier import RecoveryStatus, inspect_uninstall_transaction
+    from daecore.daemon.uninstall_barrier import UninstallState, inspect_uninstall_transaction
 
-    if inspect_uninstall_transaction().status is RecoveryStatus.UNINSTALLED:
+    if inspect_uninstall_transaction().status is UninstallState.UNINSTALLED:
         return 0  # Full setup owns the agent files. The final startup check reports the block.
     code = installed_runtime.rewrite_connections(daecore)
     if code != 0:

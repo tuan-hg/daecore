@@ -88,8 +88,6 @@ class PurgedMemory:
         from daecore.setup.uninstall_home import remove_bundle_payload
 
         removal = self._removal
-        if 'payload-removed' in removal.completed:
-            return True
         removal.starting('Deleting your memory')
         reports = remove_bundle_payload(self._home, dry_run=False)
         removal.system_reports.extend(reports)
@@ -125,8 +123,6 @@ class PurgedMemory:
         """What kept the approved keys from going, if anything did."""
         from daecore.security.key_material import execute_key_deletion
 
-        if 'key-material-removed' in self._removal.completed:
-            return None
         if self._keys is None or self._keys.refused:
             return _keys_stay({})
         from daecore.operations.contract import Authority, Effect
@@ -150,19 +146,16 @@ class PurgedMemory:
         from daecore.setup.uninstall_home import remove_bundle_custody, remove_home_root
 
         removal = self._removal
-        if 'custody-removed' not in removal.completed:
-            reports = remove_bundle_custody(self._home, dry_run=False)
-            removal.system_reports.extend(reports)
-            if any(report.status == 'error' for report in reports):
-                return _HOME_STAYS
-            removal.complete_step('custody-removed')
-        if 'home-removed' in removal.completed:
-            return None
+        reports = remove_bundle_custody(self._home, dry_run=False)
+        removal.system_reports.extend(reports)
+        if any(report.status == 'error' for report in reports):
+            return _HOME_STAYS
+        removal.complete_step('custody-removed')
         report = remove_home_root(self._home, dry_run=False, keep_runtime=removal.leave_runtime)
         removal.system_reports.append(report)
         if report.status == 'error':
             return _HOME_STAYS
-        # Left for the launcher, the home is not gone yet, so recovery must not count it as gone.
+        # Left for the launcher, the home is not gone yet.
         if not removal.leave_runtime:
             removal.complete_step('home-removed')
         return None
@@ -181,8 +174,6 @@ class KeptMemory:
         from daecore.setup.uninstall_manifest import write_orphaned_manifest
 
         removal, plan = self._removal, self._plan
-        if not removal.dry_run and 'manifest-written' in removal.completed:
-            return
         written, detail = write_orphaned_manifest(
             plan.system_home,
             version=plan.frozen_manifest_version or 'unknown',
