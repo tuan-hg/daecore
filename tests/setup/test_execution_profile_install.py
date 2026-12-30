@@ -275,6 +275,7 @@ def test_first_runtime_checkpoint_uses_the_durable_setup_key(
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.backup.checkpoint.verify import authenticate_manifest, load_manifest
     from daecore.security import key_material
+    from daecore.security.key_material import _bootstrap, _registry
 
     selected = select(monkeypatch, 'cpu.r4')
     monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
@@ -287,8 +288,8 @@ def test_first_runtime_checkpoint_uses_the_durable_setup_key(
         get=lambda *, home_id, home: stored.get(home_id),
         create=lambda *, home_id, home: stored.setdefault(home_id, b'k' * 32),
     )
-    monkeypatch.setattr(key_material, 'provisioning_order', lambda: (provider,))
-    monkeypatch.setattr(key_material, 'adapter', lambda _provider: adapter)
+    monkeypatch.setattr(_bootstrap, 'provisioning_order', lambda: (provider,))
+    monkeypatch.setattr(_registry, 'adapter', lambda _provider: adapter)
     checked = []
 
     def change(*_args, **_kwargs):

@@ -121,9 +121,11 @@
   "_run_proxy_hard"
  ],
  "daecore.security.key_material": [
+  "_bootstrap",
   "_dpapi",
   "_machine",
   "_os_keychain",
+  "_records",
   "_registry"
  ],
  "daecore.security.posture": [

@@ -32,11 +32,11 @@ class EarlierUninstall:
 
     def replaced(self, home: Path) -> bool:
         """Whether another installation now lives in the home it was taking apart."""
-        from daecore.security.key_material import HomeIdentityError, load_home_id
+        from daecore.security.key_material import HomeIdentityError, home_identity
 
         approved = self.record.intent['home_id'] if self.record is not None else None
         try:
-            current = load_home_id(create=False, home=home)
+            current = home_identity(home=home)
         except HomeIdentityError:
             return False  # The checks of this uninstall refuse an identity that nobody can read.
         return None not in (approved, current) and approved != current

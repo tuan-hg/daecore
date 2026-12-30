@@ -179,6 +179,11 @@
       "reason": "This is the approved public interface of one deep module.",
       "remove_when": "Remove if this package ceases to be a published deep-module interface."
     },
+    "daecore.security.key_material": {
+      "owner": "key custody public interface",
+      "reason": "This is the approved public interface of one deep module.",
+      "remove_when": "Remove if this package ceases to be a published deep-module interface."
+    },
     "daecore.storage.database": {
       "owner": "storage public interface",
       "reason": "This is the approved public interface of one deep module.",

@@ -622,7 +622,7 @@ def test_empty_home_recovers_key_custody_from_the_checkpoint_identity(
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
     from daecore.memory.canonical.database import CanonicalDatabase
     from daecore.security import key_material as km
-    from daecore.security.key_material import _dpapi
+    from daecore.security.key_material import _bootstrap, _dpapi
     from tests._helpers.records import make_created_event, make_record
 
     entries: dict[tuple[str, str], str] = {}
@@ -638,7 +638,7 @@ def test_empty_home_recovers_key_custody_from_the_checkpoint_identity(
     monkeypatch.setitem(sys.modules, 'keyring', fake_keyring)
     monkeypatch.setattr(_dpapi, 'available', lambda: False)
     monkeypatch.setattr(
-        km, 'provisioning_order', lambda: (km.ProviderId.OS_KEYCHAIN,),
+        _bootstrap, 'provisioning_order', lambda: (km.ProviderId.OS_KEYCHAIN,),
     )
 
     source = tmp_path / 'source'

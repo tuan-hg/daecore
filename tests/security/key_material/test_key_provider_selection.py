@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from daecore.security import key_material as km
+from daecore.security.key_material import _bootstrap, _records
 from tests._helpers.processes import PROCESS_START
 
 pytestmark = pytest.mark.usefixtures('key_material_provision_authority')
@@ -23,7 +24,7 @@ class TestFreshHome:
     def test_ordinary_bootstrap_never_uses_the_test_key(self, monkeypatch, raw):
         monkeypatch.delenv('DAECORE_TEST_LAUNCH', raising=False)
         monkeypatch.setenv('DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', raw)
-        monkeypatch.setattr(km, 'provisioning_order', tuple)
+        monkeypatch.setattr(_bootstrap, 'provisioning_order', tuple)
 
         assert not km.development_key_enabled()
         with pytest.raises(km.KeyMaterialUnavailableError, match='refuses to provision') as error:
@@ -72,7 +73,7 @@ class TestFreshHome:
     def test_no_usable_provider_refuses_rather_than_falling_back(
         self, monkeypatch, no_dpapi, fake_keyring,
     ):
-        monkeypatch.setattr(km, 'provisioning_order', tuple)
+        monkeypatch.setattr(_bootstrap, 'provisioning_order', tuple)
 
         with pytest.raises(km.KeyMaterialUnavailableError, match='refuses to provision'):
             km.bootstrap_master()
@@ -122,8 +123,9 @@ import os
 import time
 from pathlib import Path
 from daecore.security import key_material as km
+from daecore.security.key_material import _bootstrap
 
-km.provisioning_order = lambda: (km.ProviderId.WINDOWS_DPAPI,)
+_bootstrap.provisioning_order = lambda: (km.ProviderId.WINDOWS_DPAPI,)
 gate = Path(os.environ['DAECORE_TEST_BOOTSTRAP_GATE'])
 deadline = time.monotonic() + 10
 while not gate.exists():
@@ -231,7 +233,7 @@ class TestInterruptedPublication:
         with monkeypatch.context() as ctx:
             ctx.setattr(km._os_keychain, 'create', capture)
             ctx.setattr(
-                km, 'write_provider_record',
+                _records, 'write_provider_record',
                 lambda *a, **k: (_ for _ in ()).throw(OSError('crash before publish')),
             )
             with pytest.raises(OSError):
@@ -251,7 +253,7 @@ class TestInterruptedPublication:
         km.home_identity(create=True)
         published: dict[str, object] = {}
 
-        real_write = km.write_provider_record
+        real_write = _records.write_provider_record
 
         def racing_write(provider, home_id, *, home=None):
             # Simulate another process publishing first.
@@ -259,7 +261,7 @@ class TestInterruptedPublication:
             published['provider'] = provider
             return False
 
-        monkeypatch.setattr(km, 'write_provider_record', racing_write)
+        monkeypatch.setattr(_records, 'write_provider_record', racing_write)
 
         master = km.bootstrap_master()
 
@@ -309,7 +311,7 @@ class TestDevelopmentOverride:
     def test_the_weak_key_is_unreachable_without_the_override(
         self, monkeypatch, no_dpapi, fake_keyring,
     ):
-        monkeypatch.setattr(km, 'provisioning_order', tuple)
+        monkeypatch.setattr(_bootstrap, 'provisioning_order', tuple)
 
         with pytest.raises(km.KeyMaterialUnavailableError):
             km.bootstrap_master()
@@ -318,7 +320,7 @@ class TestDevelopmentOverride:
     def test_documented_truthy_tokens_all_enable_it(
         self, monkeypatch, no_dpapi, fake_keyring, token,
     ):
-        monkeypatch.setattr(km, 'provisioning_order', tuple)
+        monkeypatch.setattr(_bootstrap, 'provisioning_order', tuple)
         monkeypatch.setenv('DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', token)
 
         master = km.bootstrap_master()
@@ -332,7 +334,7 @@ class TestDevelopmentOverride:
     ):
         from daecore import envconf
 
-        monkeypatch.setattr(km, 'provisioning_order', tuple)
+        monkeypatch.setattr(_bootstrap, 'provisioning_order', tuple)
         monkeypatch.setenv('DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', token)
         with pytest.raises(envconf.EnvironmentValueError, match='DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK must be'):
             km.bootstrap_master()
@@ -342,7 +344,7 @@ class TestDevelopmentOverride:
         self, monkeypatch, no_dpapi, fake_keyring,
     ):
         """A recomputed key is not persisted material and must bind nothing."""
-        monkeypatch.setattr(km, 'provisioning_order', tuple)
+        monkeypatch.setattr(_bootstrap, 'provisioning_order', tuple)
         monkeypatch.setenv('DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK', '1')
 
         km.bootstrap_master()

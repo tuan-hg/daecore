@@ -108,7 +108,8 @@
   "retrieval/workspace_withdrawal.py"
  ],
  "security->storage": [
-  "security/key_material/__init__.py"
+  "security/key_material/_artifacts.py",
+  "security/key_material/_proof.py"
  ],
  "server->setup": [
   "server/health.py"

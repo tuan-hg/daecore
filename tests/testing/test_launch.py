@@ -49,7 +49,8 @@ def test_explicit_launcher_provisions_test_key():
     before = dict(os.environ)
     result = run_child('''
 from daecore.security import key_material
-key_material.provisioning_order = tuple
+from daecore.security.key_material import _bootstrap
+_bootstrap.provisioning_order = tuple
 master = key_material.bootstrap_master()
 assert master.provider is key_material.ProviderId.MACHINE_DERIVED
 assert len(master.key) == 32

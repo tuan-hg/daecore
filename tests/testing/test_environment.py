@@ -18,10 +18,11 @@ database = keyring.get_keyring()
 assert isinstance(database, Keyring), type(database).__module__
 
 from daecore.security import key_material
+from daecore.security.key_material import _bootstrap
 
 # Exercise the keychain-only provisioning order used by macOS and Linux.
 # The real adapter must find no persistent key and use the admitted test key.
-key_material.provisioning_order = lambda: (key_material.ProviderId.OS_KEYCHAIN,)
+_bootstrap.provisioning_order = lambda: (key_material.ProviderId.OS_KEYCHAIN,)
 master = key_material.bootstrap_master()
 assert master.provider is key_material.ProviderId.MACHINE_DERIVED
 assert len(master.key) == 32

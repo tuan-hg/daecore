@@ -134,7 +134,7 @@ from types import SimpleNamespace
 from mcp.server.mcpserver import Context
 from daecore.daemon.attachments import AttachmentRegistry, install_registry
 from daecore.memory.store import MemoryStore
-from daecore.security import key_material
+from daecore.security.key_material import _bootstrap as key_bootstrap
 from daecore.server import transport, recall_returns, response_write
 from daecore.server.packets import ToolPacket, envelope, PendingToolResult
 from daecore.relay_support import protocol
@@ -148,7 +148,7 @@ from daecore.server.lifecycle import get_context, close_serving
 
 home = Path(sys.argv[1])
 os.environ['DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'] = '1'
-key_material.provisioning_order = tuple
+key_bootstrap.provisioning_order = tuple
 store = MemoryStore(SimpleNamespace(repo_root=home, memory_root=home/'memory'))
 record = store.remember('a response through the authenticated daemon').record
 weak_record = store.remember('best available evidence below the cutoff').record

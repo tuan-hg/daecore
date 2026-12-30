@@ -148,7 +148,7 @@ def test_the_uninstall_leaves_its_ending_to_a_launcher_that_offers_it(tmp_path, 
     home = _make_home(tmp_path)
     _stub_stopped_daemon(monkeypatch, home)
     _stub_key_deletion(monkeypatch, {'os-keychain:daecore.main': 'removed'})
-    monkeypatch.setattr('daecore.security.key_material.credential_backend_available', lambda: True)
+    monkeypatch.setattr('daecore.security.key_material._os_keychain.available', lambda: True)
     monkeypatch.setenv('DAECORE_LAUNCHER_ENDS_SCREEN', '1')
     monkeypatch.setenv('DAECORE_LAUNCHER_REMOVES_COMMAND', '1')
     _run_from_runtime(monkeypatch, home)

@@ -31,7 +31,7 @@ from daecore.daemon.update import transaction as tx
 from daecore.daemon.update import convergence as update_convergence
 from daecore.daemon.update import dispatch as update_dispatch
 from daecore.inference import accelerator
-from daecore.security import key_material
+from daecore.security.key_material import _bootstrap as key_bootstrap
 identity.installed_payload_sha256 = lambda _: 'a' * 64
 identity.runtime_fingerprint_for_install = lambda _: 'b' * 32
 accelerator.ensure_runtime_provider = lambda *a, **kw: None
@@ -48,7 +48,7 @@ if sys.argv[1].startswith('bundled'):
     runtime.publish_relay = publish_then_stop
 else:
     runtime.publish_relay = lambda _: None
-key_material.provisioning_order = tuple
+key_bootstrap.provisioning_order = tuple
 from daecore.daemon.maintenance import identity as maintenance_identity
 maintenance_identity._runtime_fingerprint = lambda: 'c' * 32
 original_read = update_journal.read_request

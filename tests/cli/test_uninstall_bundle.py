@@ -120,7 +120,7 @@ def _stub_key_deletion(monkeypatch, outcomes, *, calls=None):
 
     def _plan(**kwargs):
         # Made for the home's own identity, as the real plan is, so recovery recognizes the home.
-        return key_material.KeyDeletionPlan(key_material.load_home_id(create=False, home=kwargs.get('home')), ())
+        return key_material.KeyDeletionPlan(key_material.home_identity(home=kwargs.get('home')), ())
 
     def _execute(_plan):
         if calls is not None:

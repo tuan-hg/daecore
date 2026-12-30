@@ -141,11 +141,11 @@ def _allow_deterministic_test_key(_daecore_env_isolation, monkeypatch):
     security-posture tests clear the variable to exercise the production
     refusal.
     """
-    from daecore.security import key_material
+    from daecore.security.key_material import _bootstrap
 
     monkeypatch.setenv("DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK", "1")
     monkeypatch.setenv('PYTHON_KEYRING_BACKEND', 'keyring.backends.null.Keyring')
-    monkeypatch.setattr(key_material, "provisioning_order", tuple)
+    monkeypatch.setattr(_bootstrap, "provisioning_order", tuple)
 
 
 @pytest.fixture(autouse=True)

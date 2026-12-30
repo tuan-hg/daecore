@@ -148,12 +148,12 @@ class TestExecution:
         self, isolated_home, monkeypatch, fake_keyring,
         key_material_provision_authority, key_material_management_authority,
     ):
-        from daecore.security.key_material import _dpapi
+        from daecore.security.key_material import _bootstrap, _dpapi
 
         if not _dpapi.available():
             pytest.skip('Windows sealed storage is not available on this host')
         monkeypatch.setattr(
-            km, 'provisioning_order', lambda: (km.ProviderId.WINDOWS_DPAPI,),
+            _bootstrap, 'provisioning_order', lambda: (km.ProviderId.WINDOWS_DPAPI,),
         )
         km.bootstrap_master()
         sealed = _dpapi.sealed_path()

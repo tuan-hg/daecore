@@ -835,6 +835,7 @@ def test_only_minting_claims_key_material_mutation_authority(
     can reach one directly.
     """
     from daecore.security import key_material as keystore
+    from daecore.security.key_material import _bootstrap
 
     # An explicitly empty home: minting is the branch under test, and the
     # operator's own home must never be what this reads.
@@ -848,7 +849,7 @@ def test_only_minting_claims_key_material_mutation_authority(
         observed.append(None if context is None else context.descriptor.operation_type)
         return ()
 
-    monkeypatch.setattr(keystore, "provisioning_order", order)
+    monkeypatch.setattr(_bootstrap, "provisioning_order", order)
 
     with pytest.raises(keystore.KeyMaterialUnavailableError):
         keystore.bootstrap_master(home=home)
@@ -872,6 +873,7 @@ def test_fresh_encrypted_store_provisions_key_in_a_nested_operation(
 ) -> None:
     from daecore.memory.store import ensure_master_key_provisioned
     from daecore.security import key_material as keystore
+    from daecore.security.key_material import _bootstrap, _registry
 
     home = tmp_path / "encrypted-home"
     home.mkdir()
@@ -891,8 +893,8 @@ def test_fresh_encrypted_store_provisions_key_in_a_nested_operation(
         get=lambda **_kwargs: None,
         create=lambda **_kwargs: b"k" * 32,
     )
-    monkeypatch.setattr(keystore, "provisioning_order", order)
-    monkeypatch.setattr(keystore, "adapter", lambda _provider: stub)
+    monkeypatch.setattr(_bootstrap, "provisioning_order", order)
+    monkeypatch.setattr(_registry, "adapter", lambda _provider: stub)
     waiting, admitted = threading.Event(), threading.Event()
     failures = []
 

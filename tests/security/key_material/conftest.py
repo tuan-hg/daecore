@@ -95,13 +95,8 @@ def no_dpapi(monkeypatch):
 
 @pytest.fixture
 def keychain_only(monkeypatch, no_dpapi, fake_keyring):
-    """Force the OS credential store to be the only usable provider.
+    """Force the OS credential store to be the only usable provider."""
+    from daecore.security.key_material import ProviderId, _bootstrap
 
-    The interface binds ``provisioning_order`` at import, so the patch has to
-    land on the interface's own name rather than on the registry behind it.
-    """
-    from daecore.security import key_material as km
-    from daecore.security.key_material._registry import ProviderId
-
-    monkeypatch.setattr(km, 'provisioning_order', lambda: (ProviderId.OS_KEYCHAIN,))
+    monkeypatch.setattr(_bootstrap, 'provisioning_order', lambda: (ProviderId.OS_KEYCHAIN,))
     return fake_keyring

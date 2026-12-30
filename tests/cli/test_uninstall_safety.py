@@ -35,7 +35,7 @@ def setup(tmp_path, monkeypatch):
     _stub_stopped_daemon(monkeypatch, home)
     deletions, stops = {'n': 0}, []
     _stub_key_deletion(monkeypatch, {'os-keychain:daecore.main': 'removed'}, calls=deletions)
-    monkeypatch.setattr('daecore.security.key_material.credential_backend_available', lambda: True)
+    monkeypatch.setattr('daecore.security.key_material._os_keychain.available', lambda: True)
     monkeypatch.setattr(activation, 'request_daemon_stop', lambda: stops.append(True) or True)
 
     def run(*, purge=False):

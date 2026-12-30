@@ -46,7 +46,7 @@ def home(tmp_path, monkeypatch):
     home = _make_home(tmp_path)
     _stub_stopped_daemon(monkeypatch, home)
     _stub_key_deletion(monkeypatch, {'os-keychain:daecore.main': 'removed'})
-    monkeypatch.setattr('daecore.security.key_material.credential_backend_available', lambda: True)
+    monkeypatch.setattr('daecore.security.key_material._os_keychain.available', lambda: True)
     return home
 
 

@@ -19,7 +19,7 @@ _DRIVER = textwrap.dedent('''
     from daecore.daemon.fence import OfflineMaintenanceFence
     from daecore.daemon.maintenance.manifest import read_maintenance_manifest
     from daecore.relay_support import home_location, identity
-    from daecore.security import key_material
+    from daecore.security.key_material import _bootstrap as key_bootstrap
     from tests._helpers.renames import lands_at
 
     source = Path(sys.argv[1])
@@ -38,7 +38,7 @@ _DRIVER = textwrap.dedent('''
 
         (relocation_record_path(recorded_journal()) / 'payload').unlink()
     os.environ['DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'] = '1'
-    key_material.provisioning_order = tuple
+    key_bootstrap.provisioning_order = tuple
     identity.tcp_alive = lambda *_a, **_k: False
     if not action.startswith('rename-'):
         # These drills are about the copy; on one drive a move renames the folder instead.
