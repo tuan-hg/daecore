@@ -1,7 +1,8 @@
 //! Quiet host demand survives independently of RPC traffic.
 use crate::{
     http::{Exchange, hex, random},
-    launch::{Launch, Peer},
+    launch::Launch,
+    peer::Peer,
     pump::Pump,
     wire::*,
 };

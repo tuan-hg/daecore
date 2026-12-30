@@ -10,6 +10,7 @@ mod http;
 mod installation;
 mod launch;
 mod managed;
+mod peer;
 mod tls;
 
 mod lifetime;

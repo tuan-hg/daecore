@@ -1,13 +1,19 @@
 //! The helper owns location, configuration, repair and process election. Only
 //! Rust holds host stdio. No host frames, credentials or tickets enter argv.
-use crate::{custody, http::hex, installation::Installation, wire::*};
+use crate::{
+    custody,
+    http::hex,
+    installation::Installation,
+    peer::{Peer, address},
+    wire::*,
+};
 use aws_lc_rs::digest::{SHA256, digest};
 use serde_json::Value;
 use std::{
     env,
     io::Read,
     net::{TcpStream, ToSocketAddrs},
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex, RwLock},
     thread,
     time::{Duration, Instant},
@@ -25,18 +31,6 @@ pub struct Launch {
     pub client: Option<String>,
 }
 
-#[derive(Clone, PartialEq)]
-pub struct Peer {
-    pub host: String,
-    pub port: u16,
-    pub route: String,
-    pub pin: String,
-    pub token: Option<String>,
-    pub pid: Option<u64>,
-    pub generation: Value,
-    pub running: bool,
-}
-
 fn stamp(path: &Path) -> Option<Value> {
     match custody::pointer(path) {
         Ok(f) => {
@@ -50,9 +44,6 @@ fn stamp(path: &Path) -> Option<Value> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Value::Null),
         _ => None,
     }
-}
-fn address(p: &Value) -> Option<(&str, u16)> {
-    Some((p["host"].as_str()?, p["port"].as_u64()?.try_into().ok()?))
 }
 fn present(path: &Path) -> bool {
     !matches!(path.try_exists(), Ok(false))
@@ -143,83 +134,27 @@ impl Launch {
             .is_none_or(|p| p["updating"] != false)
     }
     pub fn peer(&self) -> Option<Peer> {
-        let plan = self.current()?;
-        let (host, port) = address(&plan)?;
-        let home = PathBuf::from(plan["home"].as_str()?);
-        let raw = custody::read(&home.join(PIDFILE_NAME), &plan)?;
-        let fields: Value = serde_json::from_slice(&raw).ok()?;
-        let norm = |h: &str| {
-            h.trim()
-                .trim_matches(['[', ']'])
-                .trim_end_matches('.')
-                .to_lowercase()
-        };
-        if fields["schema"] != PIDFILE_SCHEMA
-            || norm(fields["host"].as_str()?) != norm(host)
-            || fields["port"]
-                .as_u64()
-                .or_else(|| fields["port"].as_str()?.parse().ok())?
-                != u64::from(port)
-            || plan["tls"] != true
-        {
-            return None;
-        }
-        let pin = fields["tls_certificate"].as_str()?;
-        if pin.is_empty() || pin.len() > 8192 {
-            return None;
-        }
-        let state = fields["state"]
-            .as_str()
-            .filter(|v| !v.is_empty())
-            .unwrap_or(PIDFILE_STATE_RUNNING);
-        let pid = fields["pid"]
-            .as_u64()
-            .or_else(|| fields["pid"].as_str()?.parse().ok())
-            .filter(|pid| *pid != 0);
-        let running = state == PIDFILE_STATE_RUNNING;
-        let token = fields["attach_token"]
-            .as_str()
-            .filter(|s| {
-                s.is_ascii()
-                    && !s.is_empty()
-                    && pid.is_some()
-                    && (running || state == PIDFILE_STATE_DRAINING)
-            })
-            .map(str::to_owned);
-        if token.is_none() && !self.explicit {
-            return None;
-        }
-        let generation = serde_json::json!([
-            host,
-            port,
-            pid,
-            fields["started_at"],
-            fields["runtime_fingerprint"]
-        ]);
-        Some(Peer {
-            host: host.into(),
-            port,
-            pin: pin.into(),
-            token,
-            pid,
-            running,
-            generation,
-            route: plan["route"].as_str()?.into(),
-        })
+        Peer::published(&*self.current()?, self.explicit)
+    }
+
+    fn may_start(&self) -> bool {
+        !self.explicit && self.enabled()
     }
 
     // None means another sender owns startup or no start was allowed.
     // A quiet connection must not spend its three retries waiting for a peer.
     pub fn start(&self, budget: Duration) -> Option<bool> {
-        if self.explicit || !self.enabled() || budget.is_zero() {
+        if !self.may_start() || budget.is_zero() {
             return None;
         }
         let _guard = self.starting.try_lock().ok()?;
         Some(self.installation.start(budget))
     }
+    fn serves(&self) -> bool {
+        self.peer().is_some() && self.alive()
+    }
     pub fn cold(self: &Arc<Self>) {
-        if self.console || self.explicit || !self.enabled() || self.peer().is_some() && self.alive()
-        {
+        if self.console || !self.may_start() || self.serves() {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -233,28 +168,15 @@ impl Launch {
         if !self.enabled() || self.updating() {
             return false;
         }
-        if draining && wait {
-            let end = deadline.min(Instant::now() + self.timeout.min(Duration::from_secs(30)));
-            while Instant::now() < end && self.alive() {
-                thread::sleep(Duration::from_millis(200))
-            }
-        }
         // The relay can answer a handshake or a ping itself, so neither waits here.
         if !wait {
             return self.alive();
         }
+        if draining {
+            self.wait_until_drained(deadline)
+        }
         let end = deadline.min(Instant::now() + self.timeout);
-        loop {
-            // This connection's lease keeper may already be starting the service.
-            // A call waits for that start: failing beside it would tell the host to
-            // retry a service that is seconds away. The start ends once the service
-            // has proved itself, which a port that merely listens has not.
-            while self.starting.try_lock().is_err() {
-                if Instant::now() >= end {
-                    return false;
-                }
-                thread::sleep(Duration::from_millis(100));
-            }
+        while self.other_start_ended(end) {
             if self.alive() {
                 return true;
             }
@@ -262,10 +184,32 @@ impl Launch {
             if let Some(started) = self.start(left) {
                 return started;
             }
-            if left.is_zero() || self.explicit || !self.enabled() {
+            if left.is_zero() || !self.may_start() {
                 return false;
             }
         }
+        false
+    }
+
+    fn wait_until_drained(&self, deadline: Instant) {
+        let end = deadline.min(Instant::now() + self.timeout.min(Duration::from_secs(30)));
+        while Instant::now() < end && self.alive() {
+            thread::sleep(Duration::from_millis(200))
+        }
+    }
+
+    // This connection's lease keeper may already be starting the service.
+    // A call waits for that start: failing beside it would tell the host to
+    // retry a service that is seconds away. The start ends once the service
+    // has proved itself, which a port that merely listens has not.
+    fn other_start_ended(&self, end: Instant) -> bool {
+        while self.starting.try_lock().is_err() {
+            if Instant::now() >= end {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        true
     }
 }
 

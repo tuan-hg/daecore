@@ -1,6 +1,6 @@
 //! The service has a self-signed, per-run Ed25519 leaf without a DNS SAN.
 //! Authenticate that exact leaf, its validity and its TLS handshake signature.
-use crate::launch::Peer;
+use crate::peer::Peer;
 use rustls::{
     ClientConfig, ClientConnection, DigitallySignedStruct, Error, RootCertStore, SignatureScheme,
     StreamOwned,

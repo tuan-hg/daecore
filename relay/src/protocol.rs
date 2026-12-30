@@ -92,6 +92,62 @@ pub fn initialize(frame: &Value, discovery: &Value) -> Value {
     result(&frame["id"], reply)
 }
 
+/// The answer to a discovery: its result, or else the last error that can belong to it.
+pub fn discovered(frames: Vec<Value>, id: &str) -> Option<Value> {
+    let mut found = None;
+    for frame in frames {
+        if frame["id"] == id && frame["result"].is_object() {
+            return Some(frame);
+        }
+        if frame["error"].is_object() && (frame["id"] == id || frame["id"].is_null()) {
+            found = Some(frame)
+        }
+    }
+    found
+}
+
+/// The answer to a request that the discovery already settles, so that nothing is sent for it.
+pub fn settled(frame: &Value, discovery: &Value) -> Option<Value> {
+    let id = &frame["id"];
+    let refusal = &discovery["error"];
+    if refusal["code"] == -32601 {
+        return Some(unsupported(
+            id,
+            "answered server/discover with method-not-found",
+        ));
+    }
+    if refusal.is_object() && discovery["id"].is_null() {
+        return Some(unsupported(
+            id,
+            "answered server/discover with an uncorrelated error",
+        ));
+    }
+    match frame["method"].as_str() {
+        Some("initialize") if discovery["result"].is_object() => {
+            Some(initialize(frame, &discovery["result"]))
+        }
+        Some("initialize") => Some(json!({"jsonrpc":"2.0","id":id,"error":refusal})),
+        Some("ping") => Some(result(id, json!({}))),
+        _ => unsendable(frame),
+    }
+}
+
+fn unsendable(frame: &Value) -> Option<Value> {
+    http::name(frame).filter(|name| !http::printable(name))?;
+    let key = if frame["method"] == "resources/read" {
+        "uri"
+    } else {
+        "name"
+    };
+    Some(error(
+        &frame["id"],
+        -32602,
+        &format!(
+            "request '{key}' value contains characters that cannot be sent as an HTTP header (Mcp-Name); the call cannot succeed as issued"
+        ),
+    ))
+}
+
 pub fn subscription(id: &Value, honor: bool) -> Value {
     let notifications = if honor {
         json!({"toolsListChanged":true})
@@ -138,4 +194,25 @@ pub fn correlated(request: &Value, frames: Vec<Value>) -> Vec<Value> {
         replies.push(retry(&request["id"], true))
     }
     replies
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_discovery_ends_with_its_result_or_the_last_error_that_can_be_its_own() {
+        let failed = |id: Value, code: i32| error(&id, code, "");
+        let errors = vec![
+            failed(json!("probe"), -1),
+            failed(Value::Null, -2),
+            failed(json!("other"), -3),
+        ];
+        assert_eq!(discovered(errors.clone(), "probe"), Some(errors[1].clone()));
+        let found = result(&json!("probe"), json!({}));
+        let mut answered = errors;
+        answered.insert(1, found.clone());
+        assert_eq!(discovered(answered, "probe"), Some(found));
+        assert_eq!(discovered(vec![failed(json!("other"), -3)], "probe"), None);
+    }
 }
