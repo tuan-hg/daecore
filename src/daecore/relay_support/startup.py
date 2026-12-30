@@ -23,11 +23,13 @@ from daecore.relay_support import (
     identity,
     processes,
     protocol,
+    refusals,
     runtime_selection,
     spawn_broker,
     spawn_records,
     spawn_tracking,
     startup_files,
+    uninstall_record,
 )
 
 
@@ -142,35 +144,6 @@ def _maintenance_manifest_path() -> Path:
     return startup_files.maintenance_manifest_path(home_location.daecore_home())
 
 
-def refusal_note(refusal: dict) -> str:
-    """A refusal record for the agent app's log: one plain sentence, then the
-    record itself as one JSON line. One note keeps the pair together."""
-    return f'daecore relay: {refusal_sentence(refusal)}\n{json.dumps(refusal, sort_keys=True)}'
-
-
-def refusal_sentence(refusal: dict) -> str:
-    """One plain sentence for a refusal record: what stops Daecore from starting and the step that clears it."""
-    if refusal.get('kind') == protocol.UNINSTALL_RECOVERY_KIND:
-        sentence = {
-            'uninstalled': 'Daecore is uninstalled; run `daecore setup` to install it again.',
-            'pending': 'An uninstall of Daecore is running or did not finish; run `daecore uninstall` to finish it.',
-        }.get(refusal.get('status'), 'Daecore cannot use its uninstall record; run `daecore uninstall`.')
-    elif refusal.get('kind') == protocol.LIFECYCLE_DISABLED_KIND:
-        sentence = f'{protocol.TURNED_OFF_NOTICE}.'
-    elif refusal.get('kind') == protocol.HOME_UNAVAILABLE_KIND:
-        home = refusal.get('home')
-        sentence = {
-            'moved': (f"Daecore moved to {refusal.get('moved_to')}. This app is still set to use {home}; "
-                      'run `daecore doctor`.'),
-            'set_aside': f'{home} is a set-aside copy, not a Daecore folder; run `daecore doctor`.',
-        }.get(refusal.get('status'), f'There is no Daecore at {home}; run `daecore setup`.')
-    elif refusal.get('operation'):
-        sentence = 'Daecore is busy with maintenance, such as an update or a restore; retry when it finishes.'
-    else:
-        sentence = 'Daecore cannot confirm it is safe to start; run `daecore status`.'
-    return sentence
-
-
 def _native_maintenance_failure(reason: str) -> dict:
     return protocol.maintenance_refusal(reason=reason, mode='maintenance')
 
@@ -227,10 +200,6 @@ def _native_maintenance_artifact_refusal() -> dict | None:
     return _native_maintenance_manifest_refusal()
 
 
-def _native_uninstall_failure(reason: str) -> dict:
-    return protocol.uninstall_recovery_refusal(status='failed', spawn_allowed=False, reason=reason)
-
-
 def native_home_refusal(*, missing: bool = True) -> dict | None:
     """Refuse a start where there is no Daecore home: the folder moved, is a set-aside copy, or is absent.
 
@@ -256,38 +225,17 @@ def native_home_refusal(*, missing: bool = True) -> dict | None:
 
 
 def _native_uninstall_spawn_refusal() -> dict | None:
-    """Refuse startup for a committed/full or completed uninstall journal."""
+    """Refuse startup for an unfinished or completed uninstall, or a record that cannot be read."""
     try:
-        path = _uninstall_journal_path()
-        payload = json.loads(path.read_text(encoding='utf-8'))
+        payload = json.loads(_uninstall_journal_path().read_text(encoding='utf-8'))
     except FileNotFoundError:
         return None
     except (startup_files.UnsafeControlPathError, OSError, ValueError) as exc:
-        return _native_uninstall_failure(
-            f'cannot verify uninstall journal: {diagnostics.exception_reason(exc)}',
+        return uninstall_record.uninstall_recovery_refusal(
+            status='failed', spawn_allowed=False,
+            reason=f'cannot verify uninstall journal: {diagnostics.exception_reason(exc)}',
         )
-    reason = protocol.validate_uninstall_journal(payload)
-    if reason is not None:
-        return _native_uninstall_failure(reason)
-    phase = payload['phase']
-    disposition = payload['disposition']
-    if phase == 'prepared' or disposition == 'rolled_back':
-        # No live mutation is authorised yet, or staging was already undone:
-        # the central serve entry rolls staging back under its own leases.
-        return None
-    if phase in protocol.UNINSTALL_RECOVERABLE_PHASES:
-        status = 'pending'
-        reason = 'an uninstall is running or stopped before it finished'
-    else:
-        status = 'uninstalled'
-        reason = 'Daecore is uninstalled; run daecore setup before startup'
-    return protocol.uninstall_recovery_refusal(
-        status=status,
-        spawn_allowed=False,
-        reason=reason,
-        transaction_id=payload['transaction_id'],
-        disposition=disposition,
-    )
+    return uninstall_record.uninstall_start_refusal(payload)
 
 
 def _native_lifecycle_spawn_refusal(*, retry: bool = True) -> dict | None:
@@ -660,13 +608,13 @@ def _spawn_turn(
     while True:
         refusal = _native_uninstall_spawn_refusal()
         if refusal is not None:
-            diagnostics.stderr_note(refusal_note(refusal), bounded=True)
+            diagnostics.stderr_note(refusals.refusal_note(refusal), bounded=True)
             return "refused"
         refusal = _native_maintenance_artifact_refusal()
         if refusal is not None:
             lifecycle_refusal = _native_lifecycle_spawn_refusal()
             if lifecycle_refusal is not None:
-                diagnostics.stderr_note(refusal_note(lifecycle_refusal), bounded=True)
+                diagnostics.stderr_note(refusals.refusal_note(lifecycle_refusal), bounded=True)
                 return "refused"
             # The native-free relay cannot adjudicate encrypted operation
             # journals. Elect a leader so the package-backed ``serve`` child
@@ -694,7 +642,7 @@ def _spawn_turn(
         last_lifecycle_refusal = refusal
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            diagnostics.stderr_note(refusal_note(last_lifecycle_refusal), bounded=True)
+            diagnostics.stderr_note(refusals.refusal_note(last_lifecycle_refusal), bounded=True)
             return "refused"
         time.sleep(min(_DAEMON_SPAWN_POLL_SEC, remaining))
 
@@ -753,7 +701,7 @@ def maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
             # An uninstall explains a missing folder better than its absence does, so it answers first.
             refusal = _native_uninstall_spawn_refusal() or native_home_refusal()
             if refusal is not None:
-                diagnostics.stderr_note(refusal_note(refusal), bounded=True)
+                diagnostics.stderr_note(refusals.refusal_note(refusal), bounded=True)
                 return False
             with daemon_spawn_election(home_location.daecore_home()) as elected:
                 if elected:

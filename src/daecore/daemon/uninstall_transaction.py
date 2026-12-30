@@ -16,8 +16,8 @@ from daecore._atomic_file import atomic_write_bytes
 from daecore.file_replace import sync_parent
 from daecore.lifecycle_gate import lifecycle_state_dir
 from daecore.private_files import control_directory
-from daecore.relay_support import protocol
-from daecore.relay_support.protocol import (
+from daecore.relay_support import protocol, uninstall_record
+from daecore.relay_support.uninstall_record import (
     UNINSTALL_JOURNAL_SCHEMA_VERSION as JOURNAL_SCHEMA_VERSION,
 )
 from daecore.time_utils import utc_now
@@ -63,12 +63,12 @@ class UninstallTransaction:
     @property
     def unfinished(self) -> bool:
         """Whether it may have removed something and did not end. A prepared one never reached its first change."""
-        return self.phase in protocol.UNINSTALL_RECOVERABLE_PHASES
+        return self.phase in uninstall_record.UNINSTALL_RECOVERABLE_PHASES
 
 
 def uninstall_journal_path() -> Path:
     """Return the external per-user uninstall transaction journal."""
-    return lifecycle_state_dir() / protocol.UNINSTALL_JOURNAL_NAME
+    return lifecycle_state_dir() / uninstall_record.UNINSTALL_JOURNAL_NAME
 
 
 def _write_transaction(record: UninstallTransaction) -> None:
@@ -86,7 +86,7 @@ def _write_transaction(record: UninstallTransaction) -> None:
 
 
 def _record_from_dict(value: Any) -> UninstallTransaction:
-    reason = protocol.validate_uninstall_journal(value)
+    reason = uninstall_record.validate_uninstall_journal(value)
     if reason is not None:
         raise TransactionIntegrityError(reason)
     return UninstallTransaction(
@@ -137,7 +137,7 @@ def begin_uninstall_transaction(intent: dict[str, Any]) -> UninstallTransaction:
         disposition='staged',
     )
     # A record that its next reader refuses would block every command, so refuse it before it is written.
-    reason = protocol.validate_uninstall_journal(record.as_dict())
+    reason = uninstall_record.validate_uninstall_journal(record.as_dict())
     if reason is not None:
         raise TransactionIntegrityError(reason)
     _write_transaction(record)

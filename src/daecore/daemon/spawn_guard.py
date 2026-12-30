@@ -465,7 +465,7 @@ def _refusal_payload(decision: MaintenanceDecision | UninstallBarrier) -> dict:
 
 def describe_spawn_refusal(decision: MaintenanceDecision | UninstallBarrier) -> str:
     """The plain sentence a person reads for a refusal: its cause and the step that clears it."""
-    from daecore.relay_support.startup import refusal_sentence
+    from daecore.relay_support.refusals import refusal_sentence
 
     return refusal_sentence(_refusal_payload(decision))
 

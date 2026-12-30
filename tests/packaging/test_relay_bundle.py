@@ -13,6 +13,8 @@ _SOURCES = {
     'custody': 'def read_identity_bytes(path):\n    return path.read_bytes()\n',
     'diagnostics': 'def note(message):\n    return message\n\n\ndef exception_reason(exc):\n    return str(exc)\n',
     'protocol': 'ROUTE = "/mcp"\n',
+    'uninstall_record': 'def read_uninstall():\n    return None\n',
+    'refusals': 'def explain_refusal():\n    return None\n',
     'home_location': '',
     'runtime_selection': 'def venv_base_python(runtime_root):\n    return None\n',
     'pinned_http': 'class HttpAttempt: pass\n',

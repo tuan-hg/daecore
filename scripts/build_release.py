@@ -116,6 +116,8 @@ REQUIRED_RUNTIME_FILES = (
     'daecore/relay_support/__init__.py',
     'daecore/relay_support/diagnostics.py',
     'daecore/relay_support/protocol.py',
+    'daecore/relay_support/uninstall_record.py',
+    'daecore/relay_support/refusals.py',
     'daecore/relay_support/identity.py',
     'daecore/relay_support/pinned_http.py',
     'daecore/relay_support/startup_files.py',

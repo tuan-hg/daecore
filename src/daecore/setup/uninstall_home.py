@@ -438,13 +438,9 @@ def reduce_home_to_bundle(
     directory that was never a Daecore home is data destruction, not cleanup.
     A refusal returns one ``error`` report and touches nothing.
     """
-    from daecore.paths import memory_store_dirs
-
     target = daecore_home if daecore_home is not None else home()
-    reports: list[UninstallReport] = []
     if not file_probe.path_exists(target):
-        return reports
-
+        return []
     refusal = _refuse_home_reduction(target)
     if refusal is not None:
         return [UninstallReport(
@@ -456,82 +452,71 @@ def reduce_home_to_bundle(
             status='error',
             detail=refusal,
         )]
+    return _HomeReduction(target, dry_run, remove_runtime).run()
 
-    from daecore.memory.canonical.erasure_ledger import ERASURE_LEDGER_FILENAME
 
-    physical_home = target.resolve()
-    stores = memory_store_dirs(target)
-    runtime_root = target / _RUNTIME_DIRNAME
-    # The erasure authority travels with the memory it fences. The preserved
-    # store carries a monotone erasure-generation floor; deleting the ledger here
-    # would hand re-adoption a store that proves erasures happened next to an
-    # installation that cannot, and every owned-memory publication path would
-    # then fail closed forever. Pending requests live in this same encrypted
-    # authority and therefore survive the orphan interval with it.
-    spine = (
-        target / _KEYSTORE_DIRNAME,
-        target / BUNDLE_MANIFEST_FILENAME,
-        target / ERASURE_LEDGER_FILENAME,
-        target / f'{ERASURE_LEDGER_FILENAME}-wal',
-        target / f'{ERASURE_LEDGER_FILENAME}-shm',
-    )
-    # Every entry is matched as Daecore opens it (_same_entry), so under a case
-    # variation the reducer cannot diverge from memory_store_dirs and delete a
-    # store the presence probe would preserve.
-    projects_root = target / _PROJECTS_DIRNAME
+class _HomeReduction:
+    """One reduction of a proven Daecore home: what becomes of each entry in it.
 
-    for entry in sorted(target.iterdir()):
-        resolved = entry.resolve()
-        if any(_same_entry(entry, named) for named in spine):
-            continue  # sealed key material, manifest, erasure authority — the bundle's spine
-        if _same_entry(entry, runtime_root):
-            reports.append(
-                remove_runtime(entry) if remove_runtime is not None
-                else _remove_path(entry, dry_run=dry_run)
-            )
-            continue
-        if any(_same_entry(entry, store) for store in stores):
-            continue  # an encrypted store — preserve wholesale
-        if _same_entry(entry, projects_root) and file_probe.path_is_dir(entry):
-            if _is_fs_link(entry):
-                # A linked projects root — its children live outside the
-                # physical home, so sweeping through it would delete files
-                # beyond this uninstall's blast radius. Preserve it wholesale
-                # and say so; any recognised stores behind it stay intact.
-                reports.append(UninstallReport(
-                    item=UninstallItem(
-                        target_path=entry,
-                        kind='preserve-linked-path',
-                        rationale='projects root is a link; children resolve outside the home',
-                    ),
-                    status='skip',
-                    detail=f'link to {resolved}; stray children left untouched',
-                ))
-                continue
-            # Preserve the recognised per-project stores; sweep stray children.
-            for child in sorted(entry.iterdir()):
-                child_resolved = child.resolve()
-                if any(_same_entry(child, store) for store in stores):
-                    continue
-                if not _is_fs_link(child) and not child_resolved.is_relative_to(physical_home):
-                    # A real directory resolving outside the physical home
-                    # (a mount point, an unrecognised reparse form) — refuse
-                    # rather than reach past the blast radius. A link is fine
-                    # here: _remove_path deletes the link entry only.
-                    reports.append(UninstallReport(
-                        item=UninstallItem(
-                            target_path=child,
-                            kind='preserve-linked-path',
-                            rationale='resolves outside the Daecore home',
-                        ),
-                        status='skip',
-                        detail=f'resolves to {child_resolved}, outside the home; refusing to remove',
-                    ))
-                    continue
-                reports.append(_remove_path(child, dry_run=dry_run))
-            continue
-        reports.append(_remove_path(entry, dry_run=dry_run))
-    return reports
+    Every entry is matched as Daecore opens it (``_same_entry``), so under a case variation the reducer
+    cannot diverge from ``memory_store_dirs`` and delete a store the presence probe would preserve.
+    """
+
+    def __init__(self, target: Path, dry_run: bool, remove_runtime: Callable[[Path], UninstallReport] | None) -> None:
+        from daecore.memory.canonical.erasure_ledger import ERASURE_LEDGER_FILENAME
+        from daecore.paths import memory_store_dirs
+
+        self._target, self._physical, self._dry_run = target, target.resolve(), dry_run
+        self._remove_runtime = remove_runtime
+        # The erasure authority travels with the memory it fences. The preserved
+        # store carries a monotone erasure-generation floor; deleting the ledger here
+        # would hand re-adoption a store that proves erasures happened next to an
+        # installation that cannot, and every owned-memory publication path would
+        # then fail closed forever. Pending requests live in this same encrypted
+        # authority and therefore survive the orphan interval with it.
+        self._kept = (
+            target / _KEYSTORE_DIRNAME,
+            target / BUNDLE_MANIFEST_FILENAME,
+            *(target / f'{ERASURE_LEDGER_FILENAME}{suffix}' for suffix in ('', '-wal', '-shm')),
+            *memory_store_dirs(target),
+        )
+
+    def run(self) -> list[UninstallReport]:
+        return [report for entry in sorted(self._target.iterdir()) for report in self._reduce(entry)]
+
+    def _is_kept(self, entry: Path) -> bool:
+        return any(_same_entry(entry, named) for named in self._kept)
+
+    def _reduce(self, entry: Path) -> list[UninstallReport]:
+        if self._is_kept(entry):
+            return []
+        if _same_entry(entry, self._target / _RUNTIME_DIRNAME) and self._remove_runtime is not None:
+            return [self._remove_runtime(entry)]
+        if _same_entry(entry, self._target / _PROJECTS_DIRNAME) and file_probe.path_is_dir(entry):
+            return self._reduce_projects(entry)
+        return [_remove_path(entry, dry_run=self._dry_run)]
+
+    def _reduce_projects(self, projects: Path) -> list[UninstallReport]:
+        """Sweep what is no memory store. A linked folder's children live outside the physical home, so it
+        stays whole and is named: any recognised stores behind it stay intact."""
+        if _is_fs_link(projects):
+            return [_left_in_place(projects, 'projects root is a link; children resolve outside the home',
+                                   f'link to {projects.resolve()}; stray children left untouched')]
+        return [self._remove_stray(child) for child in sorted(projects.iterdir()) if not self._is_kept(child)]
+
+    def _remove_stray(self, child: Path) -> UninstallReport:
+        resolved = child.resolve()
+        # A real folder that resolves outside the home, such as a mount point, is beyond this
+        # uninstall's reach. A link is fine: only the link itself is deleted.
+        if not _is_fs_link(child) and not resolved.is_relative_to(self._physical):
+            return _left_in_place(child, 'resolves outside the Daecore home',
+                                  f'resolves to {resolved}, outside the home; refusing to remove')
+        return _remove_path(child, dry_run=self._dry_run)
+
+
+def _left_in_place(path: Path, rationale: str, detail: str) -> UninstallReport:
+    return UninstallReport(UninstallItem(target_path=path, kind='preserve-linked-path', rationale=rationale),
+                           status='skip', detail=detail)
 
 
 def remove_bundle_payload(

@@ -23,7 +23,7 @@ from daecore.lifecycle_gate import (
     acquire_host_config_lease,
     acquire_lifecycle_lease,
 )
-from daecore.relay_support import protocol
+from daecore.relay_support import uninstall_record
 
 INSTALL_TRANSACTION_ENV_VAR = 'DAECORE_INSTALL_TRANSACTION_ID'
 FINISH_COMMAND = 'daecore uninstall'
@@ -55,7 +55,7 @@ class UninstallBarrier:
         return self.status in {UninstallState.PENDING, UninstallState.FAILED}
 
     def as_dict(self) -> dict[str, Any]:
-        return protocol.uninstall_recovery_refusal(
+        return uninstall_record.uninstall_recovery_refusal(
             status=self.status.value,
             spawn_allowed=self.spawn_allowed,
             reason=self.reason,

@@ -115,7 +115,7 @@ def test_a_later_release_keeps_the_values_a_shipped_launcher_compares():
     understanding the release.
     """
     from daecore import runtime_use
-    from daecore.relay_support import environment, protocol
+    from daecore.relay_support import environment, protocol, uninstall_record
 
     # A finished uninstall asks the launcher waiting outside the runtime to remove it.
     assert (environment.REMOVE_RUNTIME_EXIT, environment.REMOVE_HOME_EXIT) == (0x44414543, 0x44414544)
@@ -125,7 +125,7 @@ def test_a_later_release_keeps_the_values_a_shipped_launcher_compares():
     assert 'DAECORE_LAUNCHER_WAITING' in environment.HANDOFF_ENV_VARS
     assert entry.UNINSTALL_RUNTIME_NAME == 'uninstall-runtime'
     # The launcher reads this journal to tell an unfinished uninstall from a finished one.
-    assert protocol.UNINSTALL_JOURNAL_NAME == 'uninstall-transaction.json'
+    assert uninstall_record.UNINSTALL_JOURNAL_NAME == 'uninstall-transaction.json'
     # The launcher refuses to start a runtime whose use record it cannot read.
     assert (runtime_use.RUNTIME_USE_PROTOCOL, runtime_use.RUNTIME_USE_RECORD) == (1, '.daecore-runtime.json')
     # A runtime inside the home asks the launcher that offered it to rename the home, by this note,

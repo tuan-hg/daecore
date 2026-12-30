@@ -204,6 +204,11 @@ def _current_barrier_refusal(
     return refusal
 
 
+def _raise_if_refused(refusal: OperationRefusedError | None) -> None:
+    if refusal is not None:
+        raise refusal
+
+
 def _acquire_registered_lease(
     reader: InstallationBarriers,
     request: _Request,
@@ -215,11 +220,6 @@ def _acquire_registered_lease(
     # pass their remaining deadline; cadence workers defer to their next turn.
     lease_timeout = request.timeout_sec if exclusive else (request.timeout_sec or 0.0)
 
-    def check_barrier():
-        refusal = _current_barrier_refusal(reader, request, trace=False)
-        if refusal is not None:
-            raise refusal
-
     lease = acquire_operation_admission_lease(
         exclusive=exclusive,
         timeout_sec=lease_timeout,
@@ -227,7 +227,7 @@ def _acquire_registered_lease(
         observation=exclusive,
         wait_for_writes=request.initiator is Initiator.CLI and request.timeout_sec is None and not exclusive,
         read_only=descriptor.daemon_memory_only or _observes_only(descriptor),
-        on_poll=check_barrier,
+        on_poll=lambda: _raise_if_refused(_current_barrier_refusal(reader, request, trace=False)),
     )
     if lease is None:
         raise _busy_refusal(reader, request, exclusive=exclusive)
@@ -296,11 +296,9 @@ def _refuse_at_the_barriers(reader: InstallationBarriers, request: _Request, des
         recovery_failure = reader.recover_maintenance(
             wait_for_update_recovery=request.operation_type == UPDATE_OPERATION_TYPE,
         )
-    refusal = _current_barrier_refusal(
+    _raise_if_refused(_current_barrier_refusal(
         reader, request, trace=request.trace_expected_refusals, recovery_failure=recovery_failure,
-    )
-    if refusal is not None:
-        raise refusal
+    ))
 
 
 def _mint_context(
@@ -414,32 +412,45 @@ def admit_operation(
     recovery-required state returns a refusal; Doctor never repairs it or
     waits indefinitely for a resource that cannot become available by itself.
     """
-    descriptor = descriptor_for(operation_type)
-    wait_for_owner = (descriptor is not None
-                      and descriptor.minimum_posture is Posture.RESTRICTED_READ
-                      and timeout_sec is None)
+    wait_for_owner = timeout_sec is None and _is_restricted_read(operation_type)
     request = _Request(operation_type, initiator, timeout_sec, on_wait,
                        trace_expected_refusals=trace_expected_refusals and not wait_for_owner)
     _refuse_a_set_aside_home(request)
+    if wait_for_owner:
+        return _admit_after_the_owner(request, correlation_id, trace=trace_expected_refusals)
+    return _admit_operation_once(request, correlation_id)
+
+
+def _ends_the_wait(refusal: OperationRefusal, request: _Request, *, trace: bool) -> bool:
+    """Whether waiting cannot change this refusal, which is then traced once."""
+    reader = barriers.installed()
+    if reader is None:
+        return True  # Without the reader there is no maintenance owner to wait for.
+    if _owner_still_working(refusal, reader.maintenance_status()):
+        return False
+    if trace:
+        from daecore.operations.trace import emit_operation_refusal
+
+        emit_operation_refusal(refusal, initiator=request.initiator)
+    return True
+
+
+def _is_restricted_read(operation_type: str) -> bool:
+    descriptor = descriptor_for(operation_type)
+    return descriptor is not None and descriptor.minimum_posture is Posture.RESTRICTED_READ
+
+
+def _admit_after_the_owner(request: _Request, correlation_id: str | None, *, trace: bool) -> OperationContext:
+    """Try again for as long as a live maintenance owner is the only thing in the way."""
     while True:
         try:
             return _admit_operation_once(request, correlation_id)
         except OperationRefusedError as exc:
-            if not wait_for_owner:
+            if _ends_the_wait(exc.refusal, request, trace=trace):
                 raise
-            reader = barriers.installed()
-            if reader is None:
-                # Without the reader there is no maintenance owner to wait for.
-                raise
-            if not _owner_still_working(exc.refusal, reader.maintenance_status()):
-                if trace_expected_refusals:
-                    from daecore.operations.trace import emit_operation_refusal
-
-                    emit_operation_refusal(exc.refusal, initiator=initiator)
-                raise
-            if on_wait is not None:
-                on_wait()
-            time.sleep(0.2)
+        if request.on_wait is not None:
+            request.on_wait()
+        time.sleep(0.2)
 
 
 def resume_operation_admission(
@@ -457,14 +468,29 @@ def resume_operation_admission(
     request = _Request(descriptor.operation_type, context.initiator, timeout_sec,
                        trace_expected_refusals=trace_expected_refusals)
     reader = _require_barriers(request)
-    refusal = _current_barrier_refusal(reader, request, trace=trace_expected_refusals)
-    if refusal is not None:
-        raise refusal
+    _raise_if_refused(_current_barrier_refusal(reader, request, trace=trace_expected_refusals))
     _bind_lease(context, _acquire_registered_lease(reader, request, descriptor))
     refusal = _maintenance_refusal(reader, request, trace=trace_expected_refusals)
     if refusal is not None:
         context.suspend_admission_lease()
         raise refusal
+
+
+def _offline_recovery_descriptor(request: _Request) -> OperationDescriptor:
+    descriptor = descriptor_for(request.operation_type)
+    if (descriptor is not None and Initiator.RECOVERY in descriptor.initiators
+            and descriptor.minimum_posture is Posture.OFFLINE):
+        return descriptor
+    raise request.refusal(
+        "operation.recovery_unregistered",
+        reason="operation has no registered offline recovery contract",
+    )
+
+
+def _manifest_follows(manifest, intent, lineage: tuple[str, str]) -> bool:
+    """Whether the manifest froze exactly this intent of this operation."""
+    return ((manifest.operation_type, manifest.intent_correlation_id) == lineage
+            and manifest.intent_hash == intent.intent_hash)
 
 
 def admit_recovery_operation(
@@ -475,35 +501,18 @@ def admit_recovery_operation(
 ) -> OperationContext:
     """Mint recovery authority only for exact durable maintenance lineage."""
     request = _Request(operation_type, Initiator.RECOVERY)
-    descriptor = descriptor_for(operation_type)
-    if (
-        descriptor is None
-        or Initiator.RECOVERY not in descriptor.initiators
-        or descriptor.minimum_posture is not Posture.OFFLINE
-    ):
-        raise request.refusal(
-            "operation.recovery_unregistered",
-            reason="operation has no registered offline recovery contract",
-        )
+    descriptor = _offline_recovery_descriptor(request)
     intent, manifest = _require_barriers(request).recovery_records()
     if intent is None:
         raise request.refusal(
             "operation.recovery_lineage_mismatch",
             reason="maintenance recovery intent is missing",
         )
-    exact_intent = (
-        intent.operation == operation_type
-        and intent.correlation_id == expected_correlation_id
-    )
-    exact_manifest = (
-        manifest is not None
-        and manifest.operation_type == operation_type
-        and manifest.intent_correlation_id == expected_correlation_id
-        and manifest.intent_hash == intent.intent_hash
-    )
-    if not exact_intent or (manifest is None) != allow_intent_only or (
-        manifest is not None and not exact_manifest
-    ):
+    lineage = (operation_type, expected_correlation_id)
+    # Work that only published its intent has no manifest yet, and any other has one.
+    sound = (_manifest_follows(manifest, intent, lineage) if manifest is not None and not allow_intent_only
+             else manifest is None and allow_intent_only)
+    if not sound or (intent.operation, intent.correlation_id) != lineage:
         raise request.refusal(
             "operation.recovery_lineage_mismatch",
             reason="requested recovery does not match the durable maintenance lineage",

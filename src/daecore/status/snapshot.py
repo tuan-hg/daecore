@@ -219,7 +219,7 @@ def _old_folder() -> dict[str, Any] | None:
 def _startup_block() -> dict[str, Any] | None:
     """Read, never recover: status must not change the uninstall record it reports."""
     from daecore.daemon.uninstall_barrier import UninstallState, inspect_uninstall_transaction
-    from daecore.relay_support.startup import refusal_sentence
+    from daecore.relay_support.refusals import refusal_sentence
 
     recovery = inspect_uninstall_transaction()
     if recovery.spawn_allowed:

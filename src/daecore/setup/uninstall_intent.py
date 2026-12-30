@@ -10,29 +10,19 @@ from daecore import exception_text
 from daecore.setup.uninstall_types import UninstallItem
 
 
-def _host_descriptor(item: Any) -> dict[str, Any]:
+def _planned_result(item: UninstallItem) -> tuple[bool, str | None]:
+    """Whether the file will be there after its planned change, and the hash of its content then."""
     if item.planned_status in {'unresolved', 'error'}:
-        raise ValueError(
-            f'uninstall target {item.target_path} is not safely resolved',
-        )
-    if item.planned_status == 'removed':
-        if item.unlink:
-            if item.payload is not None:
-                raise ValueError(
-                    f'resolved uninstall target {item.target_path} has two outcomes',
-                )
-            postimage_exists = False
-            postimage_hash = None
-        else:
-            if item.payload is None:
-                raise ValueError(
-                    f'resolved uninstall target {item.target_path} has no payload',
-                )
-            postimage_exists = True
-            postimage_hash = hashlib.sha256(item.payload).hexdigest()
-    else:
-        postimage_exists = item.preimage_exists
-        postimage_hash = item.preimage_hash
+        raise ValueError(f'uninstall target {item.target_path} is not safely resolved')
+    if item.planned_status != 'removed':
+        return item.preimage_exists, item.preimage_hash
+    if item.unlink == (item.payload is not None):
+        raise ValueError(f'resolved uninstall target {item.target_path} needs one outcome: a new content or none')
+    return (False, None) if item.unlink else (True, hashlib.sha256(item.payload).hexdigest())
+
+
+def _host_descriptor(item: UninstallItem) -> dict[str, Any]:
+    postimage_exists, postimage_hash = _planned_result(item)
     return {
         'target_path': str(item.target_path.resolve(strict=False)),
         'kind': item.kind,

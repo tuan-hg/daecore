@@ -170,7 +170,7 @@ def _uninstall_state(*, check: bool, flow=None) -> bool | None:
 
     barrier = inspect_uninstall_transaction()
     if check and barrier.status is UninstallState.UNINSTALLED:
-        from daecore.relay_support.startup import refusal_sentence
+        from daecore.relay_support.refusals import refusal_sentence
 
         # Named before the plan, so that a planning failure below still leaves it on screen.
         term.step('warn', 'Daecore cannot start', detail=refusal_sentence(barrier.as_dict()),

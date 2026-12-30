@@ -7,7 +7,7 @@ import stat
 import time
 from pathlib import Path
 
-from daecore.relay_support import home_location, protocol
+from daecore.relay_support import home_location, protocol, uninstall_record
 
 _BOOT_LOG_ROTATE_BYTES = 1_000_000
 SET_ASIDE_MARKER_NAME = 'daecore.retired.json'
@@ -165,7 +165,7 @@ def spawn_lock_path(home: Path) -> Path:
 
 
 def uninstall_journal_path(home: Path) -> Path:
-    return lifecycle_state_dir(home) / protocol.UNINSTALL_JOURNAL_NAME
+    return lifecycle_state_dir(home) / uninstall_record.UNINSTALL_JOURNAL_NAME
 
 
 

@@ -478,7 +478,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         kind='persisted-schema', compatibility='exact',
         disposition='current',
         test_owner='tests/daemon/test_uninstall_transaction.py', rows={
-            'src/daecore/relay_support/protocol.py:UNINSTALL_JOURNAL_SCHEMA_VERSION':
+            'src/daecore/relay_support/uninstall_record.py:UNINSTALL_JOURNAL_SCHEMA_VERSION':
                 'setup.uninstall-journal',
         },
     ),

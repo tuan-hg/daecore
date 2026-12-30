@@ -1251,14 +1251,10 @@ def public_health_view(snapshot: dict) -> dict:
     published. Missing fields stay missing rather than becoming ``None`` so the
     public document never asserts a value the daemon did not compute.
     """
-    view: dict = {}
-    for key in PUBLIC_HEALTH_FIELDS:
-        if key not in snapshot:
-            continue
-        value = snapshot[key]
-        if key == "drain":
-            value = {"state": value.get("state")} if isinstance(value, dict) else None
-        view[key] = value
+    view = {key: snapshot[key] for key in PUBLIC_HEALTH_FIELDS if key in snapshot}
+    if "drain" in view:
+        drain = view["drain"]
+        view["drain"] = {"state": drain.get("state")} if isinstance(drain, dict) else None
     return view
 
 
@@ -1285,7 +1281,7 @@ EPISODE_META_KEY = "daecore/episode"
 # ``kind`` of the structured lifecycle refusals printed to stderr as JSON.
 LIFECYCLE_MAINTENANCE_KIND = "daecore.lifecycle.maintenance"
 LIFECYCLE_DISABLED_KIND = "daecore.lifecycle.disabled"
-UNINSTALL_RECOVERY_KIND = "daecore.lifecycle.uninstall-recovery"
+
 HOME_UNAVAILABLE_KIND = "daecore.lifecycle.home-unavailable"
 
 # The words people and agents read about Daecore's on/off state, the same
@@ -1322,20 +1318,8 @@ PIDFILE_KNOWN_STATES = frozenset({
 # (path builders and validators in the startup section).
 LIFECYCLE_LOCK_NAME = "lifecycle.lock"
 SPAWN_LOCK_NAME = "spawn.lock"
-UNINSTALL_JOURNAL_NAME = "uninstall-transaction.json"
 MAINTENANCE_INTENT_NAME = "maintenance-intent.json"
 MAINTENANCE_MANIFEST_NAME = "maintenance-operation.json"
-UNINSTALL_JOURNAL_SCHEMA_VERSION = 2
-UNINSTALL_RECOVERABLE_PHASES = frozenset({
-    "committed", "applying", "verifying", "recovery_failed",
-})
-UNINSTALL_JOURNAL_PHASES = frozenset({
-    "prepared", "complete", *UNINSTALL_RECOVERABLE_PHASES,
-})
-UNINSTALL_INTENT_KEYS = frozenset({
-    "purge", "system_home", "store_targets", "home_id",
-    "key_deletion", "bundle_proof", "manifest", "host_items",
-})
 MAINTENANCE_INTENT_SCHEMA_VERSION = 1
 MAINTENANCE_INTENT_KEYS = frozenset({
     "schema_version",
@@ -1418,44 +1402,34 @@ def parse_pidfile_document(raw: str) -> dict | None:
     ``python_executable`` plus the generation tuple from ``fields``;
     ``attach_token`` only from a ``current`` document.
     """
-    text = raw.strip()
-    if not text:
-        return None
     try:
-        data = json.loads(text)
+        data = json.loads(raw)
     except (ValueError, RecursionError):
         return None
     if not isinstance(data, dict):
         return None
-    raw_pid = data.get("pid")
-    if isinstance(raw_pid, bool):
-        parsed_pid = None
-    else:
-        try:
-            parsed_pid = int(raw_pid) if raw_pid is not None else None
-        except (TypeError, ValueError, OverflowError):
-            # OverflowError: JSON numbers beyond float range parse as infinite.
-            parsed_pid = None
-    if parsed_pid is not None and parsed_pid <= 0:
-        parsed_pid = None
-    state = data.get("state")
-    if not isinstance(state, str) or not state:
-        state = PIDFILE_STATE_RUNNING
     schema = data.get("schema")
-    if not isinstance(schema, bool) and isinstance(schema, int) and schema == PIDFILE_SCHEMA:
-        kind = "current"
-        schema_value = schema
-    elif not isinstance(schema, bool) and isinstance(schema, int) and schema > PIDFILE_SCHEMA:
-        kind = "unsupported"
-        schema_value = schema
-    else:
+    if type(schema) is not int or schema < PIDFILE_SCHEMA:
         return None
-    fields = dict(data)
-    fields["pid"] = parsed_pid
+    pid = _positive_pid(data.get("pid"))
+    state = data.get("state")
     return {
-        "kind": kind, "schema": schema_value, "state": state,
-        "pid": parsed_pid, "fields": fields,
+        "kind": "current" if schema == PIDFILE_SCHEMA else "unsupported",
+        "schema": schema,
+        "state": state if isinstance(state, str) and state else PIDFILE_STATE_RUNNING,
+        "pid": pid, "fields": {**data, "pid": pid},
     }
+
+
+def _positive_pid(value) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        pid = int(value)
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: JSON numbers beyond float range parse as infinite.
+        return None
+    return pid if pid > 0 else None
 
 
 def ensure_mcp_path(url: str) -> str:
@@ -1533,28 +1507,6 @@ def maintenance_refusal(
     }
 
 
-def uninstall_recovery_refusal(
-    *,
-    status: str,
-    spawn_allowed: bool,
-    reason: str,
-    transaction_id=None,
-    disposition=None,
-    applied: bool = False,
-) -> dict:
-    """The structured uninstall-journal verdict. Waiting cures none: a person finishes or repairs it."""
-    return {
-        'kind': UNINSTALL_RECOVERY_KIND,
-        'status': status,
-        'spawn_allowed': spawn_allowed,
-        'retryable': False,
-        'reason': reason,
-        'transaction_id': transaction_id,
-        'disposition': disposition,
-        'applied': applied,
-    }
-
-
 def home_refusal(*, status: str, home: str, moved_to: str | None = None) -> dict:
     """The verdict on a folder that is no Daecore home: ``moved``, ``set_aside`` or ``missing``.
 
@@ -1580,51 +1532,102 @@ def validate_maintenance_intent(payload) -> str | None:
         return 'maintenance intent root is not an object'
     if set(payload) != MAINTENANCE_INTENT_KEYS:
         return 'maintenance intent fields do not match the supported schema'
-    schema_version = payload['schema_version']
-    if type(schema_version) is not int or schema_version != MAINTENANCE_INTENT_SCHEMA_VERSION:
-        return 'unsupported maintenance intent schema'
-    operation = payload['operation']
-    if (
-        not is_unicode_scalar_text(operation)
-        or not operation.strip()
-        or operation != operation.strip()
-    ):
-        return 'maintenance intent operation is invalid'
-    owner_pid = payload['owner_pid']
-    if type(owner_pid) is not int or owner_pid <= 0:
-        return 'maintenance intent owner PID is invalid'
-    owner_start = payload['owner_start_identity']
-    if (
-        not is_unicode_scalar_text(owner_start)
-        or not owner_start.strip()
-        or owner_start != owner_start.strip()
-    ):
-        return 'maintenance intent owner identity is invalid'
-    if not is_lower_hex(payload['correlation_id'], 32):
-        return 'maintenance intent correlation id is invalid'
-    if type(payload['preexisting_user_disabled']) is not bool:
-        return 'maintenance intent prior disable state is invalid'
-    created_at = payload['created_at']
+    defect = next((text for sound, text in _maintenance_intent_checks(payload) if not sound), None)
+    if defect is not None:
+        return defect
+    fields = {key: payload[key] for key in MAINTENANCE_INTENT_KEYS if key != 'intent_hash'}
+    return None if payload['intent_hash'] == canonical_sha256(fields) else 'maintenance intent hash mismatch'
+
+
+def _maintenance_intent_checks(payload: dict):
+    """Each field's check with the text of its defect, in the order both readers report them."""
+    version, owner_pid, created_at = payload['schema_version'], payload['owner_pid'], payload['created_at']
+    yield (type(version) is int and version == MAINTENANCE_INTENT_SCHEMA_VERSION,
+           'unsupported maintenance intent schema')
+    yield _is_trimmed_text(payload['operation']), 'maintenance intent operation is invalid'
+    yield type(owner_pid) is int and owner_pid > 0, 'maintenance intent owner PID is invalid'
+    yield _is_trimmed_text(payload['owner_start_identity']), 'maintenance intent owner identity is invalid'
+    yield is_lower_hex(payload['correlation_id'], 32), 'maintenance intent correlation id is invalid'
+    yield type(payload['preexisting_user_disabled']) is bool, 'maintenance intent prior disable state is invalid'
     # fromisoformat accepts any one character between date and time, including
     # an unpaired surrogate that the intent hash cannot encode.
-    if not is_unicode_scalar_text(created_at) or parse_time(created_at) is None:
-        return 'maintenance intent creation time is invalid'
-    intent_hash = payload['intent_hash']
-    if not is_lower_hex(intent_hash, 64):
-        return 'maintenance intent hash is invalid'
-    fields = {key: payload[key] for key in MAINTENANCE_INTENT_KEYS if key != 'intent_hash'}
-    if intent_hash != canonical_sha256(fields):
-        return 'maintenance intent hash mismatch'
-    return None
+    yield (is_unicode_scalar_text(created_at) and parse_time(created_at) is not None,
+           'maintenance intent creation time is invalid')
+    yield is_lower_hex(payload['intent_hash'], 64), 'maintenance intent hash is invalid'
+
+
+def _is_trimmed_text(value) -> bool:
+    return is_unicode_scalar_text(value) and bool(value) and value == value.strip()
+
+
+# --------------------------------------------------------------------------- #
+# daecore/relay_support/uninstall_record.py
+#
+# The uninstall record as every process reads it: its file, its format and what it says about a start.
+#
+# The daemon and setup write the record. This module only checks what was read, with nothing but the standard
+# library, so that the startup helper and Daecore cannot disagree about a record.
+# --------------------------------------------------------------------------- #
+
+
+UNINSTALL_RECOVERY_KIND = "daecore.lifecycle.uninstall-recovery"
+UNINSTALL_JOURNAL_NAME = "uninstall-transaction.json"
+UNINSTALL_JOURNAL_SCHEMA_VERSION = 2
+UNINSTALL_RECOVERABLE_PHASES = frozenset({
+    "committed", "applying", "verifying", "recovery_failed",
+})
+UNINSTALL_JOURNAL_PHASES = frozenset({
+    "prepared", "complete", *UNINSTALL_RECOVERABLE_PHASES,
+})
+UNINSTALL_INTENT_KEYS = frozenset({
+    "purge", "system_home", "store_targets", "home_id",
+    "key_deletion", "bundle_proof", "manifest", "host_items",
+})
+
+
+def uninstall_recovery_refusal(
+    *,
+    status: str,
+    spawn_allowed: bool,
+    reason: str,
+    transaction_id=None,
+    disposition=None,
+    applied: bool = False,
+) -> dict:
+    """The structured uninstall-journal verdict. Waiting cures none: a person finishes or repairs it."""
+    return {
+        'kind': UNINSTALL_RECOVERY_KIND,
+        'status': status,
+        'spawn_allowed': spawn_allowed,
+        'retryable': False,
+        'reason': reason,
+        'transaction_id': transaction_id,
+        'disposition': disposition,
+        'applied': applied,
+    }
+
+
+def uninstall_start_refusal(payload) -> dict | None:
+    """What a record that could be parsed says about starting Daecore, or None when it stops no start."""
+    reason = validate_uninstall_journal(payload)
+    if reason is not None:
+        return uninstall_recovery_refusal(status='failed', spawn_allowed=False, reason=reason)
+    phase, disposition = payload['phase'], payload['disposition']
+    if phase == 'prepared' or disposition == 'rolled_back':
+        return None  # Nothing was removed.
+    unfinished = phase in UNINSTALL_RECOVERABLE_PHASES
+    return uninstall_recovery_refusal(
+        status='pending' if unfinished else 'uninstalled',
+        spawn_allowed=False,
+        reason=('an uninstall is running or stopped before it finished' if unfinished
+                else 'Daecore is uninstalled; run daecore setup before startup'),
+        transaction_id=payload['transaction_id'],
+        disposition=disposition,
+    )
 
 
 def validate_uninstall_journal(payload) -> str | None:
-    """Validate one uninstall journal's structure and intent shape.
-
-    Shared by the daemon's reader and the relay's spawn barrier. Product-side
-    semantics the relay cannot check -- the frozen key-deletion plan and the
-    bundle proof -- stay with the daemon.
-    """
+    """Validate one uninstall journal's structure and intent shape: the first problem, or None."""
     if not isinstance(payload, dict):
         return 'uninstall journal root is not an object'
     if payload.get('schema_version') != UNINSTALL_JOURNAL_SCHEMA_VERSION:
@@ -1632,83 +1635,131 @@ def validate_uninstall_journal(payload) -> str | None:
     intent = payload.get('intent')
     if not isinstance(intent, dict):
         return 'uninstall journal intent is missing'
-    plan_hash = payload.get('plan_hash')
+    return (_unproven_intent(payload.get('plan_hash'), intent)
+            or _invalid_progress(payload)
+            or _invalid_intent(intent)
+            or _inconsistent_end(payload, intent['purge']))
+
+
+def _unproven_intent(plan_hash, intent: dict) -> str | None:
     try:
         matches = isinstance(plan_hash, str) and plan_hash == canonical_sha256(intent)
     except UnicodeEncodeError:
         # An escaped lone surrogate has no UTF-8 form, so no plan hash can match.
         matches = False
-    if not matches:
-        return 'uninstall journal plan hash mismatch'
-    transaction_id = payload.get('transaction_id')
-    if not isinstance(transaction_id, str) or not transaction_id:
-        return 'uninstall transaction id is invalid'
-    phase = payload.get('phase')
-    if not isinstance(phase, str) or phase not in UNINSTALL_JOURNAL_PHASES:
-        return 'uninstall transaction phase is invalid'
-    if not isinstance(payload.get('created_at'), str) or not isinstance(
-        payload.get('updated_at'), str,
-    ):
-        return 'uninstall transaction timestamps are invalid'
-    completed = payload.get('completed_steps')
-    if not isinstance(completed, list) or not all(
-        isinstance(step, str) and step for step in completed
-    ):
-        return 'uninstall completed-step ledger is invalid'
-    disposition = payload.get('disposition')
-    if disposition is not None and not isinstance(disposition, str):
-        return 'uninstall disposition is invalid'
-    last_error = payload.get('last_error')
-    if last_error is not None and not isinstance(last_error, str):
-        return 'uninstall recovery error is invalid'
+    return None if matches else 'uninstall journal plan hash mismatch'
+
+
+def _is_name(value) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
+def _is_optional_text(value) -> bool:
+    return value is None or isinstance(value, str)
+
+
+def _invalid_progress(payload: dict) -> str | None:
+    """The first field about how far the uninstall came that is not what every reader expects."""
+    steps = payload.get('completed_steps')
+    checks = (
+        (_is_name(payload.get('transaction_id')), 'uninstall transaction id is invalid'),
+        (isinstance(payload.get('phase'), str) and payload['phase'] in UNINSTALL_JOURNAL_PHASES,
+         'uninstall transaction phase is invalid'),
+        (all(isinstance(payload.get(field), str) for field in ('created_at', 'updated_at')),
+         'uninstall transaction timestamps are invalid'),
+        (isinstance(steps, list) and all(map(_is_name, steps)), 'uninstall completed-step ledger is invalid'),
+        (_is_optional_text(payload.get('disposition')), 'uninstall disposition is invalid'),
+        (_is_optional_text(payload.get('last_error')), 'uninstall recovery error is invalid'),
+    )
+    return next((problem for sound, problem in checks if not sound), None)
+
+
+def _invalid_intent(intent: dict) -> str | None:
+    """The first part of what was approved that is not what every reader expects."""
     purge = intent.get('purge')
     if not isinstance(purge, bool):
         return 'uninstall journal purge intent is invalid'
     if set(intent) != UNINSTALL_INTENT_KEYS:
         return 'uninstall journal intent fields do not match the supported schema'
-    store_targets = intent.get('store_targets')
-    if not isinstance(store_targets, list):
+    stores = intent['store_targets']
+    if not isinstance(stores, list):
         return 'uninstall journal store targets are invalid'
-    for target in store_targets:
-        if not isinstance(target, dict):
-            return 'uninstall journal store target is invalid'
-        logical = target.get('logical_path')
-        physical = target.get('physical_path')
-        if (
-            not isinstance(logical, str)
-            or not logical
-            or not isinstance(physical, str)
-            or not physical
-            or target.get('terminal_state') != 'absent'
-            or not Path(physical).is_absolute()
-        ):
-            return 'uninstall journal store target is invalid'
-    if not purge and store_targets:
+    if not all(map(_is_store_target, stores)):
+        return 'uninstall journal store target is invalid'
+    if stores and not purge:
         return 'non-purge uninstall journal contains destructive store targets'
-    system_home = intent.get('system_home')
-    if not isinstance(system_home, str) or not Path(system_home).is_absolute():
+    if not isinstance(intent['system_home'], str) or not Path(intent['system_home']).is_absolute():
         return 'uninstall journal system home is invalid'
-    key_plan = intent.get('key_deletion')
-    bundle_proof = intent.get('bundle_proof')
-    if purge:
-        if not isinstance(key_plan, dict):
-            return 'purge journal lacks its frozen key-deletion plan'
-        if bundle_proof is not None:
-            return 'purge journal carries a memory-preservation proof'
-    else:
-        if key_plan is not None:
-            return 'non-purge journal contains a key-deletion plan'
-        if not isinstance(bundle_proof, dict):
-            return 'uninstall journal lacks its bundle-adoption proof'
+    return (_invalid_purge if purge else _invalid_retention)(intent)
+
+
+def _is_store_target(target) -> bool:
+    return (isinstance(target, dict) and _is_name(target.get('logical_path')) and _is_name(target.get('physical_path'))
+            and target.get('terminal_state') == 'absent' and Path(target['physical_path']).is_absolute())
+
+
+def _invalid_purge(intent: dict) -> str | None:
+    if not isinstance(intent['key_deletion'], dict):
+        return 'purge journal lacks its frozen key-deletion plan'
+    return None if intent['bundle_proof'] is None else 'purge journal carries a memory-preservation proof'
+
+
+def _invalid_retention(intent: dict) -> str | None:
+    if intent['key_deletion'] is not None:
+        return 'non-purge journal contains a key-deletion plan'
+    return None if isinstance(intent['bundle_proof'], dict) else 'uninstall journal lacks its bundle-adoption proof'
+
+
+def _inconsistent_end(payload: dict, purge: bool) -> str | None:
+    """Whether the phase and how it ended contradict each other."""
+    phase, disposition = payload['phase'], payload.get('disposition')
     if phase == 'prepared':
-        if disposition != 'staged' or completed:
-            return 'prepared uninstall journal disposition is invalid'
-    elif phase in UNINSTALL_RECOVERABLE_PHASES:
-        if disposition != 'recovery_required':
-            return 'recoverable uninstall journal disposition is invalid'
-    elif disposition not in {'rolled_back', 'purged' if purge else 'uninstalled'}:
-        return 'completed uninstall journal disposition is inconsistent with intent'
-    return None
+        sound = disposition == 'staged' and not payload['completed_steps']
+        return None if sound else 'prepared uninstall journal disposition is invalid'
+    if phase in UNINSTALL_RECOVERABLE_PHASES:
+        return None if disposition == 'recovery_required' else 'recoverable uninstall journal disposition is invalid'
+    sound = disposition in {'rolled_back', 'purged' if purge else 'uninstalled'}
+    return None if sound else 'completed uninstall journal disposition is inconsistent with intent'
+
+
+# --------------------------------------------------------------------------- #
+# daecore/relay_support/refusals.py
+#
+# A refusal to start in one plain sentence, for the startup helper, status, setup and restart alike.
+# --------------------------------------------------------------------------- #
+
+
+_UNINSTALL_SENTENCES = {
+    'uninstalled': 'Daecore is uninstalled; run `daecore setup` to install it again.',
+    'pending': 'An uninstall of Daecore is running or did not finish; run `daecore uninstall` to finish it.',
+}
+
+
+def refusal_note(refusal: dict) -> str:
+    """A refusal record for the agent app's log: one plain sentence, then the
+    record itself as one JSON line. One note keeps the pair together."""
+    return f'daecore relay: {refusal_sentence(refusal)}\n{json.dumps(refusal, sort_keys=True)}'
+
+
+def refusal_sentence(refusal: dict) -> str:
+    """One plain sentence for a refusal record: what stops Daecore from starting and the step that clears it."""
+    if refusal.get('kind') == UNINSTALL_RECOVERY_KIND:
+        sentence = _UNINSTALL_SENTENCES.get(
+            refusal.get('status'), 'Daecore cannot use its uninstall record; run `daecore uninstall`.')
+    elif refusal.get('kind') == LIFECYCLE_DISABLED_KIND:
+        sentence = f'{TURNED_OFF_NOTICE}.'
+    elif refusal.get('kind') == HOME_UNAVAILABLE_KIND:
+        home = refusal.get('home')
+        sentence = {
+            'moved': (f"Daecore moved to {refusal.get('moved_to')}. This app is still set to use {home}; "
+                      'run `daecore doctor`.'),
+            'set_aside': f'{home} is a set-aside copy, not a Daecore folder; run `daecore doctor`.',
+        }.get(refusal.get('status'), f'There is no Daecore at {home}; run `daecore setup`.')
+    elif refusal.get('operation'):
+        sentence = 'Daecore is busy with maintenance, such as an update or a restore; retry when it finishes.'
+    else:
+        sentence = 'Daecore cannot confirm it is safe to start; run `daecore status`.'
+    return sentence
 
 
 # --------------------------------------------------------------------------- #
@@ -5633,35 +5684,6 @@ def _maintenance_manifest_path() -> Path:
     return maintenance_manifest_path(daecore_home())
 
 
-def refusal_note(refusal: dict) -> str:
-    """A refusal record for the agent app's log: one plain sentence, then the
-    record itself as one JSON line. One note keeps the pair together."""
-    return f'daecore relay: {refusal_sentence(refusal)}\n{json.dumps(refusal, sort_keys=True)}'
-
-
-def refusal_sentence(refusal: dict) -> str:
-    """One plain sentence for a refusal record: what stops Daecore from starting and the step that clears it."""
-    if refusal.get('kind') == UNINSTALL_RECOVERY_KIND:
-        sentence = {
-            'uninstalled': 'Daecore is uninstalled; run `daecore setup` to install it again.',
-            'pending': 'An uninstall of Daecore is running or did not finish; run `daecore uninstall` to finish it.',
-        }.get(refusal.get('status'), 'Daecore cannot use its uninstall record; run `daecore uninstall`.')
-    elif refusal.get('kind') == LIFECYCLE_DISABLED_KIND:
-        sentence = f'{TURNED_OFF_NOTICE}.'
-    elif refusal.get('kind') == HOME_UNAVAILABLE_KIND:
-        home = refusal.get('home')
-        sentence = {
-            'moved': (f"Daecore moved to {refusal.get('moved_to')}. This app is still set to use {home}; "
-                      'run `daecore doctor`.'),
-            'set_aside': f'{home} is a set-aside copy, not a Daecore folder; run `daecore doctor`.',
-        }.get(refusal.get('status'), f'There is no Daecore at {home}; run `daecore setup`.')
-    elif refusal.get('operation'):
-        sentence = 'Daecore is busy with maintenance, such as an update or a restore; retry when it finishes.'
-    else:
-        sentence = 'Daecore cannot confirm it is safe to start; run `daecore status`.'
-    return sentence
-
-
 def _native_maintenance_failure(reason: str) -> dict:
     return maintenance_refusal(reason=reason, mode='maintenance')
 
@@ -5718,10 +5740,6 @@ def _native_maintenance_artifact_refusal() -> dict | None:
     return _native_maintenance_manifest_refusal()
 
 
-def _native_uninstall_failure(reason: str) -> dict:
-    return uninstall_recovery_refusal(status='failed', spawn_allowed=False, reason=reason)
-
-
 def native_home_refusal(*, missing: bool = True) -> dict | None:
     """Refuse a start where there is no Daecore home: the folder moved, is a set-aside copy, or is absent.
 
@@ -5747,38 +5765,17 @@ def native_home_refusal(*, missing: bool = True) -> dict | None:
 
 
 def _native_uninstall_spawn_refusal() -> dict | None:
-    """Refuse startup for a committed/full or completed uninstall journal."""
+    """Refuse startup for an unfinished or completed uninstall, or a record that cannot be read."""
     try:
-        path = _uninstall_journal_path()
-        payload = json.loads(path.read_text(encoding='utf-8'))
+        payload = json.loads(_uninstall_journal_path().read_text(encoding='utf-8'))
     except FileNotFoundError:
         return None
     except (UnsafeControlPathError, OSError, ValueError) as exc:
-        return _native_uninstall_failure(
-            f'cannot verify uninstall journal: {exception_reason(exc)}',
+        return uninstall_recovery_refusal(
+            status='failed', spawn_allowed=False,
+            reason=f'cannot verify uninstall journal: {exception_reason(exc)}',
         )
-    reason = validate_uninstall_journal(payload)
-    if reason is not None:
-        return _native_uninstall_failure(reason)
-    phase = payload['phase']
-    disposition = payload['disposition']
-    if phase == 'prepared' or disposition == 'rolled_back':
-        # No live mutation is authorised yet, or staging was already undone:
-        # the central serve entry rolls staging back under its own leases.
-        return None
-    if phase in UNINSTALL_RECOVERABLE_PHASES:
-        status = 'pending'
-        reason = 'an uninstall is running or stopped before it finished'
-    else:
-        status = 'uninstalled'
-        reason = 'Daecore is uninstalled; run daecore setup before startup'
-    return uninstall_recovery_refusal(
-        status=status,
-        spawn_allowed=False,
-        reason=reason,
-        transaction_id=payload['transaction_id'],
-        disposition=disposition,
-    )
+    return uninstall_start_refusal(payload)
 
 
 def _native_lifecycle_spawn_refusal(*, retry: bool = True) -> dict | None:

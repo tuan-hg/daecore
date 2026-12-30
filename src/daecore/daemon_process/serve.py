@@ -8,6 +8,7 @@ start is handed to `daecore.daemon_process.start`, which owns it until it exits.
 from __future__ import annotations
 
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import exit_codes, term
@@ -76,7 +77,7 @@ def _refuse_behind_uninstall() -> tuple[int | None, str | None]:
     )
     from daecore.paths import home
     from daecore.relay_support.environment import handoff_value
-    from daecore.relay_support.startup import refusal_sentence
+    from daecore.relay_support.refusals import refusal_sentence
 
     install_transaction_id = handoff_value(INSTALL_TRANSACTION_ENV_VAR, consume=True)
     barrier = inspect_uninstall_transaction()
@@ -374,88 +375,105 @@ def _check_singleton(host: str, port: int, pidfile: Path) -> int | None:
       2 — pidfile claims a different interpreter or config; manual intervention needed.
       None — no valid daemon found; proceed with clean start.
     """
-    from daecore.daemon import trust
-    from daecore.daemon.pidfile import read_pidfile as _read_record
-    from daecore.paths import paths_equal
     from daecore.relay_support import identity, processes
 
-    try:
-        record = _read_record(pidfile)
-    except OSError:
-        return None  # unreadable — clean start
-    if record is None:
-        return None  # absent or corrupt — clean start
-    data = record.fields
-
-    try:
-        pid = int(data['pid'])
-        claimed_host = str(data['host'])
-        claimed_port = int(data['port'])
-    except (KeyError, TypeError, ValueError):
-        return None  # unreadable shape — stale
-
+    claim = _pidfile_claim(pidfile)
     # Process liveness is process control's verdict, so this gate and the
     # launcher agree on whether an exited-but-still-referenced pid is dead.
-    if not processes.pid_is_alive(pid):
-        return None  # stale pidfile — clean start
-
-    # Check interpreter match against THIS process: a serve that reached
-    # here already runs under the interpreter the spawn selected.
-    claimed_python = data.get('python_executable')
-    same_env = True
-    if claimed_python:
-        from functools import partial
-
-        same_env = trust.python_environment_matches(
-            Path(claimed_python).expanduser(), Path(sys.executable).expanduser(),
-            paths_match=partial(paths_equal, strict=True),
-        )
-
-    # Check installation-authority path, not revision: the running observer
-    # owns live saves, so an edit must not make the same home look foreign.
-    claimed_config = data.get('config')
-    expected_config = effective_config_identity()
-    if expected_config and claimed_config:
-        config_match = paths_equal(
-            Path(claimed_config).expanduser(), Path(expected_config).expanduser(),
-        )
-    else:
-        config_match = True  # one or both absent — no conflict to declare
-
-    if not same_env or not config_match:
+    if claim is None or not processes.pid_is_alive(claim.pid):
+        return None  # absent, unreadable or stale — clean start
+    if not (_runs_in_this_environment(claim.python) and _runs_on_this_config(claim.config)):
         daemon_note(
             'fail', 'pidfile claims a different interpreter or config',
             detail=f'refusing to start; manually clear {pidfile} to override',
         )
         return 2
-
     # Is the daemon actually serving? The relay owns the TCP probe.
-    tcp_alive = identity.tcp_alive(claimed_host, claimed_port, timeout=2.0)
+    tcp_alive = identity.tcp_alive(claim.host, claim.port, timeout=2.0)
+    if not tcp_alive or (claim.host, claim.port) != (host, port):
+        return None  # Pidfile present but TCP dead — stale; proceed
+    return _adopt_running_daemon(claim)
 
-    if tcp_alive and claimed_host == host and claimed_port == port:
-        # A live PID plus a bound port is not one identity: either can be
-        # reused independently after a crash. Bind the pidfile to the daemon's
-        # own health PID before treating the singleton as already running.
-        health = trust.daemon_health(claimed_host, claimed_port)
-        try:
-            health_pid = int(health['pid']) if isinstance(health, dict) else None
-        except (KeyError, TypeError, ValueError):
-            health_pid = None
-        if not identity.health_identifies_daecore(health) or health_pid != pid:
-            daemon_note(
-                'fail', 'pidfile and daemon listener do not prove one process',
-                detail=(
-                    f'{claimed_host}:{claimed_port} is bound, but /health did '
-                    f'not identify pid {pid}; refusing singleton adoption'
-                ),
-            )
-            return 2
-        term.step(
-            'info', 'Daecore is already running',
-            detail=f'{claimed_host}:{claimed_port} (pid {pid}); exiting',
-            stream=sys.stdout,
+
+@dataclass(frozen=True)
+class _Claim:
+    """The daemon that a pidfile names."""
+
+    pid: int
+    host: str
+    port: int
+    python: str | None
+    config: str | None
+
+
+def _pidfile_claim(pidfile: Path) -> _Claim | None:
+    from daecore.daemon.pidfile import read_pidfile
+
+    try:
+        record = read_pidfile(pidfile)
+    except OSError:
+        return None
+    if record is None:
+        return None
+    data = record.fields
+    try:
+        return _Claim(int(data['pid']), str(data['host']), int(data['port']), data.get('python_executable'),
+                      data.get('config'))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _runs_in_this_environment(claimed_python: str | None) -> bool:
+    """Against THIS process: a serve that reached here already runs under the interpreter the spawn selected."""
+    if not claimed_python:
+        return True
+    from functools import partial
+
+    from daecore.daemon import trust
+    from daecore.paths import paths_equal
+
+    return trust.python_environment_matches(
+        Path(claimed_python).expanduser(), Path(sys.executable).expanduser(),
+        paths_match=partial(paths_equal, strict=True),
+    )
+
+
+def _runs_on_this_config(claimed_config: str | None) -> bool:
+    """By the installation-authority path, not its revision: the running observer
+    owns live saves, so an edit must not make the same home look foreign."""
+    from daecore.paths import paths_equal
+
+    expected_config = effective_config_identity()
+    if not (expected_config and claimed_config):
+        return True  # one or both absent — no conflict to declare
+    return paths_equal(Path(claimed_config).expanduser(), Path(expected_config).expanduser())
+
+
+def _adopt_running_daemon(claim: _Claim) -> int:
+    """Leave the port to the daemon that the pidfile names, once its own health proves it is that process.
+
+    A live PID plus a bound port is not one identity: either can be reused independently after a crash.
+    """
+    from daecore.daemon import trust
+    from daecore.relay_support import identity
+
+    health = trust.daemon_health(claim.host, claim.port)
+    try:
+        health_pid = int(health['pid']) if isinstance(health, dict) else None
+    except (KeyError, TypeError, ValueError):
+        health_pid = None
+    if not identity.health_identifies_daecore(health) or health_pid != claim.pid:
+        daemon_note(
+            'fail', 'pidfile and daemon listener do not prove one process',
+            detail=(
+                f'{claim.host}:{claim.port} is bound, but /health did '
+                f'not identify pid {claim.pid}; refusing singleton adoption'
+            ),
         )
-        return 0
-
-    # Pidfile present but TCP dead — stale; proceed
-    return None
+        return 2
+    term.step(
+        'info', 'Daecore is already running',
+        detail=f'{claim.host}:{claim.port} (pid {claim.pid}); exiting',
+        stream=sys.stdout,
+    )
+    return 0
