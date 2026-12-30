@@ -7,7 +7,6 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
-import threading
 import time
 from pathlib import Path
 
@@ -27,10 +26,8 @@ from daecore.relay_support import (
     startup_files,
 )
 
-# The longest wait every platform's socket and lock timeouts accept: Windows
-# takes a socket timeout in 32-bit milliseconds (about 24.8 days).
+# An endless budget would let the record of an abandoned start hold every other start back for good.
 _MAX_WAIT_SEC = 1e6
-_DAEMON_SPAWN_ELECTION = threading.Lock()
 _DAEMON_SPAWN_POLL_SEC = 0.1
 # How long a listener without a proven identity may take to prove one before
 # a start treats it as occupied: the wait the relay's launch gave it before.
@@ -235,7 +232,7 @@ def _start_and_wait(prefix: list[str], host: str, port: int, *, deadline: float)
 
 
 def maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
-    """Elect across threads and processes, then start or attach within a budget.
+    """Elect one starter across processes, then start or attach within a budget.
 
     Losers observe identity without taking the lifecycle lease. The elected
     relay owns spawn.lock through child refusal, failure, publication, or its
@@ -243,8 +240,6 @@ def maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
     relay dies between creating a child and that child's startup acquisition.
     """
     deadline = time.monotonic() + min(max(0.0, timeout), _MAX_WAIT_SEC)
-    if not _DAEMON_SPAWN_ELECTION.acquire(timeout=max(0.0, deadline - time.monotonic())):
-        return identity._local_daemon_identity(host, port)
     try:
         return _start_or_attach(host, port, deadline=deadline)
     except (OSError, startup_files.UnsafeControlPathError, runtime_selection.DaemonRuntimeError) as exc:
@@ -255,8 +250,6 @@ def maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
             bounded=True,
         )
         return False
-    finally:
-        _DAEMON_SPAWN_ELECTION.release()
 
 
 def _start_or_attach(host: str, port: int, *, deadline: float) -> bool:

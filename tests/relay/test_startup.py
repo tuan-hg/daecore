@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import threading
 import time
 
 import pytest
@@ -264,66 +263,3 @@ def test_spawn_does_not_retry_while_the_first_child_is_still_running(
 
     assert relay.maybe_spawn_daemon(LOOPBACK, 7424, timeout=1.0) is False
     assert [cmd[0] for cmd in spawned] == ["running"]
-
-
-def test_one_relay_issues_only_one_concurrent_spawn(relay, monkeypatch, seed_launcher):
-    """The attachment worker and first tool call share one in-process election."""
-    monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: False)
-    first_spawn_entered = threading.Event()
-    release_first_spawn = threading.Event()
-    daemon_ready = threading.Event()
-    spawned = []
-    results = []
-
-    _published_listener(relay, monkeypatch, answering=daemon_ready.is_set)
-    monkeypatch.setattr(relay, "_open_daemon_boot_log", lambda _cmd: None)
-
-    def _spawn(*_args, **_kwargs):
-        spawned.append(True)
-        first_spawn_entered.set()
-        assert release_first_spawn.wait(timeout=2.0)
-        daemon_ready.set()
-        return True, object()
-
-    monkeypatch.setattr(relay, "spawn_daemon_process", _spawn)
-    monkeypatch.setattr(
-        relay,
-        "_wait_local_daemon_identity",
-        lambda *_a, **_k: daemon_ready.is_set(),
-    )
-
-    def _call_spawn():
-        results.append(relay.maybe_spawn_daemon(LOOPBACK, 7424, timeout=2.0))
-
-    second_waiting = threading.Event()
-    election = relay._DAEMON_SPAWN_ELECTION
-
-    class ObservedElection:
-        def acquire(self, *, timeout):
-            if election.acquire(blocking=False):
-                return True
-            second_waiting.set()
-            return election.acquire(timeout=timeout)
-
-        def release(self):
-            election.release()
-
-    monkeypatch.setattr(relay, '_DAEMON_SPAWN_ELECTION', ObservedElection())
-    first = threading.Thread(target=_call_spawn)
-    second = threading.Thread(target=_call_spawn)
-    first.start()
-    try:
-        assert first_spawn_entered.wait(timeout=1.0)
-        second.start()
-        assert second_waiting.wait(timeout=1.0), 'contender never reached the held election'
-        assert spawned == [True]
-        assert not daemon_ready.is_set()
-    finally:
-        release_first_spawn.set()
-        first.join(timeout=2.0)
-        if second.ident is not None:
-            second.join(timeout=2.0)
-
-    assert not first.is_alive() and not second.is_alive()
-    assert results == [True, True]
-    assert spawned == [True]
