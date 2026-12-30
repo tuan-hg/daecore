@@ -114,9 +114,7 @@ class ReadinessCoordinator:
             self._repair = repair
             if self._started_at is not None:
                 self._warm_ms = int((time.monotonic() - self._started_at) * 1000)
-            # First writer wins under the same lock that guards the settled
-            # fields. A second finisher can neither overwrite the snapshot nor
-            # observe an unset event after terminal state is published.
+            # Under the same lock as the fields, so a second finisher changes nothing and never sees the event unset.
             self._complete.set()
 
     @property
@@ -157,11 +155,9 @@ class ReadinessCoordinator:
         return self.snapshot()
 
     def record_index_fault(self, generation_token, detail: str) -> None:
-        """Record that the generation ``generation_token`` names cannot serve.
+        """Refuse content while this generation is the published one. A generation already replaced changes nothing.
 
-        Daecore stays unavailable while that generation is the one published.
-        A fault found in a generation already replaced changes nothing, and
-        recording never settles warm-up: its driver settles from what it opened.
+        This never settles warm-up: its driver settles from what it opened.
         """
         if generation_token == self._published_token():
             with self._lock:
@@ -173,7 +169,8 @@ class ReadinessCoordinator:
             fault = self._index_fault
         if fault is None:
             return None
-        if fault[0] != self._published_token():
+        published = self._published_token()
+        if published is not None and fault[0] != published:
             with self._lock:
                 if self._index_fault is fault:
                     self._index_fault = None
@@ -181,9 +178,13 @@ class ReadinessCoordinator:
         return fault[1]
 
     def _published_token(self):
+        """Which index is published, or None while its pointer leads nowhere, as during the repair of a damaged one."""
         from daecore.storage.index import pointer
 
-        return pointer.generation_token(self._serving.config().index_path)
+        try:
+            return pointer.generation_token(self._serving.config().index_path)
+        except pointer.GenerationActivationError:
+            return None
 
     def stop(self) -> None:
         """Wake pending callers without claiming a successful warm-up."""
@@ -206,8 +207,9 @@ class ReadinessCoordinator:
             return False
         from daecore.storage.index import pointer
 
-        index_path = self._serving.config().index_path
-        return pointer.index_exists(index_path) and pointer.generation_token(index_path) != self._index_failure_token
+        published = self._published_token()
+        return (published not in (None, self._index_failure_token)
+                and pointer.index_exists(self._serving.config().index_path))
 
     # -------------------------------------------------------------- driver
 
@@ -294,7 +296,25 @@ class ReadinessCoordinator:
                 PHASE_FAILED, failure_class=FAILURE_INDEX_FAULT, detail=str(exc), repair=INDEX_FAULT_REPAIR,
             )
         except Exception as exc:  # noqa: BLE001 - classify every failure for waiting callers
-            self._warmup_failed(exc)
+            if not self._settled_as_damaged_index():
+                self._warmup_failed(exc)
+
+    def _settled_as_damaged_index(self) -> bool:
+        """Whether the published index cannot be read, which is then this warm-up's outcome."""
+        from daecore.retrieval.damaged_index import is_damaged
+
+        try:
+            if not is_damaged(self._serving.config(), every_page=False):
+                return False
+        except Exception:  # noqa: BLE001 - the failure that ended warm-up is reported instead
+            return False
+        detail = 'the search index is damaged; your files and memories are not affected'
+        token = self._published_token()
+        self.record_index_fault(token, detail)
+        with self._lock:
+            self._index_failure_token = token
+        self._finish(PHASE_FAILED, failure_class=FAILURE_INDEX_FAULT, detail=detail, repair=INDEX_FAULT_REPAIR)
+        return True
 
     def _bundles_ready(self) -> bool:
         try:

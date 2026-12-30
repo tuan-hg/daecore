@@ -96,6 +96,51 @@ def test_one_refresh_builds_a_new_index_from_the_files_and_memories(index, capsy
     assert _doctor() == VERIFIED
 
 
+def _started():
+    """The service after its real first steps: the settings, the key and the index check, before it listens."""
+    from daecore.daemon_process.start import DaemonStartup
+    from daecore.paths import home
+    from daecore.security import lock_state
+
+    startup = DaemonStartup('127.0.0.1', 0, str(home() / 'daemon.pid'), None)
+    startup.pin_configuration()
+    try:
+        startup._bootstrap_key()
+        return SimpleNamespace(locked=lock_state.snapshot(), key=startup.master_key, ready=startup._configuration_ready())
+    finally:
+        startup.unpin_configuration()
+        lock_state.clear_locked()
+
+
+@pytest.mark.parametrize('damage', [
+    lambda index: _overwrite(index.served), lambda index: _cut_short(index.served), lambda index: index.served.write_bytes(b''),
+    lambda index: index.served.unlink(), lambda index: index.pointer.unlink(),
+    lambda index: _overwrite(index.served.with_name('index.db.gen-0001')),
+], ids=['overwritten', 'cut short', 'emptied', 'deleted', 'pointer deleted', 'an old index that nothing serves'])
+def test_the_service_starts_with_a_damaged_index_and_never_blames_the_key(index, damage):
+    healthy = _started()
+    damage(index)
+    started = _started()
+    assert not started.locked.locked, started.locked.reason
+    assert started.key == healthy.key and started.ready is healthy.ready is True
+
+
+def test_the_service_still_locks_when_the_memory_store_is_damaged(index):
+    from daecore.paths import home
+
+    [store] = home().glob('projects/*/store.enc')
+    for suffix in ('-wal', '-shm'):
+        store.with_name(store.name + suffix).unlink(missing_ok=True)
+    _overwrite(store)
+    assert _started().locked.locked
+
+
+def test_a_healthy_index_for_other_settings_still_stops_the_start(index, monkeypatch):
+    monkeypatch.setattr('daecore.config.startup_refresh_required', lambda _config: True)
+    started = _started()
+    assert not started.locked.locked and started.ready is False
+
+
 def test_a_served_index_whose_build_never_finished_is_replaced(index):
     """Version 0.3.14 could start a build under the name of a lost index file, and serve it half built. Every refresh
     then refused, because each build first completes the one before it."""

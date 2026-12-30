@@ -284,11 +284,14 @@ class DaemonStartup:
         from daecore.security import lock_state as _lock_state
         if not _lock_state.snapshot().locked:
             from daecore.config import startup_refresh_required
+            from daecore.retrieval.damaged_index import is_damaged
             from daecore.workspace.registry import load_registry
 
             if (
                 load_registry().enabled_workspaces()
                 and startup_refresh_required(self.config)
+                # A damaged index fits no settings. Every tool names its repair, once Daecore runs.
+                and not is_damaged(self.config, every_page=False)
             ):
                 daemon_note(
                     'fail', 'requested index/model configuration is not published',

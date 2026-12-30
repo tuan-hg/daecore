@@ -158,24 +158,29 @@ def _close(connection) -> None:
 def validate_master(master_key: bytes, config=None, *, home: Path | None = None) -> None:
     """Prove that this home's encrypted files accept ``master_key`` before the daemon serves content.
 
-    A wrong key, a corrupt file or an unusable index pointer locks Daecore like a missing key.
+    A wrong key or a corrupt store locks Daecore like a missing key. An index is a copy that can be built again, so a
+    damaged one is never the key's fault. It decides only where nothing else is encrypted.
     """
     from daecore.storage.database import open_encrypted_db
 
-    found = witnesses(home_root(home), config)
+    root = home_root(home)
+    found = witnesses(root, config)
     if found:
         _require_driver()
-    for path, family in found:
+    deciding = [(path, family) for path, family in found if family != INDEX]
+    if found and not deciding and not _any_opens(root, master_key, found, None):
+        raise _rejected('no index file opens with it')
+    for path, family in deciding:
         try:
             open_encrypted_db(path, _key_for(master_key, family), mode='recovery-ro').close()
         except Exception as exc:
-            raise (_busy(path) if _not_readable_now(exc) else _rejected(exc)) from exc
+            raise (_busy(path) if _not_readable_now(exc) else _rejected(exception_text.reason(exc))) from exc
 
 
-def _rejected(exc: Exception) -> KeyMaterialUnavailableError:
+def _rejected(why: str) -> KeyMaterialUnavailableError:
     return KeyMaterialUnavailableError(
         'an existing encrypted content artifact rejected the resolved '
-        f'master key ({exception_text.reason(exc)}); starting without the '
+        f'master key ({why}); starting without the '
         'content plane. Check the configured key provider and encrypted '
         'artifacts, then run `daecore doctor`.'
     )

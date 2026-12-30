@@ -291,6 +291,21 @@ class TestValidateMaster:
         with pytest.raises(km.KeyMaterialUnavailableError, match='rejected'):
             km.validate_master(b'\x77' * 32)
 
+    @pytest.mark.parametrize('stored', [True, False])
+    def test_a_damaged_index_decides_only_where_nothing_else_is_encrypted(self, isolated_home, keychain_only, stored):
+        master = km.bootstrap_master().key
+        if stored:
+            _write_meta(isolated_home, master)
+        index = _write_index_generation(isolated_home, master)
+        index.write_bytes(b'not a database ' * 4096)
+        if stored:
+            km.validate_master(master)
+        else:
+            with pytest.raises(km.KeyMaterialUnavailableError, match='rejected'):
+                km.validate_master(master)
+        with pytest.raises(km.KeyMaterialUnavailableError, match='rejected'):
+            km.validate_master(b'\x77' * 32)
+
     @pytest.mark.parametrize('external', [False, True])
     def test_frozen_index_is_never_opened_as_key_evidence(self, isolated_home, tmp_path, external):
         from daecore.storage.database import open_encrypted_db

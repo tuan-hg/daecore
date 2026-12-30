@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -60,6 +61,43 @@ def test_an_index_fault_at_startup_refuses_every_content_call_until_a_rebuild(mo
         assert serving.readiness.wait(5).ready
         for tool, needs_query in _CONTENT_TOOLS:
             content_access.check_content_access(tool, content_readiness=needs_query)
+
+
+def _overwrite(served):
+    served.write_bytes(b'\0' * served.stat().st_size)
+
+
+def _cut_short(served):
+    served.write_bytes(served.read_bytes()[:3000])
+
+
+@pytest.mark.parametrize('damage', [_overwrite, _cut_short, Path.unlink], ids=['overwritten', 'cut-short', 'missing'])
+def test_an_index_file_that_cannot_be_read_at_startup_names_its_repair_until_a_rebuild(monkeypatch, tmp_path, damage):
+    _prepared_models(monkeypatch)
+    base = tmp_path / 'index.db'
+    damage(publish_index(base))
+    with lifecycle.ServingContext(config_for_index(base)) as serving:
+        monkeypatch.setattr(content_access, 'get_context', lambda: serving)
+        serving.readiness.begin()
+        failed = serving.readiness.wait(5)
+        assert (failed.failure_class, failed.repair) == ('index-fault', 'daecore refresh --all')
+        assert 'index is damaged' in failed.detail and 'key' not in failed.detail
+        _assert_every_content_call_refused()
+        publish_index(base)
+        content_access.wait_content_path_ready(5)
+        assert serving.readiness.wait(5).ready
+
+
+def test_the_fault_stands_while_a_refresh_repairs_the_index(tmp_path):
+    """The repair first removes the pointer. Until the new index is published, tools still name the damage."""
+    base = tmp_path / 'index.db'
+    publish_index(base)
+    coordinator = readiness.ReadinessCoordinator(SimpleNamespace(config=lambda: SimpleNamespace(index_path=base)))
+    coordinator.record_index_fault(pointer.generation_token(base), 'damaged')
+    pointer.unselect_generation(base)
+    assert coordinator.snapshot().index_faulted and coordinator.index_fault() == 'damaged'
+    publish_index(base)
+    assert coordinator.index_fault() is None and not coordinator.snapshot().index_faulted
 
 
 def test_a_faulty_generation_published_while_serving_makes_daecore_unavailable(monkeypatch, tmp_path):
