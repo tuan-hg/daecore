@@ -7,6 +7,7 @@ from tests.architecture import _census
 
 ROOT = _census.REPO
 RELAY_STARTUP = 'src/daecore/relay_support/startup.py'
+RELAY_LAUNCH = 'src/daecore/relay_support/spawn_launch.py'
 
 
 class _CallSites(ast.NodeVisitor):
@@ -130,24 +131,23 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     )
     relay_spawn = _function_source(RELAY_STARTUP, '_spawn_elected_daemon')
     relay_turn = _function_source(RELAY_STARTUP, '_spawn_turn')
-    # Only the elected leader can spawn.
-    assert '_native_maintenance_artifact_refusal()' in relay_turn
-    assert relay_turn.index('_native_maintenance_artifact_refusal()') < relay_turn.index(
+    relay_records = _function_source(RELAY_STARTUP, '_turn_before_asking_the_port')
+    # Only the elected leader can spawn, after the records on disk and then the port allow it.
+    assert relay_turn.index('_turn_before_asking_the_port()') < relay_turn.index('_native_lifecycle_spawn_refusal()')
+    assert relay_records.index('_native_maintenance_artifact_refusal()') < relay_records.index(
         '_native_lifecycle_spawn_refusal()',
     )
-    assert '_spawn_turn(' in relay_spawn
-    assert relay_spawn.index('_spawn_turn(') < relay_spawn.index(
-        'spawn_daemon_process(',
-    )
+    assert relay_spawn.index('_spawn_turn(') < relay_spawn.index('_start_and_wait(')
+    assert _qualified_named_call_sites('_start_and_wait') == {f'{RELAY_STARTUP}::_spawn_elected_daemon'}
     # The WMI broker only transfers arguments. Serve repeats the checks.
     assert _qualified_named_call_sites('spawn_daemon_process') == {
         'src/daecore/daemon/spawning.py::spawn_detached',
-        f'{RELAY_STARTUP}::_spawn_elected_daemon',
+        f'{RELAY_STARTUP}::_start_and_wait',
     }
     assert _qualified_named_call_sites('tracked_daemon_popen') == {
         'src/daecore/daemon/spawn_guard.py::hand_off_serve_to_current',
         'src/daecore/relay_support/spawn_broker.py::_run_daemon_spawn_broker',
-        f'{RELAY_STARTUP}::spawn_daemon_process',
+        f'{RELAY_LAUNCH}::_launch_directly',
     }
     # Relocation restarts through the shared selected-runtime owner, which
     # refuses before it can start a daemon.

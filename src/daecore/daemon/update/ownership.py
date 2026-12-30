@@ -11,7 +11,7 @@ from pathlib import Path
 
 from daecore import paths
 from daecore.held_lock import HeldFileLock, acquire_held_lock
-from daecore.relay_support import protocol, startup
+from daecore.relay_support import protocol, start_barriers
 from daecore.relay_support.environment import handoff_value
 
 
@@ -99,7 +99,7 @@ def update_in_progress() -> bool:
     """Whether a live explicit updater currently owns ``update.lock``."""
     from daecore.paths import home
 
-    return startup.update_in_progress(home())
+    return start_barriers.update_in_progress(home())
 
 
 UPDATE_CONVERGENCE_ENV_VAR = 'DAECORE_UPDATE_CONVERGENCE'

@@ -21,7 +21,7 @@ from daecore import runtime_use
 from daecore.daemon._version_util import parse_version_tuple
 from daecore.daemon.update import ownership as update_ownership
 from daecore.daemon.update import state as update_state
-from daecore.relay_support import startup
+from daecore.relay_support import start_barriers
 from daecore.relay_support.environment import child_environment
 from daecore.subprocesses import executable_path, no_window_kwargs
 
@@ -261,7 +261,7 @@ def refresh_release_notice(
         )
 
     from daecore.paths import home
-    lock = update_ownership.acquire_update_lock(startup.update_lock_path(home()), notice_only=True)
+    lock = update_ownership.acquire_update_lock(start_barriers.update_lock_path(home()), notice_only=True)
     if lock is None:
         return False
     try:
@@ -309,7 +309,7 @@ def claim_human_release_notice(*, now: float | None = None) -> ReleaseNotice | N
         return None
 
     from daecore.paths import home
-    lock = update_ownership.acquire_update_lock(startup.update_lock_path(home()), notice_only=True)
+    lock = update_ownership.acquire_update_lock(start_barriers.update_lock_path(home()), notice_only=True)
     if lock is None:
         return None
     try:

@@ -60,7 +60,7 @@ def test_managed_start_cannot_import_the_callers_package(isolated_home, tmp_path
         selected = relay.select_runtime(isolated_home)
         prefix = relay._daecore_serve_commands(selected)[0]
         accepted, attempt = relay.spawn_daemon_process(
-            [*prefix, 'serve'], env=relay._relay_spawn_env(prefix), cwd=None, boot_log=None,
+            [*prefix, 'serve'], env=relay._relay_spawn_env(prefix), boot_log=None,
         )
         assert accepted
         attempts.append(attempt)
@@ -85,7 +85,7 @@ def test_timed_out_child_is_dead_before_the_next_election(isolated_home, monkeyp
 
     def spawn(*_args, **_kwargs):
         assert all(child.poll() is not None for child in children), 'a second live child was started'
-        accepted, attempt = actual_spawn(command, env=dict(os.environ), cwd=None, boot_log=None)
+        accepted, attempt = actual_spawn(command, env=dict(os.environ), boot_log=None)
         assert accepted
         children.append(attempt.process)
         return attempt
@@ -145,7 +145,7 @@ def test_fallback_dispatch_rechecks_deadline_after_admission(
 
 def _sleeping_attempt():
     command = [getattr(sys, '_base_executable', sys.executable), '-I', '-c', 'import time; time.sleep(60)']
-    accepted, attempt = relay.spawn_daemon_process(command, env=dict(os.environ), cwd=None, boot_log=None)
+    accepted, attempt = relay.spawn_daemon_process(command, env=dict(os.environ), boot_log=None)
     assert accepted
     return attempt
 
@@ -174,7 +174,7 @@ def _listening_attempt(tmp_path, *, abandoned):
     """A recorded start whose child holds a port and never publishes an identity."""
     port_file = tmp_path / 'port'
     command = [getattr(sys, '_base_executable', sys.executable), '-I', '-c', _LISTENER, str(port_file)]
-    accepted, attempt = relay.spawn_daemon_process(command, env=dict(os.environ), cwd=None, boot_log=None)
+    accepted, attempt = relay.spawn_daemon_process(command, env=dict(os.environ), boot_log=None)
     assert accepted
     deadline = time.monotonic() + 15
     while not port_file.exists():
@@ -411,7 +411,7 @@ def test_unverifiable_descendant_keeps_the_attempt_reserved(isolated_home, monke
     require_breakaway()
     accepted, attempt = relay.spawn_daemon_process(
         [sys.executable, '-I', '-c', 'import time; time.sleep(60)'],
-        env=dict(os.environ), cwd=None, boot_log=None,
+        env=dict(os.environ), boot_log=None,
     )
     assert accepted
     identity = relay.process_start_token
@@ -447,7 +447,7 @@ def test_broker_dispatched_after_timeout_cannot_create_a_child(isolated_home, mo
     monkeypatch.setattr(relay, '_spawn_via_windows_broker', broker)
     accepted, attempt = relay.spawn_daemon_process(
         [sys.executable, '-I', '-c', 'raise AssertionError("cancelled child")'],
-        env=dict(os.environ), cwd=None, boot_log=None,
+        env=dict(os.environ), boot_log=None,
     )
     assert accepted
     try:
@@ -539,7 +539,7 @@ def test_child_created_after_the_first_tree_snapshot_is_still_stopped(isolated_h
     )
     accepted, attempt = relay.spawn_daemon_process(
         [getattr(sys, '_base_executable', sys.executable), '-I', '-c', code],
-        env=dict(os.environ), cwd=None, boot_log=None,
+        env=dict(os.environ), boot_log=None,
     )
     assert accepted
     snapshot = relay._spawn_descendants

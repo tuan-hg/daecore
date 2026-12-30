@@ -12,7 +12,13 @@ from pathlib import Path
 import pytest
 
 from daecore.daemon import replacement, spawn_guard, spawning, trust
-from daecore.relay_support import identity, processes, protocol, runtime_selection, startup
+from daecore.relay_support import (
+    identity,
+    processes,
+    protocol,
+    runtime_selection,
+    spawn_launch,
+)
 from tests._helpers.processes import require_breakaway
 from tests._helpers.runtime_targets import make_runtime_target
 
@@ -21,7 +27,7 @@ from tests._helpers.runtime_targets import make_runtime_target
 def isolated_home(tmp_path, monkeypatch):
     home = tmp_path / 'home'
     monkeypatch.setenv('DAECORE_HOME', str(home))
-    monkeypatch.setattr(startup, '_windows_process_in_job', lambda: False)
+    monkeypatch.setattr(spawn_launch, '_windows_process_in_job', lambda: False)
     monkeypatch.setattr(spawn_guard, 'daemon_spawn_refusal', lambda **_k: None)
     return home
 
@@ -123,12 +129,12 @@ def test_expired_budget_after_last_probe_never_dispatches(monkeypatch):
 def test_timed_out_child_is_dead_before_the_next_election(isolated_home, monkeypatch):
     require_breakaway()
     children = []
-    actual_spawn = startup.spawn_daemon_process
+    actual_spawn = spawn_launch.spawn_daemon_process
     command = [getattr(sys, '_base_executable', sys.executable), '-I', '-c', 'import time; time.sleep(60)']
 
     def spawn(*_args, **_kwargs):
         assert all(child.poll() is not None for child in children), 'a second live child was started'
-        accepted, attempt = actual_spawn(command, env=dict(os.environ), cwd=None, boot_log=None)
+        accepted, attempt = actual_spawn(command, env=dict(os.environ), boot_log=None)
         assert accepted
         children.append(attempt.process)
         return attempt
@@ -149,7 +155,7 @@ def test_timed_out_child_is_dead_before_the_next_election(isolated_home, monkeyp
 
 def _sleeping_attempt():
     command = [getattr(sys, '_base_executable', sys.executable), '-I', '-c', 'import time; time.sleep(60)']
-    accepted, attempt = startup.spawn_daemon_process(command, env=dict(os.environ), cwd=None, boot_log=None)
+    accepted, attempt = spawn_launch.spawn_daemon_process(command, env=dict(os.environ), boot_log=None)
     assert accepted
     return attempt
 
@@ -279,9 +285,9 @@ spawn_guard._wait_for_successor_bind = observe
 divergence = spawn_guard.OutdatedRuntimeDivergence(Path(sys.argv[1]), 'old', 'new')
 assert not spawn_guard.hand_off_serve_to_current(divergence, host='127.0.0.1', port=12345)
 '''
-    accepted, attempt = startup.spawn_daemon_process(
+    accepted, attempt = spawn_launch.spawn_daemon_process(
         [sys.executable, '-c', script, str(target), str(evidence)],
-        env=dict(os.environ), cwd=None, boot_log=None,
+        env=dict(os.environ), boot_log=None,
     )
     assert accepted
     successor = None
@@ -308,9 +314,9 @@ def test_settlement_stops_the_venv_redirectors_actual_child(isolated_home):
     require_breakaway()
     import psutil
 
-    accepted, attempt = startup.spawn_daemon_process(
+    accepted, attempt = spawn_launch.spawn_daemon_process(
         [sys.executable, '-I', '-c', 'import time; time.sleep(60)'],
-        env=dict(os.environ), cwd=None, boot_log=None,
+        env=dict(os.environ), boot_log=None,
     )
     assert accepted
     descendants = []

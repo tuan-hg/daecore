@@ -90,10 +90,12 @@
   "_checked_while_disabled_policy",
   "_permits"
  ],
- "daecore.relay_support.startup": [
-  "_native_maintenance_artifact_refusal",
-  "_native_maintenance_intent_refusal",
+ "daecore.relay_support.spawn_launch": [
   "_windows_process_in_job"
+ ],
+ "daecore.relay_support.start_barriers": [
+  "_native_maintenance_artifact_refusal",
+  "_native_maintenance_intent_refusal"
  ],
  "daecore.retrieval.build.pipeline": [
   "_erasure_admitted_batches",

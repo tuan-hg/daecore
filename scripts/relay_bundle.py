@@ -53,7 +53,7 @@ HOME_RENAME_SOURCES = (
     ('src/daecore/relay_support/home_rename.py', None),
 )
 SOURCE_PACKAGE = 'daecore.relay_support'
-SOURCE_NAMES = ('environment', 'diagnostics', 'protocol', 'uninstall_record', 'refusals', 'home_location', 'custody', 'runtime_selection', 'pinned_http', 'windows_images', 'processes', 'identity', 'startup_files', 'spawn_process', 'spawn_records', 'spawn_tracking', 'spawn_broker', 'startup', 'broker_entry')
+SOURCE_NAMES = ('environment', 'diagnostics', 'protocol', 'uninstall_record', 'refusals', 'home_location', 'custody', 'runtime_selection', 'pinned_http', 'windows_images', 'processes', 'identity', 'startup_files', 'spawn_process', 'spawn_records', 'spawn_tracking', 'spawn_broker', 'start_barriers', 'spawn_launch', 'startup', 'broker_entry')
 SOURCES = tuple(f'src/daecore/relay_support/{name}.py' for name in SOURCE_NAMES)
 BOOTSTRAP_CALL = 'suppress_windows_error_dialogs()\n'
 ARTIFACT_PATH_OWNER = 'src/daecore/relay_support/spawn_broker.py'

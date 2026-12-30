@@ -84,7 +84,6 @@ def test_job_hosted_spawn_uses_the_wmi_broker(monkeypatch, tmp_path):
     accepted, process = relay.spawn_daemon_process(
         ["daemon", "serve"],
         env={"DAECORE_HOME": str(tmp_path)},
-        cwd=str(tmp_path),
         boot_log=handle,
     )
 
@@ -96,7 +95,7 @@ def test_job_hosted_spawn_uses_the_wmi_broker(monkeypatch, tmp_path):
     assert captured == {
         "cmd": ["daemon", "serve"],
         "env": {"DAECORE_HOME": str(tmp_path)},
-        "cwd": str(tmp_path),
+        "cwd": None,  # The folder of the program that asks.
         "boot_log_path": str(boot_log),
     }
 
@@ -114,7 +113,7 @@ def test_job_broker_preparation_failure_is_a_clean_spawn_refusal(
     )
 
     accepted, process = relay.spawn_daemon_process(
-        ["daemon", "serve"], env={}, cwd=None, boot_log=handle,
+        ["daemon", "serve"], env={}, boot_log=handle,
     )
 
     assert accepted is False
@@ -135,7 +134,7 @@ def test_a_withdrawn_job_broker_request_reaches_the_caller(monkeypatch, tmp_path
 
     with pytest.raises(relay.SpawnRequestWithdrawn) as raised:
         relay.spawn_daemon_process(
-            ["daemon", "serve"], env={"DAECORE_HOME": str(tmp_path)}, cwd=None, boot_log=handle,
+            ["daemon", "serve"], env={"DAECORE_HOME": str(tmp_path)}, boot_log=handle,
         )
 
     # Setup shows this reason at once; nothing can start, so the start's reservation is released.

@@ -79,14 +79,14 @@ def _update_in_progress() -> bool:
     observed live), failing the install with EPERM. Hosts get a clean
     refusal instead and reconnect after the update finishes. The relay owns
     the reader and its liveness rule
-    (``daecore.relay_support.startup.update_in_progress``);
+    (``daecore.relay_support.start_barriers.update_in_progress``);
     the probe deliberately differs from process control's liveness check,
     which grants a Windows ACCESS_DENIED carve-out for daemons a sandboxed
     host cannot inspect — an update-lock holder is always this user's own
     updater.
     """
     from daecore.paths import home
-    from daecore.relay_support.startup import update_in_progress
+    from daecore.relay_support.start_barriers import update_in_progress
 
     return update_in_progress(home())
 

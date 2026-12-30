@@ -21,6 +21,7 @@ from daecore.paths import home
 from daecore.relay_support import (
     identity,
     runtime_selection,
+    spawn_launch,
     spawn_records,
     spawn_tracking,
     startup,
@@ -220,10 +221,9 @@ def spawn_detached(
         spawn_env[INSTALL_TRANSACTION_ENV_VAR] = install_transaction_id
 
     boot_log = startup_files.open_daemon_boot_log(cmd, home())
-    accepted, process = startup.spawn_daemon_process(
+    accepted, process = spawn_launch.spawn_daemon_process(
         cmd,
         env=spawn_env,
-        cwd=os.getcwd(),
         boot_log=boot_log,
     )
     if not accepted:

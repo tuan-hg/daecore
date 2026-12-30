@@ -65,14 +65,14 @@ def test_spawn_refusal_without_stderr_never_writes_to_stdout(monkeypatch, capsys
                                   'launcher-peer-timeout', 'launcher-spawn-refusal', 'stdio'])
 def test_lifecycle_refusal_finishes_with_a_full_stderr_pipe(tmp_path, monkeypatch, entry):
     from daecore.daemon import automatic_recovery, spawn_guard, spawning, trust
-    from daecore.relay_support import identity, spawn_tracking, startup
+    from daecore.relay_support import identity, spawn_tracking, start_barriers
     from daecore.server import transport
     from tests.scripts.mcp_launcher._support import load_launcher
 
     decision = MaintenanceDecision(active=True, mode=LifecycleMode.STARTUP, reason='another start owns the lease')
     if entry.startswith('launcher'):
         launcher = load_launcher(monkeypatch, tmp_path)
-        monkeypatch.setattr(startup, 'update_in_progress', lambda *_args: False)
+        monkeypatch.setattr(start_barriers, 'update_in_progress', lambda *_args: False)
         monkeypatch.setattr(automatic_recovery, 'attempt_automatic_maintenance_recovery', lambda: None)
         monkeypatch.setattr(spawn_guard, 'uninstall_spawn_refusal',
                             lambda: decision if entry == 'launcher-uninstall' else None)

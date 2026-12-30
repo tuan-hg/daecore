@@ -315,7 +315,7 @@ def test_sdk_launcher_scopes_completed_uninstall_bypass_to_approved_install_chil
         spawning, 'daemon_interpreter', lambda: spawning.DaemonInterpreter(sys.executable),
     )
     monkeypatch.setattr(
-        'daecore.relay_support.startup._windows_process_in_job', lambda: False,
+        'daecore.relay_support.spawn_launch._windows_process_in_job', lambda: False,
     )
     spawned: list[dict] = []
     child = SimpleNamespace(pid=12345, poll=lambda: None)
@@ -368,11 +368,11 @@ def test_native_free_relay_refuses_spawn_with_structured_maintenance(
 def test_native_free_relay_delegates_dormant_intent_to_package_recovery(
     active_maintenance, monkeypatch,
 ) -> None:
-    from daecore.relay_support import startup
+    from daecore.relay_support import start_barriers
 
     active_maintenance.release()
     record = _publish_dormant_intent()
-    payload = startup._native_maintenance_artifact_refusal()
+    payload = start_barriers._native_maintenance_artifact_refusal()
 
     assert payload is not None
     assert payload['correlation_id'] == record.correlation_id
@@ -383,14 +383,14 @@ def test_native_free_relay_delegates_dormant_intent_to_package_recovery(
 def test_native_free_relay_delegates_corrupt_intent_without_rewriting_it(
     active_maintenance, monkeypatch,
 ) -> None:
-    from daecore.relay_support import startup
+    from daecore.relay_support import start_barriers
 
     active_maintenance.release()
     path = maintenance_intent_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     raw = b'{"schema_version":999}'
     path.write_bytes(raw)
-    payload = startup._native_maintenance_artifact_refusal()
+    payload = start_barriers._native_maintenance_artifact_refusal()
 
     assert payload is not None
     assert payload['kind'] == 'daecore.lifecycle.maintenance'
@@ -441,11 +441,11 @@ def test_package_spawn_refusal_keeps_the_owner_recovery_action(
 def test_native_free_relay_delegates_orphan_manifest_to_package_recovery(
     active_maintenance, monkeypatch,
 ) -> None:
-    from daecore.relay_support import startup
+    from daecore.relay_support import start_barriers
 
     active_maintenance.release()
     _publish_orphan_manifest()
-    payload = startup._native_maintenance_artifact_refusal()
+    payload = start_barriers._native_maintenance_artifact_refusal()
 
     assert payload is not None
     assert payload['operation'] == 'daecore.cli.store.restore'
@@ -458,13 +458,13 @@ def test_spawn_guards_return_structured_refusal_for_surrogate_intent(
     active_maintenance,
 ) -> None:
     from daecore.daemon.spawn_guard import daemon_spawn_refusal
-    from daecore.relay_support import startup
+    from daecore.relay_support import start_barriers
 
     active_maintenance.release()
     _write_surrogate_intent()
 
     decision = daemon_spawn_refusal()
-    native = startup._native_maintenance_intent_refusal()
+    native = start_barriers._native_maintenance_intent_refusal()
 
     assert decision is not None
     assert decision.active is True

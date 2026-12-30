@@ -125,6 +125,8 @@ REQUIRED_RUNTIME_FILES = (
     'daecore/relay_support/spawn_records.py',
     'daecore/relay_support/spawn_tracking.py',
     'daecore/relay_support/spawn_broker.py',
+    'daecore/relay_support/start_barriers.py',
+    'daecore/relay_support/spawn_launch.py',
     'daecore/relay_support/startup.py',
     'daecore/relay_support/broker_entry.py',
     'daecore/scripts/mcp_launcher.py',

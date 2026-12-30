@@ -87,13 +87,13 @@ def test_proxy_failure_exits_before_a_full_stderr_pipe_is_drained(monkeypatch, t
 def test_console_launcher_uses_the_same_update_relay_except_for_explicit_in_process_mode(
     monkeypatch, tmp_path, mode,
 ):
-    from daecore.relay_support import startup
+    from daecore.relay_support import start_barriers, startup
 
     launcher = load_launcher(monkeypatch, tmp_path)
     monkeypatch.setenv('DAECORE_DAEMON_MODE', mode)
     monkeypatch.setattr(launcher, '_update_in_progress', lambda: True)
-    monkeypatch.setattr(startup, 'update_in_progress', lambda _home: True)
-    monkeypatch.setattr(startup, 'native_lifecycle_state', lambda: 'enabled')
+    monkeypatch.setattr(start_barriers, 'update_in_progress', lambda _home: True)
+    monkeypatch.setattr(start_barriers, 'native_lifecycle_state', lambda: 'enabled')
     monkeypatch.setenv('DAECORE_DAEMON_URL', URL)
     recorder = _observe(launcher, monkeypatch)
 

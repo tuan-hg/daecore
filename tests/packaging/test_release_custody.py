@@ -44,6 +44,8 @@ RUNTIME_PAYLOAD: dict[str, bytes] = {
     'daecore/relay_support/spawn_records.py': b'SPAWN_OUTCOME_SCHEMA_VERSION = 1\n',
     'daecore/relay_support/spawn_tracking.py': b'def pending_spawn_active(home):\n    return False\n',
     'daecore/relay_support/spawn_broker.py': b'def relay_artifact_path():\n    return None\n',
+    'daecore/relay_support/start_barriers.py': b'def native_lifecycle_state():\n    return None\n',
+    'daecore/relay_support/spawn_launch.py': b'def service_command(cmd, env):\n    return cmd\n',
     'daecore/relay_support/startup.py': b'def maybe_spawn_daemon():\n    return False\n',
     'daecore/relay_support/broker_entry.py': b'def main():\n    return 0\n',
     'daecore/setup/templates/constitution-section.md.tmpl': b'# template\n',

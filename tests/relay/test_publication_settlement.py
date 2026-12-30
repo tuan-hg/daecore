@@ -25,7 +25,7 @@ def attempt(tmp_path, monkeypatch):
     monkeypatch.setattr(relay, '_windows_process_in_job', lambda: False)
     accepted, monitor = relay.spawn_daemon_process(
         [getattr(sys, '_base_executable', sys.executable), '-I', '-c', 'import time; time.sleep(60)'],
-        env=dict(os.environ), cwd=None, boot_log=None,
+        env=dict(os.environ), boot_log=None,
     )
     assert accepted
     try:

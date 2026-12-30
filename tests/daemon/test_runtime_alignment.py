@@ -16,7 +16,12 @@ import daecore.daemon_process.serve as daemon_serve
 from daecore import exit_codes
 from daecore.daemon import identity, replacement, spawn_guard, spawning, trust, uninstall_barrier
 from daecore.relay_support import identity as relay_identity
-from daecore.relay_support import processes, runtime_selection, spawn_tracking, startup
+from daecore.relay_support import (
+    processes,
+    runtime_selection,
+    spawn_launch,
+    spawn_tracking,
+)
 from tests._helpers.daemon_tls import fixture_certificate
 from tests._helpers.runtime_targets import make_runtime_target
 from tests.relay._spawn import capture_spawn_commands
@@ -53,7 +58,7 @@ def test_relay_selected_fallback_enters_serve(admitted_home, monkeypatch, curren
     monkeypatch.setattr(spawn_guard, 'hand_off_serve_to_current', lambda *_a, **_kw: pytest.fail('selected fallback handed off'))
     started = []
     monkeypatch.setattr(daemon_serve, '_serve_with_lifecycle_lease', lambda *_a, **_kw: started.append(selected) or 0)
-    monkeypatch.setattr(startup, '_windows_process_in_job', lambda: False)
+    monkeypatch.setattr(spawn_launch, '_windows_process_in_job', lambda: False)
 
     dispatch = spawn_tracking.tracked_daemon_popen
 
@@ -74,7 +79,7 @@ def test_relay_selected_fallback_enters_serve(admitted_home, monkeypatch, curren
     commands = capture_spawn_commands()
     assert len(commands) == 1
     assert commands[0][-5:] == ['serve', '--host', '127.0.0.1', '--port', '1']
-    accepted, attempt = startup.spawn_daemon_process(commands[0][:-4], env=None, cwd=None, boot_log=None)
+    accepted, attempt = spawn_launch.spawn_daemon_process(commands[0][:-4], env=None, boot_log=None)
     try:
         assert accepted and started == [selected]
     finally:

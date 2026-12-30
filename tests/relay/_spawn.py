@@ -1,7 +1,7 @@
 """Observe cold-start selection at the public process-spawn boundary."""
 import pytest
 
-from daecore.relay_support import home_location, identity, spawn_broker, startup
+from daecore.relay_support import home_location, identity, spawn_broker, spawn_launch, startup
 
 
 def capture_spawn_commands(*, timeout=1.0):
@@ -26,7 +26,7 @@ def capture_spawn_commands(*, timeout=1.0):
             patch.setenv('DAECORE_CLI', str(launcher))
             patch.setattr(spawn_broker, 'find_executable', lambda _name: None)
             patch.setattr(identity, 'read_daemon_health', lambda *_a, **_k: None)
-            patch.setattr(startup, 'spawn_daemon_process', spawn)
+            patch.setattr(spawn_launch, 'spawn_daemon_process', spawn)
             assert startup.maybe_spawn_daemon('127.0.0.1', 1, timeout) is False
     finally:
         launcher.unlink()

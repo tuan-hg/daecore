@@ -24,7 +24,7 @@ def attempt(tmp_path, monkeypatch):
     monkeypatch.setattr(relay, '_windows_process_in_job', lambda: False)
     accepted, attempt = relay.spawn_daemon_process(
         [getattr(sys, '_base_executable', sys.executable), '-I', '-c', 'import time; time.sleep(60)'],
-        env=dict(os.environ), cwd=None, boot_log=None,
+        env=dict(os.environ), boot_log=None,
     )
     assert accepted
     try:
@@ -159,7 +159,7 @@ def test_managed_relay_uses_the_console_redirector_with_no_window_flags(tmp_path
     monkeypatch.setattr(relay, '_windows_process_in_job', lambda: False)
     captured = []
     monkeypatch.setattr(subprocess, 'Popen', lambda cmd, **kwargs: captured.append((cmd, kwargs)) or object())
-    accepted, monitor = relay.spawn_daemon_process([*command, 'serve'], env=dict(os.environ), cwd=None, boot_log=None)
+    accepted, monitor = relay.spawn_daemon_process([*command, 'serve'], env=dict(os.environ), boot_log=None)
     assert accepted
     assert captured[0][1]['creationflags'] & subprocess.CREATE_NO_WINDOW
     monitor.close()

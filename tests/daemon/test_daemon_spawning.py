@@ -15,7 +15,7 @@ import pytest
 
 from daecore.daemon import replacement, retrieval_client, spawning, trust
 from daecore.paths import home as daecore_home
-from daecore.relay_support import identity, runtime_selection, startup, startup_files
+from daecore.relay_support import identity, runtime_selection, spawn_launch, startup_files
 
 HOST, PORT = "127.0.0.1", 7424
 ENDPOINT = ("http://127.0.0.1:7424/mcp", HOST, PORT, False)
@@ -111,7 +111,7 @@ class SpawnDetachedTests:
     def _unguarded(self, home, monkeypatch):
         home.mkdir(parents=True, exist_ok=True)
         monkeypatch.setattr("daecore.daemon.spawn_guard.daemon_spawn_refusal", lambda **_k: None)
-        monkeypatch.setattr("daecore.relay_support.startup._windows_process_in_job", lambda: False)
+        monkeypatch.setattr("daecore.relay_support.spawn_launch._windows_process_in_job", lambda: False)
 
     def test_sends_daemon_stderr_to_the_boot_log(self, home, monkeypatch):
         captured: dict = {}
@@ -123,6 +123,7 @@ class SpawnDetachedTests:
             # The child would inherit the descriptor here; the parent-side
             # handle must still be open at spawn time.
             assert not kwargs["stderr"].closed
+            assert kwargs.get("cwd") is None, "the service starts in the folder of the program that asks"
             return captured
 
         monkeypatch.setattr(subprocess, "Popen", fake_popen)
@@ -144,12 +145,12 @@ class SpawnDetachedTests:
     def test_accepts_a_job_broker_without_a_popen_handle(self, home, monkeypatch):
         captured: dict = {}
 
-        def broker(cmd, *, env, cwd, boot_log):
-            captured.update(cmd=cmd, env=env, cwd=cwd, boot_log=boot_log)
+        def broker(cmd, *, env, boot_log):
+            captured.update(cmd=cmd, env=env, boot_log=boot_log)
             boot_log.close()
             return True, None
 
-        monkeypatch.setattr(startup, "spawn_daemon_process", broker)
+        monkeypatch.setattr(spawn_launch, "spawn_daemon_process", broker)
 
         assert spawning.spawn_detached(HOST, PORT) is None
         assert captured["cmd"][-5:] == ["serve", "--host", HOST, "--port", "7424"]

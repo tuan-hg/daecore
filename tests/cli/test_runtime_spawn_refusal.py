@@ -11,7 +11,7 @@ from daecore import exit_codes
 from daecore.cli.commands import restart as restart_commands
 from daecore.cli.commands.lifecycle import cmd_enable
 from daecore.daemon import spawn_guard, spawning, trust
-from daecore.relay_support import identity, runtime_selection, spawn_tracking, startup
+from daecore.relay_support import identity, runtime_selection, spawn_launch, spawn_tracking, startup
 from daecore.scripts import mcp_launcher
 from tests.term.shape import shape
 
@@ -29,7 +29,7 @@ def test_broken_managed_installation_is_a_controlled_startup_failure(tmp_path, m
     monkeypatch.setattr(trust, 'daemon_health', lambda *_a, **_k: None)
     monkeypatch.setattr(spawning, 'wait_for_daemon', lambda *_a, **_k: pytest.fail('refusal waited'))
     monkeypatch.setattr(spawn_guard, 'daemon_spawn_refusal', lambda **_k: None)
-    monkeypatch.setattr(startup, 'spawn_daemon_process', lambda *_a, **_k: pytest.fail('refused runtime spawned'))
+    monkeypatch.setattr(spawn_launch, 'spawn_daemon_process', lambda *_a, **_k: pytest.fail('refused runtime spawned'))
     select = mock.Mock(wraps=runtime_selection.select_runtime)
     monkeypatch.setattr(runtime_selection, 'select_runtime', select)
 

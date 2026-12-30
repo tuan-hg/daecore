@@ -56,7 +56,7 @@ def test_disabled_export_saves_the_file_without_starting_a_service(tmp_path, mon
     from functools import partial
 
     from daecore.cli import main
-    from daecore.relay_support import startup
+    from daecore.relay_support import spawn_launch
     from daecore.transfer.export_file import KdfCost
     from tests.transfer._harness import TransferHomes
 
@@ -65,7 +65,7 @@ def test_disabled_export_saves_the_file_without_starting_a_service(tmp_path, mon
     before = homes.read_store(homes.source, homes.source_user)
     (homes.source / 'disabled').write_text('{}', encoding='utf-8')
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(startup, 'spawn_daemon_process', lambda *a, **k: pytest.fail('export started a service'))
+    monkeypatch.setattr(spawn_launch, 'spawn_daemon_process', lambda *a, **k: pytest.fail('export started a service'))
     monkeypatch.setattr(transfer, 'export_memories', partial(transfer.export_memories, kdf_cost=KdfCost(64, 1, 1)))
     monkeypatch.setattr(sys, 'argv', ['daecore', 'memory', 'export', str(homes.exchange), '--json'])
     with homes.as_source(), terminal(), pytest.raises(SystemExit) as exit_status:

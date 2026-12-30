@@ -14,7 +14,7 @@ import pytest
 import _daecore_entry
 from daecore import relay_payload, runtime_enrollment
 from daecore.daemon import runtime, spawning
-from daecore.relay_support import processes, startup
+from daecore.relay_support import processes, spawn_launch
 from daecore.setup import render
 from daecore.subprocesses import no_window_kwargs, runtime_check_command
 from tests._helpers.runtime_targets import make_runtime_target
@@ -43,7 +43,7 @@ def test_enrollment_names_only_the_selected_interpreters(layout):
     expected = base if os.name == 'nt' else python
     relay = base.with_name('pythonw.exe') if os.name == 'nt' else base
     # Rendering and ordinary starts do not provision files.
-    assert startup.service_command(_serve(python), {}) == _serve(python)
+    assert spawn_launch.service_command(_serve(python), {}) == _serve(python)
     params = render.build_render_params(daecore_version='test')
     assert (params.mcp_command, *json.loads(params.mcp_json_args)) == runtime.native_relay_command()
     assert not relay.with_name(relay_payload.PROGRAM).exists()
@@ -52,7 +52,7 @@ def test_enrollment_names_only_the_selected_interpreters(layout):
     params = render.build_render_params(daecore_version='test')
     assert (params.mcp_command, *json.loads(params.mcp_json_args)) == runtime.native_relay_command()
     env = {}
-    cmd = startup.service_command(_serve(python), env)
+    cmd = spawn_launch.service_command(_serve(python), env)
     assert cmd[1:] == _serve(python)[1:]
     assert Path(cmd[0]).name == processes.HOST_IMAGE
     assert Path(cmd[0]).samefile(expected)
@@ -61,13 +61,13 @@ def test_enrollment_names_only_the_selected_interpreters(layout):
         # A direct start has already bypassed the venv redirector.
         direct = spawning.DaemonInterpreter(str(base), str(python), managed=True)
         direct_env = spawning.daemon_spawn_env(direct)
-        assert startup.service_command(_serve(base), direct_env) == cmd
+        assert spawn_launch.service_command(_serve(base), direct_env) == cmd
         assert direct_env['__PYVENV_LAUNCHER__'] == str(python)
     else:
         assert not env and Path(cmd[0]).resolve() == python.resolve()
     # Never apply a service name to an ordinary interpreter or a different command.
     for original in ([str(python), '-m', 'daecore.cli', 'serve'], [str(python), '-I', '-m', 'daecore.cli', 'status']):
-        assert startup.service_command(original, {}) == original
+        assert spawn_launch.service_command(original, {}) == original
 
 
 def test_unrelated_interpreters_and_conflicting_names_are_left_alone(layout, monkeypatch, tmp_path):
@@ -83,7 +83,7 @@ def test_unrelated_interpreters_and_conflicting_names_are_left_alone(layout, mon
     runtime_enrollment.prepare_process_names(target)
     assert host.read_bytes() == relay.read_bytes() == b'unrelated program'
     env = {}
-    assert startup.service_command(_serve(python), env) == _serve(python)
+    assert spawn_launch.service_command(_serve(python), env) == _serve(python)
     assert env == {}
     params = render.build_render_params(daecore_version='test')
     assert (params.mcp_command, *json.loads(params.mcp_json_args)) == runtime.native_relay_command()
@@ -100,7 +100,7 @@ def test_a_volume_without_links_keeps_the_original_commands(layout, monkeypatch)
         patch.setattr(os, 'link', unavailable)
         patch.setattr(os, 'symlink', unavailable)
         runtime_enrollment.prepare_process_names(target)
-    assert startup.service_command(_serve(python), {}) == _serve(python)
+    assert spawn_launch.service_command(_serve(python), {}) == _serve(python)
     assert not base.with_name(relay_payload.PROGRAM).exists()
 
 
@@ -158,7 +158,7 @@ def test_the_operating_system_sees_the_named_service(layout):
     env = dict(os.environ)
     env.pop('__PYVENV_LAUNCHER__', None)
     env.pop('PYTHONHOME', None)
-    command = startup.service_command(_serve(python), env)
+    command = spawn_launch.service_command(_serve(python), env)
     host = Path(command[0])
     params = render.build_render_params(daecore_version='test')
     relay = Path(params.mcp_command)
@@ -195,7 +195,7 @@ def test_each_role_runs_as_daecore_in_the_selected_environment(layout):
     _copy_windows_python(base)
     before = base.read_bytes()
     runtime_enrollment.prepare_process_names(target)
-    service = Path(startup.service_command(_serve(python), {})[0])
+    service = Path(spawn_launch.service_command(_serve(python), {})[0])
     script = 'import sys; print(sys.executable)'
     original, _ = runtime_check_command(script, python=str(python))
     assert Path(original[0]) == python
@@ -224,7 +224,7 @@ def test_mismatched_executables_or_libraries_never_select_another_python(layout)
     target, python, base = layout
     _copy_windows_python(base)
     runtime_enrollment.prepare_process_names(target)
-    service = Path(startup.service_command(_serve(python), {})[0])
+    service = Path(spawn_launch.service_command(_serve(python), {})[0])
     worker = images.worker_image(service, processes.CPU_WORKER)
     if not _signed(base):
         assert worker != service
@@ -245,7 +245,7 @@ def test_mismatched_executables_or_libraries_never_select_another_python(layout)
     service.unlink()
     service.write_bytes(data[:80] + bytes([data[80] ^ 1]) + data[81:])
     runtime_enrollment.prepare_process_names(target)
-    assert startup.service_command(_serve(python), {}) == _serve(python)
+    assert spawn_launch.service_command(_serve(python), {}) == _serve(python)
     assert images.worker_image(service, processes.CPU_WORKER) == base
     assert render.build_render_params(daecore_version='test').mcp_command == runtime.native_relay_command()[0]
     assert base.read_bytes() == original
@@ -264,7 +264,7 @@ def test_missing_library_links_keep_workers_on_the_verified_service(layout, monk
     with monkeypatch.context() as patch:
         patch.setattr(os, 'link', unavailable)
         runtime_enrollment.prepare_process_names(target)
-    command = startup.service_command(_serve(python), {})
+    command = spawn_launch.service_command(_serve(python), {})
     if _signed(base):
         assert command == _serve(python)
     else:
@@ -278,6 +278,6 @@ def test_missing_library_links_keep_workers_on_the_verified_service(layout, monk
 def test_a_distinct_python_search_path_keeps_the_original_launcher(layout, override):
     target, python, base = layout
     runtime_enrollment.prepare_process_names(target)
-    assert Path(startup.service_command(_serve(python), {})[0]).name == 'Daecore.exe'
+    assert Path(spawn_launch.service_command(_serve(python), {})[0]).name == 'Daecore.exe'
     base.with_name(override).touch()
-    assert startup.service_command(_serve(python), {}) == _serve(python)
+    assert spawn_launch.service_command(_serve(python), {}) == _serve(python)

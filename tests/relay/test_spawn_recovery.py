@@ -36,7 +36,7 @@ def _reserve(recovery, *, child=False):
     if child:
         accepted, attempt = relay.spawn_daemon_process(
             [sys.executable, '-I', '-c', 'import time; time.sleep(60)'],
-            env=dict(os.environ), cwd=None, boot_log=None,
+            env=dict(os.environ), boot_log=None,
         )
         assert accepted
     else:

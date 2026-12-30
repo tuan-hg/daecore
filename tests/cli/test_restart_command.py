@@ -221,7 +221,7 @@ def test_a_restart_behind_an_uninstall_names_setup_as_the_fix(restart):
 
 def test_a_restart_inside_an_update_never_asks_the_gate_for_agents(restart, monkeypatch):
     """The update holds its lock until the new Daecore answers. A restart that asked for that lock would wait for itself."""
-    monkeypatch.setattr('daecore.relay_support.startup.update_in_progress', mock.Mock(side_effect=AssertionError('asked')))
+    monkeypatch.setattr('daecore.relay_support.start_barriers.update_in_progress', mock.Mock(side_effect=AssertionError('asked')))
     done = restart(running=False)
 
     assert done.code == exit_codes.OK

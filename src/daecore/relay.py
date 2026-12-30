@@ -5563,13 +5563,9 @@ def _run_daemon_spawn_broker(request_path: Path) -> int:
 
 
 # --------------------------------------------------------------------------- #
-# daecore/relay_support/startup.py
+# daecore/relay_support/start_barriers.py
 #
-# Starting the daemon, from a relay or from package code, one start at a time.
-#
-# Admission checks and the spawn election coordinate the selected runtime's launch.
-# Control files, process identity, tracked attempts and Windows broker dispatch
-# each have one shared owner for package callers and the generated relay.
+# What keeps Daecore from starting: the off switch, an update, an uninstall, maintenance or a moved home folder.
 # --------------------------------------------------------------------------- #
 
 
@@ -5594,10 +5590,6 @@ def native_lifecycle_disabled() -> bool:
     than serves through.
     """
     return native_lifecycle_state() != "enabled"
-
-
-def _open_daemon_boot_log(cmd: list[str]):
-    return open_daemon_boot_log(cmd, daecore_home())
 
 
 def update_lock_path(home: Path) -> Path:
@@ -5636,72 +5628,22 @@ def _update_in_progress() -> bool:
     return update_in_progress(daecore_home())
 
 
-def _wait_local_daemon_identity(
-    host: str,
-    port: int,
-    timeout: float,
-    *,
-    process=None,
-) -> bool:
-    """Wait for health + pidfile publication, never for model readiness."""
-    deadline = time.monotonic() + max(0.0, timeout)
-    while time.monotonic() < deadline:
-        disposition = spawn_wait_disposition(process)
-        if disposition == 'stop':
-            return False
-        if _local_daemon_identity(host, port):
-            return True
-        if disposition == 'unknown':
-            return False
-        time.sleep(0.1)
-    return (
-        spawn_wait_disposition(process) != 'stop'
-        and _local_daemon_identity(host, port)
-    )
-# The longest wait every platform's socket and lock timeouts accept: Windows
-# takes a socket timeout in 32-bit milliseconds (about 24.8 days).
-_MAX_WAIT_SEC = 1e6
-
-
-# --------------------------------------------------------------------------- #
-# Daemon spawn (cold start) WITHOUT importing daecore.
-# --------------------------------------------------------------------------- #
-
-
-def _lifecycle_lock_path() -> Path:
-    return lifecycle_lock_path(daecore_home())
-
-
-def _uninstall_journal_path() -> Path:
-    return uninstall_journal_path(daecore_home())
-
-
-def _maintenance_intent_path() -> Path:
-    return maintenance_intent_path(daecore_home())
-
-
-def _maintenance_manifest_path() -> Path:
-    return maintenance_manifest_path(daecore_home())
-
-
-def _native_maintenance_failure(reason: str) -> dict:
+def _maintenance_barrier(reason: str) -> dict:
     return maintenance_refusal(reason=reason, mode='maintenance')
 
 
 def _native_maintenance_intent_refusal() -> dict | None:
     """Refuse a spawn while a durable maintenance intent stands or cannot be read."""
     try:
-        path = _maintenance_intent_path()
+        path = maintenance_intent_path(daecore_home())
         payload = json.loads(path.read_text(encoding='utf-8'))
     except FileNotFoundError:
         return None
     except (UnsafeControlPathError, OSError, ValueError) as exc:
-        return _native_maintenance_failure(
-            f'maintenance intent unavailable: {exception_reason(exc)}',
-        )
+        return _maintenance_barrier(f'maintenance intent unavailable: {exception_reason(exc)}')
     reason = validate_maintenance_intent(payload)
     if reason is not None:
-        return _native_maintenance_failure(reason)
+        return _maintenance_barrier(reason)
     return maintenance_refusal(
         reason='durable maintenance intent is active',
         mode='maintenance',
@@ -5715,21 +5657,21 @@ def _native_maintenance_intent_refusal() -> dict | None:
 def _native_maintenance_manifest_refusal() -> dict | None:
     """Treat any independently present operation manifest as a spawn barrier."""
     try:
-        path = _maintenance_manifest_path()
+        path = maintenance_manifest_path(daecore_home())
         payload = json.loads(path.read_text(encoding='utf-8'))
     except FileNotFoundError:
         return None
     except (UnsafeControlPathError, OSError, ValueError) as exc:
-        return _native_maintenance_failure(
-            f'maintenance manifest unavailable: {exception_reason(exc)}',
-        )
+        return _maintenance_barrier(f'maintenance manifest unavailable: {exception_reason(exc)}')
+    refusal = _maintenance_barrier('durable maintenance manifest exists without a usable intent')
     operation = payload.get('operation') if isinstance(payload, dict) else None
-    refusal = _native_maintenance_failure(
-        'durable maintenance manifest exists without a usable intent',
-    )
-    if isinstance(operation, str) and operation.strip() == operation and operation:
+    if _is_operation_name(operation):
         refusal['operation'] = operation
     return refusal
+
+
+def _is_operation_name(value) -> bool:
+    return isinstance(value, str) and value != '' and value == value.strip()
 
 
 def _native_maintenance_artifact_refusal() -> dict | None:
@@ -5767,7 +5709,7 @@ def native_home_refusal(*, missing: bool = True) -> dict | None:
 def _native_uninstall_spawn_refusal() -> dict | None:
     """Refuse startup for an unfinished or completed uninstall, or a record that cannot be read."""
     try:
-        payload = json.loads(_uninstall_journal_path().read_text(encoding='utf-8'))
+        payload = json.loads(uninstall_journal_path(daecore_home()).read_text(encoding='utf-8'))
     except FileNotFoundError:
         return None
     except (UnsafeControlPathError, OSError, ValueError) as exc:
@@ -5778,85 +5720,88 @@ def _native_uninstall_spawn_refusal() -> dict | None:
     return uninstall_start_refusal(payload)
 
 
-def _native_lifecycle_spawn_refusal(*, retry: bool = True) -> dict | None:
+def _native_lifecycle_spawn_refusal() -> dict | None:
     """Probe the OS-held lifecycle lease.
 
     The JSON body is diagnostic only; stale metadata never refuses a spawn
     once the OS lease is free. Failure to verify is fail-closed and retryable.
-    A file that a purge removed while it was probed proves nothing, so the
-    current file is probed instead, once.
     """
     try:
-        path = _lifecycle_lock_path()
-    except UnsafeControlPathError as exc:
+        lease = _probe_lease()
+        if lease == 'replaced':
+            # A purge removed the file while it was probed, which proves nothing: probe the current one, once.
+            lease = _probe_lease()
+    except (UnsafeControlPathError, OSError) as exc:
+        return _unverified_lease(exception_reason(exc))
+    if lease == 'replaced':
+        return _unverified_lease(PROBED_FILE_REPLACED)
+    if lease == 'held':
         return maintenance_refusal(
-            reason=f'cannot verify lifecycle control lease: {exception_reason(exc)}',
+            reason='OS lifecycle lease is active; owner identity is unverified',
+            owner_verified=False,
         )
+    return None
+
+
+def _unverified_lease(cause: str) -> dict:
+    return maintenance_refusal(reason=f'cannot verify lifecycle control lease: {cause}')
+
+
+def _probe_lease() -> str:
+    """Take and release the lease once: ``free``, ``held``, or ``replaced`` when its path names another file by then."""
+    path = lifecycle_lock_path(daecore_home())
     try:
         # Only absence proves the lease free; Path.exists() would also read an unreadable file as absent.
         path.stat()
     except FileNotFoundError:
-        return None
-    except OSError as exc:
-        return maintenance_refusal(
-            reason=f'cannot verify lifecycle control lease: {exception_reason(exc)}',
-        )
-    fd: int | None = None
-    unlock_lock = None
-    acquired = False
+        return 'free'
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0), 0o600)
     try:
-        flags = os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0)
-        fd = os.open(path, flags, 0o600)
+        if not _take_lease(fd):
+            return 'held'
+        replaced = held_file_replaced(fd, path)
+        _release_lease(fd)
+    finally:
+        os.close(fd)  # After a fault, this releases the lease.
+    return 'replaced' if replaced else 'free'
+
+
+def _take_lease(fd: int) -> bool:
+    """Whether the lease was free. Only contention reads as held; any other fault is raised."""
+    try:
         if os.name == 'nt':
             import msvcrt
 
-            def lock() -> None:
-                os.lseek(fd, LIFECYCLE_LOCK_BYTE, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-
-            def unlock_lock() -> None:
-                os.lseek(fd, LIFECYCLE_LOCK_BYTE, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            os.lseek(fd, LIFECYCLE_LOCK_BYTE, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
         else:
             import fcntl
 
-            def lock() -> None:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-
-            def unlock_lock() -> None:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-        try:
-            lock()
-            acquired = True
-        except OSError as exc:
-            if exc.errno not in {errno.EACCES, errno.EAGAIN}:
-                raise
-            return maintenance_refusal(
-                reason='OS lifecycle lease is active; owner identity is unverified',
-                owner_verified=False,
-            )
-        replaced = held_file_replaced(fd, path)
-        unlock_lock()
-        acquired = False
-        if not replaced:
-            return None
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as exc:
-        return maintenance_refusal(
-            reason=f'cannot verify lifecycle control lease: {exception_reason(exc)}',
-        )
-    finally:
-        if fd is not None:
-            if acquired and unlock_lock is not None:
-                try:
-                    unlock_lock()
-                except OSError:
-                    pass
-            os.close(fd)
-    if retry:
-        return _native_lifecycle_spawn_refusal(retry=False)
-    return maintenance_refusal(
-        reason=f'cannot verify lifecycle control lease: {PROBED_FILE_REPLACED}',
-    )
+        if exc.errno not in {errno.EACCES, errno.EAGAIN}:
+            raise
+        return False
+    return True
+
+
+def _release_lease(fd: int) -> None:
+    if os.name == 'nt':
+        import msvcrt
+
+        os.lseek(fd, LIFECYCLE_LOCK_BYTE, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+# --------------------------------------------------------------------------- #
+# daecore/relay_support/spawn_launch.py
+#
+# Start Daecore's service: the command that runs it, and its process outside the program that asked.
+# --------------------------------------------------------------------------- #
 
 
 def _command_key(prefix: list[str]) -> tuple[str, ...]:
@@ -5905,11 +5850,6 @@ def _relay_spawn_env(prefix: list[str]) -> dict[str, str]:
     return env
 
 
-# Process control permits three waits of at most 300 seconds for one child.
-# The WMI dispatch can spend 10 seconds in PowerShell and 5 awaiting its result.
-# A relay with a longer explicit allowance records that allowance instead.
-
-
 def _windows_process_in_job() -> bool:
     """Whether this process belongs to any Windows Job Object.
 
@@ -5941,7 +5881,6 @@ def _windows_process_in_job() -> bool:
         return False
 
 
-
 def service_command(cmd: list[str], env: dict[str, str]) -> list[str]:
     """Select the managed service image before either direct or broker launch.
 
@@ -5949,19 +5888,12 @@ def service_command(cmd: list[str], env: dict[str, str]) -> list[str]:
     Windows relay normally names its redirector, while the package has
     already selected the base interpreter and supplied its venv hint.
     """
-    if cmd[1:5] != ['-I', '-m', 'daecore.cli', 'serve']:
-        return cmd
     python = Path(cmd[0])
-    if not python.is_absolute():
+    if cmd[1:5] != ['-I', '-m', 'daecore.cli', 'serve'] or not python.is_absolute():
         return cmd
     if os.name == 'nt' and '__PYVENV_LAUNCHER__' not in env:
-        if python.name.lower() != 'python.exe' or python.parent.name.lower() != 'scripts':
-            return cmd
-        base = venv_base_python(python.parent.parent)
-        if base is None:
-            return cmd
-        image = named_interpreter(base)
-        if image == base:
+        image = _image_behind_redirector(python)
+        if image is None:
             return cmd
         env['__PYVENV_LAUNCHER__'] = str(python)
     else:
@@ -5969,89 +5901,113 @@ def service_command(cmd: list[str], env: dict[str, str]) -> list[str]:
     return [str(image), *cmd[1:]]
 
 
+def _image_behind_redirector(python: Path) -> Path | None:
+    """The named image of the interpreter that a Windows venv's ``python.exe`` hands over to, if there is one."""
+    if python.name.lower() != 'python.exe' or python.parent.name.lower() != 'scripts':
+        return None
+    base = venv_base_python(python.parent.parent)
+    if base is None:
+        return None
+    image = named_interpreter(base)
+    return None if image == base else image
+
+
 def spawn_daemon_process(
     cmd: list[str],
     *,
     env: dict[str, str] | None,
-    cwd: str | None,
     boot_log,
     startup_allowance_sec: float = SPAWN_RECOVERY_WAIT_SEC,
 ) -> tuple[bool, object | None]:
-    """Spawn directly when uncontained; use the WMI broker inside a job."""
-    import subprocess
+    """Start the service in the current folder: directly, or through the WMI broker inside a job.
 
+    Returns whether it was started, with the attempt that tracks it."""
     child_env = child_environment(env, handoff={
         name: env[name] for name in ('DAECORE_INSTALL_TRANSACTION_ID', 'DAECORE_SEED_VENV')
         if env is not None and name in env
     })
     cmd = service_command(cmd, child_env)
-    attempt = DaemonSpawnAttempt(child_env)
-    try:
-        attempt.reserve(startup_allowance_sec)
-    except OSError:
-        attempt.close()
-        if boot_log is not None:
-            boot_log.close()
-        raise
-    boot_log_path = None if boot_log is None else str(Path(boot_log.name))
-    if os.name == "nt" and _windows_process_in_job():
-        if boot_log is not None:
-            boot_log.close()
+    with _closed_afterwards(boot_log):
+        attempt = _reserved_attempt(child_env, startup_allowance_sec)
+        launch, trouble = ((_launch_by_broker, 'the start broker failed') if _windows_process_in_job()
+                           else (_launch_directly, 'the daemon could not be started'))
         try:
-            accepted, attempt.process = _spawn_via_windows_broker(
-                cmd,
-                env=child_env,
-                cwd=cwd,
-                boot_log_path=boot_log_path,
-            )
-            if not accepted:
-                attempt.close()
-                return False, None
-            return True, attempt
+            started, attempt.process = launch(cmd, child_env, boot_log)
         except SpawnRequestWithdrawn:
             # Nothing can start from the request any more; the caller reports why.
             attempt.close()
             raise
         except OSError as exc:
             attempt.close()
-            stderr_note(
-                f'daecore relay: the start broker failed: {exception_reason(exc)}', bounded=True,
-            )
+            stderr_note(f'daecore relay: {trouble}: {exception_reason(exc)}', bounded=True)
             return False, None
-    kwargs: dict = {
-        "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.DEVNULL,
-        "stderr": boot_log if boot_log is not None else subprocess.DEVNULL,
-        "close_fds": True,
-        "env": child_env,
-        "cwd": cwd,
-    }
-    if os.name == "nt":
-        kwargs["creationflags"] = (
-            subprocess.CREATE_NO_WINDOW  # type: ignore[attr-defined]
-            | subprocess.CREATE_NEW_PROCESS_GROUP
-            | subprocess.CREATE_BREAKAWAY_FROM_JOB
-        )
-    else:
-        kwargs["start_new_session"] = True
-    try:
-        process = tracked_daemon_popen(cmd, **kwargs)
-    except OSError as exc:
+    if not started:
         attempt.close()
-        stderr_note(
-            f'daecore relay: the daemon could not be started: {exception_reason(exc)}', bounded=True,
-        )
         return False, None
-    finally:
-        if boot_log is not None:
-            try:
-                boot_log.close()
-            except OSError:
-                pass
-    attempt.process = process
     return True, attempt
 
 
+@contextlib.contextmanager
+def _closed_afterwards(boot_log):
+    """The child holds its own handle on the log, so a fault in closing ours says nothing about the start."""
+    try:
+        yield
+    finally:
+        if boot_log is not None:
+            with contextlib.suppress(OSError):
+                boot_log.close()
+
+
+def _reserved_attempt(env: dict[str, str], allowance_sec: float) -> DaemonSpawnAttempt:
+    """An attempt that other starts can see before its process exists."""
+    attempt = DaemonSpawnAttempt(env)
+    try:
+        attempt.reserve(allowance_sec)
+    except OSError:
+        attempt.close()
+        raise
+    return attempt
+
+
+def _launch_by_broker(cmd: list[str], env: dict[str, str], boot_log) -> tuple[bool, object | None]:
+    log_path = None
+    if boot_log is not None:
+        # The broker opens the log itself.
+        log_path = str(Path(boot_log.name))
+        boot_log.close()
+    return _spawn_via_windows_broker(cmd, env=env, cwd=None, boot_log_path=log_path)
+
+
+def _launch_directly(cmd: list[str], env: dict[str, str], boot_log) -> tuple[bool, object | None]:
+    import subprocess
+
+    if os.name == 'nt':
+        detached = {'creationflags': (
+            subprocess.CREATE_NO_WINDOW  # type: ignore[attr-defined]
+            | subprocess.CREATE_NEW_PROCESS_GROUP
+            | subprocess.CREATE_BREAKAWAY_FROM_JOB
+        )}
+    else:
+        detached = {'start_new_session': True}
+    return True, tracked_daemon_popen(
+        cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=boot_log if boot_log is not None else subprocess.DEVNULL,
+        close_fds=True, env=env, **detached,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# daecore/relay_support/startup.py
+#
+# Start Daecore's service when nothing answers: elect one starter, then start it or attach to a peer's.
+#
+# The relay's startup helper runs this. The package elects its starter through the same lock.
+# --------------------------------------------------------------------------- #
+
+
+# The longest wait every platform's socket and lock timeouts accept: Windows
+# takes a socket timeout in 32-bit milliseconds (about 24.8 days).
+_MAX_WAIT_SEC = 1e6
 _DAEMON_SPAWN_ELECTION = threading.Lock()
 _DAEMON_SPAWN_POLL_SEC = 0.1
 # How long a listener without a proven identity may take to prove one before
@@ -6059,9 +6015,32 @@ _DAEMON_SPAWN_POLL_SEC = 0.1
 _OCCUPIED_GRACE_SEC = 5.0
 
 
-def spawn_in_flight() -> bool:
-    """Whether a thread of this process is starting or awaiting the daemon now."""
-    return _DAEMON_SPAWN_ELECTION.locked()
+def _open_daemon_boot_log(cmd: list[str]):
+    return open_daemon_boot_log(cmd, daecore_home())
+
+
+def _wait_local_daemon_identity(
+    host: str,
+    port: int,
+    timeout: float,
+    *,
+    process=None,
+) -> bool:
+    """Wait for health + pidfile publication, never for model readiness."""
+    deadline = time.monotonic() + max(0.0, timeout)
+    while time.monotonic() < deadline:
+        disposition = spawn_wait_disposition(process)
+        if disposition == 'stop':
+            return False
+        if _local_daemon_identity(host, port):
+            return True
+        if disposition == 'unknown':
+            return False
+        time.sleep(0.1)
+    return (
+        spawn_wait_disposition(process) != 'stop'
+        and _local_daemon_identity(host, port)
+    )
 
 
 def take_spawn_lock(fd: int) -> bool:
@@ -6143,86 +6122,94 @@ def _spawn_turn(
     that did publish can answer ``/health`` slowly just after it starts, so a
     listener first gets ``_OCCUPIED_GRACE_SEC`` to prove its identity.
     """
-    last_lifecycle_refusal: dict | None = None
-    occupied_since: float | None = None
+    grace_ends: float | None = None
     while True:
-        refusal = _native_uninstall_spawn_refusal()
-        if refusal is not None:
-            stderr_note(refusal_note(refusal), bounded=True)
-            return "refused"
-        refusal = _native_maintenance_artifact_refusal()
-        if refusal is not None:
-            lifecycle_refusal = _native_lifecycle_spawn_refusal()
-            if lifecycle_refusal is not None:
-                stderr_note(refusal_note(lifecycle_refusal), bounded=True)
-                return "refused"
-            # The native-free relay cannot adjudicate encrypted operation
-            # journals. Elect a leader so the package-backed ``serve`` child
-            # can run the one recovery coordinator before daemon startup.
-            return "lead"
-        lifecycle = native_lifecycle_state()
-        if lifecycle != "enabled":
-            notice = TURNED_OFF_NOTICE if lifecycle == "disabled" else STAYS_OFF_NOTICE
-            stderr_note(f"daecore relay: {notice}.", bounded=True)
-            return "refused"
-        if _update_in_progress():
-            return "refused"
+        turn = _turn_before_asking_the_port()
+        if turn is not None:
+            return turn
         if _local_daemon_identity(host, port):
             return "ready"
-        refusal = _native_lifecycle_spawn_refusal()
-        if refusal is None:
-            if not tcp_alive(host, port, timeout=UNPUBLISHED_PROBE_SEC):
-                return "lead"
+        lease = _native_lifecycle_spawn_refusal()
+        if lease is not None:
+            if time.monotonic() >= deadline:
+                return _refused(lease)
+        elif not tcp_alive(host, port, timeout=UNPUBLISHED_PROBE_SEC):
+            return "lead"
+        else:
             now = time.monotonic()
-            occupied_since = now if occupied_since is None else occupied_since
-            if now - occupied_since >= _OCCUPIED_GRACE_SEC or now >= deadline:
+            grace_ends = now + _OCCUPIED_GRACE_SEC if grace_ends is None else grace_ends
+            if now >= min(grace_ends, deadline):
                 return "occupied"
-            time.sleep(min(_DAEMON_SPAWN_POLL_SEC, deadline - now))
-            continue
-        last_lifecycle_refusal = refusal
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            stderr_note(refusal_note(last_lifecycle_refusal), bounded=True)
-            return "refused"
-        time.sleep(min(_DAEMON_SPAWN_POLL_SEC, remaining))
+        _pause(deadline)
+
+
+def _turn_before_asking_the_port() -> str | None:
+    """The turn that the records on disk decide: ``refused``, or ``lead`` to finish what was interrupted."""
+    refusal = _native_uninstall_spawn_refusal()
+    if refusal is not None:
+        return _refused(refusal)
+    if _native_maintenance_artifact_refusal() is not None:
+        # The native-free relay cannot adjudicate encrypted operation
+        # journals. Elect a leader so the package-backed ``serve`` child
+        # can run the one recovery coordinator before daemon startup.
+        owner = _native_lifecycle_spawn_refusal()
+        return "lead" if owner is None else _refused(owner)
+    switch = native_lifecycle_state()
+    if switch != "enabled":
+        notice = TURNED_OFF_NOTICE if switch == "disabled" else STAYS_OFF_NOTICE
+        stderr_note(f"daecore relay: {notice}.", bounded=True)
+        return "refused"
+    return "refused" if _update_in_progress() else None
+
+
+def _refused(refusal: dict) -> str:
+    stderr_note(refusal_note(refusal), bounded=True)
+    return "refused"
+
+
+def _pause(deadline: float) -> None:
+    time.sleep(max(0.0, min(_DAEMON_SPAWN_POLL_SEC, deadline - time.monotonic())))
 
 
 def _spawn_elected_daemon(host: str, port: int, *, deadline: float) -> bool:
     """Recheck admission and keep one accepted child inside the held election."""
     turn = _spawn_turn(host, port, deadline=deadline)
-    if turn == 'ready':
-        return True
     if turn != 'lead':
-        return False
+        return turn == 'ready'
     selection = select_runtime(daecore_home())
     for index, prefix in enumerate(_daecore_serve_commands(selection)):
-        if deadline - time.monotonic() <= 0:
-            return False
-        if index:
+        if index and time.monotonic() < deadline:
             turn = _spawn_turn(host, port, deadline=deadline)
             if turn != 'lead':
                 return turn == 'ready'
-        if deadline - time.monotonic() <= 0:
+        if time.monotonic() >= deadline:
             return False
-        cmd = [*prefix, 'serve', '--host', host, '--port', str(port)]
-        try:
-            accepted, process = spawn_daemon_process(
-                cmd, env=_relay_spawn_env(prefix), cwd=None,
-                boot_log=_open_daemon_boot_log(cmd),
-                startup_allowance_sec=max(SPAWN_RECOVERY_WAIT_SEC, deadline - time.monotonic()),
-            )
-        except SpawnRequestWithdrawn as exc:
-            stderr_note(f'daecore relay: {exception_reason(exc)}', bounded=True)
-            continue
-        if not accepted:
-            continue
-        try:
-            return _wait_local_daemon_identity(
-                host, port, max(0.0, deadline - time.monotonic()), process=process,
-            )
-        finally:
-            finish_spawn_attempt(process)
+        started = _start_and_wait(prefix, host, port, deadline=deadline)
+        if started is not None:
+            return started
     return _local_daemon_identity(host, port)
+
+
+def _start_and_wait(prefix: list[str], host: str, port: int, *, deadline: float) -> bool | None:
+    """Whether the service this starts proves its identity in time, or None when no process could be created."""
+    cmd = [*prefix, 'serve', '--host', host, '--port', str(port)]
+    try:
+        accepted, process = spawn_daemon_process(
+            cmd, env=_relay_spawn_env(prefix),
+            boot_log=_open_daemon_boot_log(cmd),
+            startup_allowance_sec=max(SPAWN_RECOVERY_WAIT_SEC, deadline - time.monotonic()),
+        )
+    except SpawnRequestWithdrawn as exc:
+        stderr_note(f'daecore relay: {exception_reason(exc)}', bounded=True)
+        return None
+    if not accepted:
+        return None
+    try:
+        return _wait_local_daemon_identity(
+            host, port, max(0.0, deadline - time.monotonic()), process=process,
+        )
+    finally:
+        finish_spawn_attempt(process)
 
 
 def maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
@@ -6237,29 +6224,7 @@ def maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
     if not _DAEMON_SPAWN_ELECTION.acquire(timeout=max(0.0, deadline - time.monotonic())):
         return _local_daemon_identity(host, port)
     try:
-        while True:
-            # An uninstall explains a missing folder better than its absence does, so it answers first.
-            refusal = _native_uninstall_spawn_refusal() or native_home_refusal()
-            if refusal is not None:
-                stderr_note(refusal_note(refusal), bounded=True)
-                return False
-            with daemon_spawn_election(daecore_home()) as elected:
-                if elected:
-                    return _spawn_elected_daemon(host, port, deadline=deadline)
-            if (
-                native_lifecycle_state() == 'enabled'
-                and not _update_in_progress()
-                and _native_maintenance_artifact_refusal() is None
-                and _local_daemon_identity(host, port)
-            ):
-                return True
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                message = pending_spawn_message(daecore_home())
-                if message:
-                    stderr_note(message, bounded=True)
-                return False
-            time.sleep(min(_DAEMON_SPAWN_POLL_SEC, remaining))
+        return _start_or_attach(host, port, deadline=deadline)
     except (OSError, UnsafeControlPathError, DaemonRuntimeError) as exc:
         where = getattr(exc, 'filename', None)
         stderr_note(
@@ -6270,6 +6235,36 @@ def maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
         return False
     finally:
         _DAEMON_SPAWN_ELECTION.release()
+
+
+def _start_or_attach(host: str, port: int, *, deadline: float) -> bool:
+    while True:
+        # An uninstall explains a missing folder better than its absence does, so it answers first.
+        refusal = _native_uninstall_spawn_refusal() or native_home_refusal()
+        if refusal is not None:
+            _refused(refusal)
+            return False
+        with daemon_spawn_election(daecore_home()) as elected:
+            if elected:
+                return _spawn_elected_daemon(host, port, deadline=deadline)
+        if _peer_is_ready(host, port):
+            return True
+        if time.monotonic() >= deadline:
+            message = pending_spawn_message(daecore_home())
+            if message:
+                stderr_note(message, bounded=True)
+            return False
+        _pause(deadline)
+
+
+def _peer_is_ready(host: str, port: int) -> bool:
+    """Whether the service another starter began is up, while nothing on disk keeps this caller from using it."""
+    barred = (
+        native_lifecycle_state() != 'enabled'
+        or _update_in_progress()
+        or _native_maintenance_artifact_refusal() is not None
+    )
+    return not barred and _local_daemon_identity(host, port)
 
 
 # --------------------------------------------------------------------------- #
