@@ -213,8 +213,9 @@ def test_a_busy_file_or_a_failing_machine_is_no_damage(index, monkeypatch, code)
     def fails(_connection):
         raise fault
 
-    monkeypatch.setattr('daecore.sqlite_identity.require_database_integrity', fails)
+    # In this order: naming the second module loads it, and it would keep a fault that the first already holds.
     monkeypatch.setattr('daecore.retrieval.assurance_provider.full_inspection.require_database_integrity', fails)
+    monkeypatch.setattr('daecore.sqlite_identity.require_database_integrity', fails)
     assert not damaged_index.is_damaged(index.config, every_page=True)
     assert _doctor() == 'provider_crashed'
 
