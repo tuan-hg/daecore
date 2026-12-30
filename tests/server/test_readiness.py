@@ -31,7 +31,7 @@ from mcp.shared.exceptions import MCPError
 from daecore.inference.profile import PROFILE_STATE_REPAIR
 from daecore.relay_support import protocol
 from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
-from daecore.server import content_access, readiness, tool_requests, tool_runtime
+from daecore.server import content_access, readiness, tool_requests, tool_runtime, tool_worker
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.tool_codes import MCP_TOOL_TIMEOUT_ERROR_CODE, MCP_TOOL_WARMING_ERROR_CODE
 from tests._helpers.reranking import RerankerSession
@@ -831,7 +831,7 @@ def test_readiness_wait_and_tool_body_share_one_deadline(monkeypatch, tmp_path):
 
     monkeypatch.setattr(content_access, 'wait_content_path_ready', _wait)
     monkeypatch.setattr(tool_runtime.time, 'perf_counter', lambda: clock[0])
-    monkeypatch.setattr(tool_runtime, 'wait', observe_budget)
+    monkeypatch.setattr(tool_worker, 'wait', observe_budget)
     try:
         with pytest.raises(MCPError) as exc_info:
             tool_runtime.run_mcp_tool('health', None, lambda: release.wait(timeout=2), content_readiness=True)
@@ -877,8 +877,8 @@ def test_late_finish_duration_starts_when_the_tool_body_starts(
 
     monkeypatch.setattr(operations_runtime, 'operation_scope', delayed_admission)
     monkeypatch.setattr(tool_runtime.time, 'perf_counter', lambda: clock[0])
-    monkeypatch.setattr(tool_runtime, 'ThreadPoolExecutor', StartedExecutor)
-    monkeypatch.setattr(tool_runtime, 'wait', lambda futures, timeout:
+    monkeypatch.setattr(tool_worker, 'ThreadPoolExecutor', StartedExecutor)
+    monkeypatch.setattr(tool_worker, 'wait', lambda futures, timeout:
                         wait_with_clock(futures, clock=clock, timeout=timeout))
 
     def _wait(_timeout_sec: float) -> None:

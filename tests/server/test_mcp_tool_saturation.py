@@ -8,7 +8,8 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from daecore.relay_support import protocol
-from daecore.server import tool_codes, tool_runtime
+from daecore.server import tool_codes, tool_runtime, tool_slots, tool_worker
+from tests._helpers.deadlines import use_call_clock
 
 
 def _wait_until(predicate, *, timeout_sec=5.0):
@@ -45,7 +46,7 @@ def test_twelve_calls_wait_for_eight_workers_and_all_complete(monkeypatch):
         finally:
             release.set()
         assert [call.result(5) for call in (*first, *later)] == list(range(12))
-    assert tool_runtime._active_worker_count() == 0
+    assert tool_slots.active() == 0
 
 
 @pytest.mark.parametrize('tool', ['recall', 'remember'])
@@ -56,19 +57,19 @@ def test_a_deadline_while_queued_never_executes_or_claims_a_write(monkeypatch, t
     with ThreadPoolExecutor(1) as callers:
         held = callers.submit(tool_runtime.run_mcp_tool, 'health', None, lambda: release.wait(5))
         try:
-            assert _wait_until(lambda: tool_runtime._active_worker_count() == 1)
+            assert _wait_until(lambda: tool_slots.active() == 1)
             with tool_runtime.request_deadline(time.perf_counter(), .05):
                 with pytest.raises(tool_runtime.MCPError) as caught:
                     tool_runtime.run_mcp_tool(tool, None, lambda: pytest.fail('expired call executed'))
             assert caught.value.code == tool_codes.MCP_TOOL_TIMEOUT_ERROR_CODE
             assert 'nothing was changed' in caught.value.message
             assert 'may or may not' not in caught.value.message
-            assert tool_runtime._active_worker_count() == 1
+            assert tool_slots.active() == 1
         finally:
             release.set()
         assert held.result(5)
     assert tool_runtime.run_mcp_tool('health', None, lambda: 'next') == 'next'
-    assert tool_runtime._active_worker_count() == 0
+    assert tool_slots.active() == 0
 
 
 def test_shutdown_wakes_a_queued_request_without_starting_it(monkeypatch):
@@ -101,7 +102,7 @@ def test_shutdown_wakes_a_queued_request_without_starting_it(monkeypatch):
             release.set()
         assert held.result(5)
     serving.close()
-    assert tool_runtime._active_worker_count() == 0
+    assert tool_slots.active() == 0
 
 
 def test_expiry_in_a_required_read_cannot_become_a_skipped_check(monkeypatch):
@@ -125,19 +126,14 @@ def test_expiry_in_a_required_read_cannot_become_a_skipped_check(monkeypatch):
     pool.close()
     assert caught.value.code == tool_codes.MCP_TOOL_TIMEOUT_ERROR_CODE
     assert committed == []
-    assert _wait_until(lambda: tool_runtime._active_worker_count() == 0)
+    assert _wait_until(lambda: tool_slots.active() == 0)
 
 
 def test_a_write_allowed_to_start_keeps_an_uncertain_timeout(monkeypatch):
-    from types import SimpleNamespace
-
-    from daecore import request_deadline
-
     entered, release = threading.Event(), threading.Event()
     changes = []
     offset = [0.0]
-    clock = SimpleNamespace(perf_counter=lambda: time.perf_counter() + offset[0])
-    wait = tool_runtime.wait
+    wait = tool_worker.wait
 
     def expire_after_entry(futures, **_kwargs):
         assert entered.wait(5)
@@ -149,9 +145,8 @@ def test_a_write_allowed_to_start_keeps_an_uncertain_timeout(monkeypatch):
         assert release.wait(10)
         changes.append('committed')
 
-    monkeypatch.setattr(tool_runtime, 'time', clock)
-    monkeypatch.setattr(request_deadline, 'time', clock)
-    monkeypatch.setattr(tool_runtime, 'wait', expire_after_entry)
+    use_call_clock(monkeypatch, lambda: time.perf_counter() + offset[0])
+    monkeypatch.setattr(tool_worker, 'wait', expire_after_entry)
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.)
     with ThreadPoolExecutor(1) as caller:
         running = caller.submit(tool_runtime.run_mcp_tool, 'remember', None, write)
@@ -164,7 +159,7 @@ def test_a_write_allowed_to_start_keeps_an_uncertain_timeout(monkeypatch):
             assert changes == []
         finally:
             release.set()
-    assert _wait_until(lambda: tool_runtime._active_worker_count() == 0)
+    assert _wait_until(lambda: tool_slots.active() == 0)
     assert changes == ['committed']
 
 
@@ -197,7 +192,7 @@ def test_a_busy_admission_that_outlives_the_deadline_is_a_timeout(monkeypatch):
     from daecore.operations import runtime as operations
     from daecore.operations.errors import OperationRefusal, OperationRefusedError
 
-    wait = tool_runtime.wait
+    wait = tool_worker.wait
     busy = OperationRefusal(
         code='operation.admission_busy', requested_operation='daecore.mcp.health',
         blocked_by='another active Daecore task', posture='restricted-read', retryable=True,
@@ -218,9 +213,9 @@ def test_a_busy_admission_that_outlives_the_deadline_is_a_timeout(monkeypatch):
         return wait(futures)
 
     monkeypatch.setattr(operations, 'operation_scope', busy_past_the_deadline)
-    monkeypatch.setattr(tool_runtime, 'wait', until_the_worker_answers)
+    monkeypatch.setattr(tool_worker, 'wait', until_the_worker_answers)
     with tool_runtime.request_deadline(time.perf_counter(), .05):
         with pytest.raises(tool_runtime.MCPError) as caught:
             tool_runtime.run_mcp_tool('health', None, lambda: pytest.fail('a refused call ran'))
     assert caught.value.code == tool_codes.MCP_TOOL_TIMEOUT_ERROR_CODE
-    assert _wait_until(lambda: tool_runtime._active_worker_count() == 0)
+    assert _wait_until(lambda: tool_slots.active() == 0)

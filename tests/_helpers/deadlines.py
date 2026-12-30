@@ -1,5 +1,16 @@
 """Future waits for tests whose request clock advances explicitly."""
 from concurrent.futures import wait
+from types import SimpleNamespace
+
+
+def use_call_clock(monkeypatch, read):
+    """Replace the clock of a whole tool call. Its guard, worker and deadline must read one time, or it ends for one of them alone."""
+    from daecore import request_deadline
+    from daecore.server import tool_runtime, tool_worker
+
+    clock = SimpleNamespace(perf_counter=read)
+    for module in (tool_runtime, tool_worker, request_deadline):
+        monkeypatch.setattr(module, 'time', clock)
 
 
 def use_read_clock(monkeypatch, clock):

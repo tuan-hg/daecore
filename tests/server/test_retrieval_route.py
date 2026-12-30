@@ -15,6 +15,7 @@ from daecore.retrieval.contracts import (
 from daecore.server import attachments as server_attachments
 from daecore.server import maintenance as server_maintenance
 from daecore.server.http import builder as server_http
+from tests._helpers.deadlines import use_call_clock
 from tests._helpers.memory_revisions import ABSENT_REVISION
 
 _TOKEN = 'retrieval-route-token'
@@ -453,21 +454,18 @@ def test_http_worker_keeps_the_original_deadline_after_scheduling_and_admission(
 ):
     from concurrent.futures import ThreadPoolExecutor
     from contextlib import contextmanager
-    from types import SimpleNamespace
 
     from daecore.inference.execution import request_budget
     from daecore.operations import runtime
     from daecore.operations.contract import Initiator
     from daecore.operations.errors import OperationRefusal, OperationRefusedError
     from daecore.operations.registry import HTTP_ENTRYPOINT_OPERATION_TYPES
-    from daecore.server import tool_runtime
+    from daecore.server import tool_worker
     from daecore.server.reads import execution as read_execution
 
     clock = [1000.0]
     seen = []
-    monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=lambda: clock[0]))
-    from daecore import request_deadline as deadlines
-    monkeypatch.setattr(deadlines, 'time', tool_runtime.time)
+    use_call_clock(monkeypatch, lambda: clock[0])
 
     class ScheduledExecutor(ThreadPoolExecutor):
         def submit(self, fn, *args, **kwargs):
@@ -497,7 +495,7 @@ def test_http_worker_keeps_the_original_deadline_after_scheduling_and_admission(
             parsed, mode=parsed.mode, error='executed', code='test_read',
         ))
 
-    monkeypatch.setattr(tool_runtime, 'ThreadPoolExecutor', ScheduledExecutor)
+    monkeypatch.setattr(tool_worker, 'ThreadPoolExecutor', ScheduledExecutor)
     monkeypatch.setattr(runtime, 'operation_scope', admit)
     monkeypatch.setattr(read_execution, 'execute_retrieval', execute)
     request = RetrievalRequest.search('query')
@@ -611,7 +609,6 @@ def test_a_failed_coordination_lock_is_the_daemons_fault_not_unavailability(monk
 
 def test_cancelled_http_wait_keeps_the_original_deadline_and_slot_until_completion(monkeypatch, runtime_probe):
     import threading
-    from types import SimpleNamespace
 
     from daecore.server import tool_runtime
 
@@ -619,9 +616,7 @@ def test_cancelled_http_wait_keeps_the_original_deadline_and_slot_until_completi
     clock = [1000.0]
     waits = []
     real_wait = threading.Event.wait
-    monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=lambda: clock[0]))
-    from daecore import request_deadline as deadlines
-    monkeypatch.setattr(deadlines, 'time', tool_runtime.time)
+    use_call_clock(monkeypatch, lambda: clock[0])
 
     def watch_wait(event, timeout=None):
         if threading.current_thread().name.startswith('daecore-timeout-hard-exit-'):
@@ -664,7 +659,7 @@ def test_cancelled_queued_http_future_never_runs_or_arms_containment(monkeypatch
     import threading
     from concurrent.futures import Future
 
-    from daecore.server import tool_runtime
+    from daecore.server import tool_runtime, tool_worker
 
     queued = Future()
     submitted = asyncio.Event()
@@ -686,7 +681,7 @@ def test_cancelled_queued_http_future_never_runs_or_arms_containment(monkeypatch
         assert not thread.name.startswith('daecore-timeout-hard-exit-')
         return real_start(thread)
 
-    monkeypatch.setattr(tool_runtime, 'ThreadPoolExecutor', QueuedExecutor)
+    monkeypatch.setattr(tool_worker, 'ThreadPoolExecutor', QueuedExecutor)
     monkeypatch.setattr(threading.Thread, 'start', start)
 
     async def run():
@@ -932,12 +927,11 @@ def _one_memory_search(parsed, *, confident):
 def test_late_success_records_no_recall_return(monkeypatch, registry, runtime_probe, block_at):
     import threading
     import time
-    from types import SimpleNamespace
 
     from starlette.responses import JSONResponse
 
     from daecore.relay_support import protocol
-    from daecore.server import recall_returns, tool_runtime
+    from daecore.server import recall_returns
     from daecore.server.reads import execution as read_execution
 
     entered, release = threading.Event(), threading.Event()
@@ -946,9 +940,7 @@ def test_late_success_records_no_recall_return(monkeypatch, registry, runtime_pr
     offset = [0.0]
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', _DEADLINE_SEC)
     monkeypatch.setattr(recall_returns, 'record_written', lambda recalled, serving: recorded.append(recalled))
-    monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=lambda: time.perf_counter() + offset[0]))
-    from daecore import request_deadline as deadlines
-    monkeypatch.setattr(deadlines, 'time', tool_runtime.time)
+    use_call_clock(monkeypatch, lambda: time.perf_counter() + offset[0])
 
     def block():
         if slow[0]:

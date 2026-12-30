@@ -381,7 +381,7 @@ def test_a_timed_out_write_commits_once_and_its_retry_reports_that_commit(harnes
     import time
 
     from daecore.relay_support import protocol
-    from daecore.server import tool_runtime
+    from daecore.server import tool_runtime, tool_slots
     from daecore.server.tool_codes import MCP_TOOL_TIMEOUT_ERROR_CODE
 
     manager, store = harness
@@ -402,7 +402,7 @@ def test_a_timed_out_write_commits_once_and_its_retry_reports_that_commit(harnes
     assert timed_out.value.data['action_by'] == 'agent'
     release.set()
     settle = time.monotonic() + 10
-    while tool_runtime._active_worker_count() and time.monotonic() < settle:
+    while tool_slots.active() and time.monotonic() < settle:
         time.sleep(0.02)
     monkeypatch.setattr(store, 'remember', remember)
     before = counts(store)

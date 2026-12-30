@@ -16,7 +16,7 @@ from daecore import request_deadline
 from daecore.observability.semconv import validate_event_record
 from daecore.relay_support import protocol
 from daecore.request_deadline import RequestDeadline
-from daecore.server import tool_audit, tool_runtime
+from daecore.server import tool_audit, tool_runtime, tool_slots, tool_worker
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.packets import PendingToolResult, RememberPacket, envelope
 from daecore.server.tool_codes import (
@@ -27,6 +27,7 @@ from daecore.server.tool_codes import (
     MCP_TOOL_TIMEOUT_HARD_EXIT_CODE,
     MCP_TOOL_WARMING_ERROR_CODE,
 )
+from tests._helpers.deadlines import use_call_clock
 from tests._helpers.search_membership import memory_store_stub
 
 #: How long a test waits on a paused worker before its deadline counts from arrival again.
@@ -62,9 +63,9 @@ def _events(tmp_path):
 
 def _await_released_slots():
     deadline = time.monotonic() + 5
-    while tool_runtime._active_worker_count() and time.monotonic() < deadline:
+    while tool_slots.active() and time.monotonic() < deadline:
         time.sleep(0.01)
-    assert tool_runtime._active_worker_count() == 0
+    assert tool_slots.active() == 0
 
 
 @pytest.mark.parametrize('tool', ['annotate_memory', 'recall'])
@@ -138,7 +139,7 @@ def _wait_for_worker_entry(monkeypatch, entered):
             assert entered.wait(timeout=PAUSED_WORKER_SECONDS), 'worker never entered its native mutation unit'
             return future
 
-    monkeypatch.setattr(tool_runtime, 'ThreadPoolExecutor', EnteredExecutor)
+    monkeypatch.setattr(tool_worker, 'ThreadPoolExecutor', EnteredExecutor)
 
 
 @pytest.mark.parametrize('stage', ['event', 'callback', 'callback-registered'])
@@ -149,16 +150,16 @@ import os, sys, threading
 import time
 from types import SimpleNamespace
 from daecore import request_deadline as deadline_owner
-from daecore.server import tool_runtime
+from daecore.server import tool_runtime, tool_slots, tool_worker
 from mcp.shared.exceptions import MCPError
 from daecore.relay_support import protocol
 # Admission keeps the whole deadline; the waiter's own wait expires once the body runs.
 protocol.TOOL_TIMEOUT_SEC = 30.0
 entered, release = threading.Event(), threading.Event()
-original_event, original_wait = threading.Event, tool_runtime.wait
+original_event, original_wait = threading.Event, tool_worker.wait
 offset = [0.0]
-tool_runtime.time = SimpleNamespace(perf_counter=lambda: time.perf_counter() + offset[0])
-deadline_owner.time = tool_runtime.time
+clock = SimpleNamespace(perf_counter=lambda: time.perf_counter() + offset[0])
+tool_runtime.time = tool_worker.time = deadline_owner.time = clock
 stage, body_ended = sys.argv[1], sys.argv[2] == 'True'
 def fail(*args, **kwargs):
     raise MemoryError('containment setup unavailable')
@@ -185,12 +186,12 @@ def observe_wait(futures, **kwargs):
 def body():
     entered.set()
     assert release.wait(30)
-tool_runtime.wait = observe_wait
+tool_worker.wait = observe_wait
 try:
     tool_runtime.run_mcp_tool('health', None, body)
 except MCPError:
     assert body_ended
-    assert tool_runtime._active_worker_count() == 0
+    assert tool_slots.active() == 0
     print('completed body released', flush=True)
 finally:
     threading.Event = original_event
@@ -220,9 +221,7 @@ def test_completed_read_uses_worker_completion_time_and_never_serializes_late(mo
     serialized = []
     exits = []
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=lambda: clock[0]))
-    from daecore import request_deadline as deadlines
-    monkeypatch.setattr(deadlines, 'time', tool_runtime.time)
+    use_call_clock(monkeypatch, lambda: clock[0])
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
     monkeypatch.setattr(os, '_exit', exits.append)
 
@@ -238,7 +237,7 @@ def test_completed_read_uses_worker_completion_time_and_never_serializes_late(mo
             clock[0] += 60
             return future
 
-    monkeypatch.setattr(tool_runtime, 'ThreadPoolExecutor', CompletedExecutor)
+    monkeypatch.setattr(tool_worker, 'ThreadPoolExecutor', CompletedExecutor)
 
     @tool_runtime.mcp_tool_guard('recall')
     def read() -> RememberPacket:
@@ -256,7 +255,7 @@ def test_completed_read_uses_worker_completion_time_and_never_serializes_late(mo
         assert not read().is_error
         assert len(serialized) == 1
     assert len([event for event in _events(tmp_path) if event['kind'] == 'mcp_tool_timed_out']) == int(finished_late)
-    assert tool_runtime._active_worker_count() == 0
+    assert tool_slots.active() == 0
     assert exits == []
     assert tool_runtime.run_mcp_tool('health', None, lambda: 'healthy') == 'healthy'
 
@@ -293,7 +292,7 @@ def test_preparing_a_reply_counts_against_the_deadline_and_holds_the_worker_slot
             read()
         assert caught.value.code == MCP_TOOL_TIMEOUT_ERROR_CODE
         assert entered.is_set()
-        assert tool_runtime._active_worker_count() == 1
+        assert tool_slots.active() == 1
     finally:
         release.set()
     _await_released_slots()
@@ -324,9 +323,7 @@ def test_a_stalled_timeout_record_never_holds_a_finished_workers_slot(monkeypatc
 
     clock = [100.0]
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=lambda: clock[0]))
-    from daecore import request_deadline as deadlines
-    monkeypatch.setattr(deadlines, 'time', tool_runtime.time)
+    use_call_clock(monkeypatch, lambda: clock[0])
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
     recording, release, errors = threading.Event(), threading.Event(), []
 
@@ -344,7 +341,7 @@ def test_a_stalled_timeout_record_never_holds_a_finished_workers_slot(monkeypatc
                 future.result(timeout=5)
             return future
 
-    monkeypatch.setattr(tool_runtime, 'ThreadPoolExecutor', CompletedExecutor)
+    monkeypatch.setattr(tool_worker, 'ThreadPoolExecutor', CompletedExecutor)
 
     @tool_runtime.mcp_tool_guard('recall')
     def late() -> RememberPacket:
@@ -361,7 +358,7 @@ def test_a_stalled_timeout_record_never_holds_a_finished_workers_slot(monkeypatc
     caller.start()
     try:
         assert recording.wait(5)
-        assert tool_runtime._active_worker_count() == 0
+        assert tool_slots.active() == 0
     finally:
         release.set()
         caller.join(5)
@@ -372,9 +369,7 @@ def test_completed_mutation_keeps_its_committed_outcome_after_deadline(monkeypat
     from concurrent.futures import ThreadPoolExecutor
 
     clock = [100.0]
-    monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=lambda: clock[0]))
-    from daecore import request_deadline as deadlines
-    monkeypatch.setattr(deadlines, 'time', tool_runtime.time)
+    use_call_clock(monkeypatch, lambda: clock[0])
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
 
     class CompletedExecutor(ThreadPoolExecutor):
@@ -383,14 +378,14 @@ def test_completed_mutation_keeps_its_committed_outcome_after_deadline(monkeypat
             future.result(timeout=5)
             return future
 
-    monkeypatch.setattr(tool_runtime, 'ThreadPoolExecutor', CompletedExecutor)
+    monkeypatch.setattr(tool_worker, 'ThreadPoolExecutor', CompletedExecutor)
 
     def committed():
         clock[0] += 60
         return 'committed with retry identity'
 
     assert tool_runtime.run_mcp_tool('annotate_memory', None, committed) == 'committed with retry identity'
-    assert tool_runtime._active_worker_count() == 0
+    assert tool_slots.active() == 0
 
 
 def test_a_failed_operation_lock_is_an_operator_error_and_the_tool_never_runs(monkeypatch):
@@ -745,7 +740,7 @@ def test_a_stack_that_cannot_be_read_costs_only_the_step_in_the_record(monkeypat
     with pytest.raises(MCPError) as timed_out_call:
         tool_runtime.run_mcp_tool('browse', None, lambda: release.wait(5.0))
     assert timed_out_call.value.error.code == MCP_TOOL_TIMEOUT_ERROR_CODE
-    assert tool_runtime._active_worker_count() == 1
+    assert tool_slots.active() == 1
     release.set()
 
     timed_out = next(ev for ev in _events(tmp_path) if ev['kind'] == 'mcp_tool_timed_out')
@@ -778,8 +773,8 @@ def test_a_call_that_ended_before_its_stack_was_read_names_no_step(monkeypatch, 
             future.result()
         return SimpleNamespace(done=())
 
-    monkeypatch.setattr(tool_runtime, 'ThreadPoolExecutor', SharedPool)
-    monkeypatch.setattr(tool_runtime, 'wait', wait_outlasted_by_the_worker)
+    monkeypatch.setattr(tool_worker, 'ThreadPoolExecutor', SharedPool)
+    monkeypatch.setattr(tool_worker, 'wait', wait_outlasted_by_the_worker)
 
     try:
         with pytest.raises(MCPError):
@@ -900,7 +895,7 @@ def test_watchdog_start_failure_contains_the_timed_out_worker(monkeypatch, body_
             fail_watchdog()
         return thread_class(*args, **kwargs)
 
-    wait = tool_runtime.wait
+    wait = tool_worker.wait
 
     def observe_wait(waited, **kwargs):
         futures.extend(waited)
@@ -910,7 +905,7 @@ def test_watchdog_start_failure_contains_the_timed_out_worker(monkeypatch, body_
         monkeypatch.setattr(threading, 'Thread', construct)
     else:
         monkeypatch.setattr(threading.Thread, 'start', start_worker)
-    monkeypatch.setattr(tool_runtime, 'wait', observe_wait)
+    monkeypatch.setattr(tool_worker, 'wait', observe_wait)
     monkeypatch.setattr(os, '_exit', exits.append)
     monkeypatch.setattr(tool_audit, 'emit_timeout_hard_exit',
                         lambda name, _client, seconds: events.append((name, seconds)))
@@ -1088,7 +1083,7 @@ def test_worker_start_failure_releases_the_reserved_slot(monkeypatch):
         lambda *_args, **_kwargs: None,
     )
     monkeypatch.setattr(
-        tool_runtime.ThreadPoolExecutor,
+        tool_worker.ThreadPoolExecutor,
         'submit',
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             RuntimeError('thread unavailable')
@@ -1098,7 +1093,7 @@ def test_worker_start_failure_releases_the_reserved_slot(monkeypatch):
     with pytest.raises(RuntimeError, match='thread unavailable'):
         tool_runtime.run_mcp_tool('health', None, lambda: 'never ran')
 
-    assert tool_runtime._active_worker_count() == 0
+    assert tool_slots.active() == 0
 
 
 def test_a_timeout_raised_inside_the_tool_is_the_tools_own_error(monkeypatch, tmp_path):
@@ -1121,7 +1116,7 @@ def test_a_timeout_raised_inside_the_tool_is_the_tools_own_error(monkeypatch, tm
     with pytest.raises(TimeoutError, match='upstream read timed out'):
         tool_runtime.mcp_tool_guard('recall')(_upstream_timeout)()
     assert not any(event['kind'] == 'mcp_tool_timed_out' for event in _events(tmp_path))
-    assert tool_runtime._active_worker_count() == 0
+    assert tool_slots.active() == 0
 
 
 @pytest.mark.parametrize(('configured', 'grace'), [
@@ -1162,11 +1157,11 @@ def test_a_body_that_ends_before_its_watchdog_starts_never_exits_the_daemon(monk
     monkeypatch.setattr(serving_context().tool_limits, 'check', lambda *_args, **_kwargs: None)
     exits, releases = [], []
     monkeypatch.setattr(os, '_exit', exits.append)
-    real_release = tool_runtime._release_worker_slot
-    monkeypatch.setattr(tool_runtime, '_release_worker_slot', lambda: (releases.append(1), real_release()))
+    real_release = tool_slots.release
+    monkeypatch.setattr(tool_slots, 'release', lambda: (releases.append(1), real_release()))
     entered, release = threading.Event(), threading.Event()
     _wait_for_worker_entry(monkeypatch, entered)
-    real_thread, real_wait = threading.Thread, tool_runtime.wait
+    real_thread, real_wait = threading.Thread, tool_worker.wait
     event_wait = threading.Event.wait
 
     def expire_watchdog(event, timeout=None):
@@ -1198,7 +1193,7 @@ def test_a_body_that_ends_before_its_watchdog_starts_never_exits_the_daemon(monk
             raise OverflowError('the wait failed')
         return real_wait(futures, timeout=timeout)
 
-    monkeypatch.setattr(tool_runtime, 'wait', _wait_then_arm)
+    monkeypatch.setattr(tool_worker, 'wait', _wait_then_arm)
 
     def body():
         entered.set()
@@ -1208,7 +1203,7 @@ def test_a_body_that_ends_before_its_watchdog_starts_never_exits_the_daemon(monk
     with pytest.raises(MCPError if entry == 'timeout' else OverflowError):
         tool_runtime.run_mcp_tool('health', None, body)
 
-    assert exits == [] and releases == [1] and tool_runtime._active_worker_count() == 0
+    assert exits == [] and releases == [1] and tool_slots.active() == 0
 
 
 def test_a_body_that_reaches_its_start_after_the_deadline_never_runs(monkeypatch):
@@ -1220,7 +1215,7 @@ def test_a_body_that_reaches_its_start_after_the_deadline_never_runs(monkeypatch
     monkeypatch.setattr(RequestDeadline, 'remaining', _REAL_REMAINING)
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 0.05)
     monkeypatch.setattr(serving_context().tool_limits, 'check', lambda *_args, **_kwargs: None)
-    scope, wait, ran = operations.operation_scope, tool_runtime.wait, []
+    scope, wait, ran = operations.operation_scope, tool_worker.wait, []
 
     @contextmanager
     def late_scope(*args, **kwargs):
@@ -1232,7 +1227,7 @@ def test_a_body_that_reaches_its_start_after_the_deadline_never_runs(monkeypatch
         return wait(futures)
 
     monkeypatch.setattr(operations, 'operation_scope', late_scope)
-    monkeypatch.setattr(tool_runtime, 'wait', worker_decides_first)
+    monkeypatch.setattr(tool_worker, 'wait', worker_decides_first)
 
     with pytest.raises(MCPError) as caught:
         tool_runtime.run_mcp_tool('health', None, lambda: ran.append('body'))
@@ -1250,11 +1245,11 @@ def test_a_wait_that_fails_after_the_body_ends_releases_its_slot(monkeypatch):
             future.result()
         raise OverflowError('timeout value is too large')
 
-    monkeypatch.setattr(tool_runtime, 'wait', _fails_after_the_body)
+    monkeypatch.setattr(tool_worker, 'wait', _fails_after_the_body)
 
     with pytest.raises(OverflowError):
         tool_runtime.run_mcp_tool('health', None, lambda: 'done')
-    assert tool_runtime._active_worker_count() == 0
+    assert tool_slots.active() == 0
 
 
 def test_a_wait_that_fails_contains_a_running_body_as_a_timeout_does(monkeypatch):
@@ -1279,11 +1274,11 @@ def test_a_wait_that_fails_contains_a_running_body_as_a_timeout_does(monkeypatch
         failed_at.append(time.monotonic())
         raise OverflowError('timeout value is too large')
 
-    monkeypatch.setattr(tool_runtime, 'wait', _fails_while_running)
+    monkeypatch.setattr(tool_worker, 'wait', _fails_while_running)
 
     with pytest.raises(OverflowError):
         tool_runtime.run_mcp_tool('health', None, body)
-    assert tool_runtime._active_worker_count() == 1
+    assert tool_slots.active() == 1
     # A failed wait is not an expired deadline: nothing exits while the call is inside it.
     assert not hard_exited.wait(0.3)
     assert hard_exited.wait(5) and exits == [MCP_TOOL_TIMEOUT_HARD_EXIT_CODE]
@@ -1293,4 +1288,4 @@ def test_a_wait_that_fails_contains_a_running_body_as_a_timeout_does(monkeypatch
     waited[0].add_done_callback(lambda _future: ended.set())
     release.set()
     assert ended.wait(5)
-    assert tool_runtime._active_worker_count() == 0
+    assert tool_slots.active() == 0

@@ -14,6 +14,7 @@ from daecore import read_posture
 from daecore.operations.frozen_read import FrozenReadCapability, FrozenReadRefused
 from daecore.server import frozen_reads, lifecycle
 from daecore.server.frozen_reads import FrozenReads
+from tests._helpers.deadlines import use_call_clock
 from tests._helpers.query_log import channel_status
 from tests._helpers.records import commit_test_records, make_record
 from tests._helpers.replies import internal_packet, rendered
@@ -166,7 +167,7 @@ def test_completed_frozen_reads_include_the_final_worker_steps_in_the_deadline(f
     import time
 
     from daecore.relay_support import protocol
-    from daecore.server import tool_audit, tool_runtime
+    from daecore.server import tool_audit, tool_runtime, tool_slots
     from daecore.server.packets import PendingToolResult
     from daecore.server.tool_codes import MCP_TOOL_TIMEOUT_ERROR_CODE
 
@@ -175,9 +176,7 @@ def test_completed_frozen_reads_include_the_final_worker_steps_in_the_deadline(f
     late = [True]
     exits, timeouts = [], []
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
-    monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=lambda: time.perf_counter() + offset[0]))
-    from daecore import request_deadline as deadlines
-    monkeypatch.setattr(deadlines, 'time', tool_runtime.time)
+    use_call_clock(monkeypatch, lambda: time.perf_counter() + offset[0])
     monkeypatch.setattr(os, '_exit', exits.append)
     monkeypatch.setattr(tool_audit, 'emit_timeout', lambda *args, **kwargs: timeouts.append(args))
     submit = world.view.submit
@@ -230,7 +229,7 @@ def test_completed_frozen_reads_include_the_final_worker_steps_in_the_deadline(f
         world.view.call(tool, **arguments(world, tool))
     assert caught.value.code == MCP_TOOL_TIMEOUT_ERROR_CODE
     assert len(timeouts) == 1 and exits == []
-    assert tool_runtime._active_worker_count() == 0
+    assert tool_slots.active() == 0
     late[0] = False
     assert internal_packet(world.view.call('health'))['ok']
 
@@ -720,7 +719,7 @@ def test_a_frozen_read_that_expires_in_the_queue_never_runs(frozen_world, monkey
     import time
     from concurrent.futures import ThreadPoolExecutor
 
-    from daecore.server import tool_runtime
+    from daecore.server import tool_runtime, tool_slots
 
     entered, release = threading.Event(), threading.Event()
     late_bodies, watchdogs = [], []
@@ -747,7 +746,7 @@ def test_a_frozen_read_that_expires_in_the_queue_never_runs(frozen_world, monkey
             assert entered.wait(2)
             with pytest.raises(MCPError, match='timed out'):
                 call(lambda: late_bodies.append(True), .1)
-            held_slots = tool_runtime._active_worker_count()
+            held_slots = tool_slots.active()
         finally:
             release.set()
         first.result(timeout=3)
@@ -757,7 +756,7 @@ def test_a_frozen_read_that_expires_in_the_queue_never_runs(frozen_world, monkey
     assert late_bodies == []
     assert watchdogs == []
     assert held_slots == 1
-    assert tool_runtime._active_worker_count() == 0
+    assert tool_slots.active() == 0
 
 
 @pytest.mark.parametrize('stage', ['construct', 'start'])
@@ -768,6 +767,7 @@ def test_failed_timeout_watchdog_keeps_frozen_reads_free_of_audit_writes(frozen_
     from concurrent.futures import ThreadPoolExecutor
 
     from daecore.server import tool_audit, tool_runtime
+    from daecore.server.tool_codes import MCP_TOOL_TIMEOUT_HARD_EXIT_CODE
 
     entered, release = threading.Event(), threading.Event()
     exits, writes = [], []
@@ -803,7 +803,7 @@ def test_failed_timeout_watchdog_keeps_frozen_reads_free_of_audit_writes(frozen_
             assert entered.wait(2)
             with pytest.raises(MCPError, match='timed out'):
                 future.result(timeout=3)
-            assert exits == [tool_runtime.MCP_TOOL_TIMEOUT_HARD_EXIT_CODE]
+            assert exits == [MCP_TOOL_TIMEOUT_HARD_EXIT_CODE]
             assert writes == []
         finally:
             release.set()
@@ -815,7 +815,7 @@ def test_a_frozen_read_expiring_during_admission_never_starts_its_body(frozen_wo
     import time
     from concurrent.futures import ThreadPoolExecutor
 
-    from daecore.server import tool_runtime
+    from daecore.server import tool_runtime, tool_slots
 
     entered, release = threading.Event(), threading.Event()
     bodies = []
@@ -839,12 +839,12 @@ def test_a_frozen_read_expiring_during_admission_never_starts_its_body(frozen_wo
             assert entered.wait(2)
             with pytest.raises(MCPError, match='timed out'):
                 result.result(timeout=2)
-            assert tool_runtime._active_worker_count() == 1
+            assert tool_slots.active() == 1
         finally:
             release.set()
     frozen_world.view.call('health')
     assert bodies == []
-    assert tool_runtime._active_worker_count() == 0
+    assert tool_slots.active() == 0
 
 
 def test_a_frozen_cursor_cannot_cross_a_source_revision(frozen_world):
@@ -1193,7 +1193,7 @@ def test_a_frozen_admission_read_stops_waiting_at_the_tool_deadline(frozen_world
     import time
 
     from daecore.relay_support import protocol
-    from daecore.server import tool_runtime
+    from daecore.server import tool_slots
     from daecore.storage.database import ReadPool
 
     pool = ReadPool(lambda: type('Reader', (), {'close': lambda self: None})(), capacity=1)
@@ -1212,8 +1212,8 @@ def test_a_frozen_admission_read_stops_waiting_at_the_tool_deadline(frozen_world
             with pytest.raises(MCPError, match='timed out'):
                 frozen_world.view.call('browse', **arguments(frozen_world, 'browse'))
         limit = time.monotonic() + 2
-        while tool_runtime._active_worker_count() and time.monotonic() < limit:
+        while tool_slots.active() and time.monotonic() < limit:
             time.sleep(.01)
-        assert tool_runtime._active_worker_count() == 0, 'the expired proof still holds its worker'
+        assert tool_slots.active() == 0, 'the expired proof still holds its worker'
     pool.close()
     frozen_world.view.call('health')

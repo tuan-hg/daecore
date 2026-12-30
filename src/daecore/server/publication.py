@@ -1,8 +1,6 @@
-"""Generation-bound content tickets checked at the actual transport handoff.
+"""Content tickets: the last check that a prepared reply may still be disclosed, made as its transport takes it.
 
-Tickets contain no retained memory text. They are independent of JSON-RPC IDs,
-recall-record correlation and response size. An expired or stale ticket replaces
-the prepared disclosure; it never changes a committed mutation into a rollback.
+A refused ticket replaces the reply. It never presents a committed write as rolled back.
 """
 from __future__ import annotations
 
@@ -47,10 +45,18 @@ def issue_ticket(body: str, replacement: str, *, stamp=None, replacement_is_erro
     ticket = _Ticket(stamp, hashlib.sha256(body.encode('utf-8')).digest(), replacement,
                      replacement_is_error, now + _LIFETIME_SECONDS)
     with _lock:
-        while _tickets and (len(_tickets) >= _LIMIT or next(iter(_tickets.values())).expires <= now):
-            _tickets.popitem(last=False)
+        _make_room(now)
         _tickets[token] = ticket
     return token
+
+
+def _make_room(now):
+    """Drop expired tickets, and the oldest ones while too many are kept. The caller holds the lock."""
+    while _tickets:
+        oldest = next(iter(_tickets.values()))
+        if len(_tickets) < _LIMIT and oldest.expires > now:
+            return
+        _tickets.popitem(last=False)
 
 
 def _ticket(token):
@@ -60,9 +66,8 @@ def _ticket(token):
 
 
 def _unavailable():
-    # An unknown/expired ticket no longer proves whether a write committed. It
-    # must not claim either success or rollback, or repeat the original content.
-    # It replaces a rendered reply, so it names the actor as replies show it.
+    # An unknown or expired ticket proves neither a commit nor a rollback, so this claims neither. It names the actor
+    # as replies show it.
     from daecore.server.refusals import next_step
 
     step = next_step('publication_unavailable')
@@ -95,14 +100,28 @@ def _checked_body(token, body, *, unavailable=_unavailable):
     return (body, True, False) if allowed else (ticket.replacement, False, ticket.replacement_is_error)
 
 
-def _frame(frame):
+def _checked_retrieval(data, token):
+    body = data.decode('utf-8')
+    checked, _allowed, _is_error = _checked_body(token, body, unavailable=lambda: _unavailable_retrieval(body))
+    return checked.encode('utf-8')
+
+
+def _ticketed(frame):
+    """The metadata of a tool result that carries a ticket, or None for any other message."""
     result = frame.get('result') if isinstance(frame, dict) else None
     metadata = result.get('_meta') if isinstance(result, dict) else None
-    if not isinstance(metadata, dict) or PUBLICATION_META_KEY not in metadata:
-        return frame
-    content = result.get('content')
-    body = (content[0].get('text') if isinstance(content, list) and len(content) == 1
-            and isinstance(content[0], dict) and content[0].get('type') == 'text' else '')
+    return metadata if isinstance(metadata, dict) and PUBLICATION_META_KEY in metadata else None
+
+
+def _covered_text(content):
+    """The text a ticket covers: that of a result with one text part."""
+    part = content[0] if isinstance(content, list) and len(content) == 1 else None
+    return part.get('text') if isinstance(part, dict) and part.get('type') == 'text' else ''
+
+
+def _checked_frame(frame, metadata):
+    """``frame`` itself when its content may go out, else the frame that replaces it."""
+    body = _covered_text(frame['result'].get('content'))
     checked, allowed, is_error = _checked_body(metadata[PUBLICATION_META_KEY], body)
     if allowed:
         return frame
@@ -110,41 +129,42 @@ def _frame(frame):
                                '_meta': {key: value for key, value in metadata.items() if key != PUBLICATION_META_KEY}}}
 
 
+def _event_lines(data):
+    return data.decode('utf-8').replace('\r\n', '\n').splitlines()
+
+
+def _parsed(data, event_stream):
+    if not event_stream:
+        return json.loads(data)
+    payload = '\n'.join(line[5:].lstrip(' ') for line in _event_lines(data) if line.startswith('data:'))
+    return json.loads(payload) if payload else None  # Headers, pings and empty events carry no tool content.
+
+
+def _reframed(data, frame, event_stream):
+    """``frame`` in the framing that ``data`` arrived in."""
+    encoded = json.dumps(frame, ensure_ascii=False, separators=(',', ':'))
+    if not event_stream:
+        return encoded.encode('utf-8') + (b'\n' if data.endswith(b'\n') else b'')
+    envelope = [line for line in _event_lines(data) if line and not line.startswith('data:')]
+    return '\n'.join([*envelope, 'data: ' + encoded, '', '']).encode('utf-8')
+
+
 def prepare_handoff(data: bytes, *, event_stream=False, http_ticket=None):
     """Return checked bytes and a lease held until transport accepts them."""
-    lines = None
-    frame = None
+    frame = metadata = None
     if http_ticket is None:
-        if event_stream:
-            lines = data.decode('utf-8').replace('\r\n', '\n').splitlines()
-            payload = '\n'.join(line[5:].lstrip(' ') for line in lines if line.startswith('data:'))
-            if not payload:
-                return data, None  # Headers, pings and empty events carry no tool content.
-            frame = json.loads(payload)
-        else:
-            frame = json.loads(data)
-        result = frame.get('result') if isinstance(frame, dict) else None
-        meta = result.get('_meta') if isinstance(result, dict) else None
-        if not isinstance(meta, dict) or PUBLICATION_META_KEY not in meta:
+        frame = _parsed(data, event_stream)
+        metadata = _ticketed(frame)
+        if metadata is None:
             return data, None  # Initialization, health and SDK protocol notifications.
     lease = acquire_content_publication_lease(exclusive=False)
     if lease is None:
         raise TimeoutError('content publication is waiting for exclusion recovery')
     try:
         if http_ticket is not None:
-            decoded = data.decode('utf-8')
-            body, _allowed, _is_error = _checked_body(http_ticket, decoded,
-                                                     unavailable=lambda: _unavailable_retrieval(decoded))
-            return body.encode('utf-8'), lease
-        checked = _frame(frame)
-        if checked is frame:
-            return data, lease
-        encoded = json.dumps(checked, ensure_ascii=False, separators=(',', ':'))
-        if event_stream:
-            envelope = [line for line in lines if line and not line.startswith('data:')]
-            envelope.append('data: ' + encoded)
-            return ('\n'.join(envelope) + '\n\n').encode('utf-8'), lease
-        return encoded.encode('utf-8') + (b'\n' if data.endswith(b'\n') else b''), lease
+            return _checked_retrieval(data, http_ticket), lease
+        checked = _checked_frame(frame, metadata)
+        return (data if checked is frame else _reframed(data, checked, event_stream)), lease
     except BaseException:
         lease.release()
         raise
@@ -176,19 +196,7 @@ class ASGIContentHandoff:
 
     async def forward(self, message):
         if message['type'] == 'http.response.start':
-            headers = dict(message.get('headers', ()))
-            self.content_type = headers.get(b'content-type', b'').decode('ascii')
-            self.ticket = headers.get(PUBLICATION_HEADER)
-            if self.ticket is not None:
-                self.ticket = self.ticket.decode('ascii')
-            # A checked body may be replaced, so its prior byte count cannot
-            # remain an HTTP framing promise. The server supplies chunk framing.
-            start = {**message, 'headers': [(key, value) for key, value in message.get('headers', ())
-                                           if key not in {PUBLICATION_HEADER, b'content-length'}]}
-            if 'application/json' in self.content_type:
-                self.start = start
-            else:
-                await self._deliver(start)
+            await self._begin(message)
             return
         if message['type'] != 'http.response.body':
             await self._deliver(message)
@@ -196,36 +204,62 @@ class ASGIContentHandoff:
         self.buffer.extend(message.get('body', b''))
         final = not message.get('more_body', False)
         if 'text/event-stream' in self.content_type:
-            while True:
-                boundaries = [(index, width) for delimiter, width in ((b'\n\n', 2), (b'\r\n\r\n', 4))
-                              if (index := self.buffer.find(delimiter)) >= 0]
-                if not boundaries:
-                    break
-                index, width = min(boundaries)
-                frame = bytes(self.buffer[:index + width])
-                del self.buffer[:index + width]
-                checked, lease = await handoff_bytes(frame, event_stream=True)
-                await self._deliver({'type': 'http.response.body', 'body': checked, 'more_body': True}, lease)
-            if final:
-                if self.buffer:
-                    raise ValueError('an incomplete SSE content frame cannot be published')
-                await self._deliver({'type': 'http.response.body', 'body': b'', 'more_body': False})
-            return
+            await self._forward_events(final)
+        elif final:
+            await self._forward_whole()
+
+    async def _begin(self, message):
+        headers = dict(message.get('headers', ()))
+        self.content_type = headers.get(b'content-type', b'').decode('ascii')
+        self.ticket = headers.get(PUBLICATION_HEADER)
+        if self.ticket is not None:
+            self.ticket = self.ticket.decode('ascii')
+        # A checked body may be replaced, so its prior byte count cannot
+        # remain an HTTP framing promise. The server supplies chunk framing.
+        start = {**message, 'headers': [(key, value) for key, value in message.get('headers', ())
+                                       if key not in {PUBLICATION_HEADER, b'content-length'}]}
+        if 'application/json' in self.content_type:
+            self.start = start
+        else:
+            await self._deliver(start)
+
+    def _next_event(self):
+        """Take the first whole event from the buffer, or None while it is incomplete."""
+        ends = [(index, len(mark)) for mark in (b'\n\n', b'\r\n\r\n') if (index := self.buffer.find(mark)) >= 0]
+        if not ends:
+            return None
+        end = sum(min(ends))
+        event = bytes(self.buffer[:end])
+        del self.buffer[:end]
+        return event
+
+    async def _forward_events(self, final):
+        while (event := self._next_event()) is not None:
+            checked, lease = await handoff_bytes(event, event_stream=True)
+            await self._deliver({'type': 'http.response.body', 'body': checked, 'more_body': True}, lease)
         if not final:
             return
+        if self.buffer:
+            raise ValueError('an incomplete SSE content frame cannot be published')
+        await self._deliver({'type': 'http.response.body', 'body': b'', 'more_body': False})
+
+    async def _forward_whole(self):
         body, lease = bytes(self.buffer), None
         self.buffer.clear()
         checked = body
         if body and 'application/json' in self.content_type:
             checked, lease = await handoff_bytes(body, http_ticket=self.ticket)
         try:
-            if self.start is not None:
-                start, self.start = self.start, None
-                if self.retrieval and checked != body:
-                    start = {**start, 'status': 503}
-                await self._deliver(start)
+            await self._send_start(replaced=checked != body)
             await self._deliver({'type': 'http.response.body', 'body': checked, 'more_body': False}, lease)
         except BaseException:
             if lease is not None:
                 lease.release()
             raise
+
+    async def _send_start(self, *, replaced):
+        """Send the start that waited for the check. A replaced retrieval reply is a failure to its client."""
+        if self.start is None:
+            return
+        start, self.start = self.start, None
+        await self._deliver({**start, 'status': 503} if self.retrieval and replaced else start)

@@ -132,10 +132,6 @@
  "daecore.security.posture": [
   "_inspect_posix"
  ],
- "daecore.server.tool_runtime": [
-  "_active_worker_count",
-  "_release_worker_slot"
- ],
  "daecore.storage.database.fs_safety": [
   "_monotonic"
  ],

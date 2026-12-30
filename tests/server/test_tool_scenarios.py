@@ -373,7 +373,7 @@ def test_twelve_mixed_calls_match_serial_calls_with_workers_and_readers_full(wor
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
-    from daecore.server import tool_runtime
+    from daecore.server import tool_slots
     from daecore.storage.database import READ_POOL_CAPACITY
 
     inputs = [('recall', {'query': 'cache', 'workspaces': 'all'}),
@@ -437,10 +437,10 @@ def test_twelve_mixed_calls_match_serial_calls_with_workers_and_readers_full(wor
                         await asyncio.to_thread(ready.wait, 10)
                         pending = [asyncio.create_task(call(name, args)) for name, args in inputs]
                         for _ in range(500):
-                            if tool_runtime._active_worker_count() == 8:
+                            if tool_slots.active() == 8:
                                 break
                             await asyncio.sleep(.01)
-                        assert tool_runtime._active_worker_count() == 8
+                        assert tool_slots.active() == 8
                         assert not any(task.done() for task in pending)
                     finally:
                         release.set()
@@ -450,7 +450,7 @@ def test_twelve_mixed_calls_match_serial_calls_with_workers_and_readers_full(wor
                     for future in held:
                         future.result(5)
         assert sorted(encoded) == sorted(texts), 'all three saves ran the real similarity check'
-        assert tool_runtime._active_worker_count() == 0
+        assert tool_slots.active() == 0
         return replies
 
     baseline = asyncio.run(run(world, concurrent=False))

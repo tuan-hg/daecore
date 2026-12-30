@@ -26,17 +26,18 @@ from daecore.server import attachments as server_attachments
 # How much of an unread request is read before its answer, and how long that may take.
 _UNREAD_BODY_BYTES = 1 << 20
 _UNREAD_BODY_SECONDS = 2.0
+# These neither create demand nor hold a drain. A draining daemon still answers a challenge, so its caller meets the
+# drain refusal instead of an anonymous 401.
+_OBSERVATIONS = frozenset({HEALTH_ROUTE, ATTACH_ROUTE_READY, ATTACH_ROUTE_CHALLENGE})
+# Where the span's owner and the drain gate meet: a dict with what the gate admitted.
+_SPAN = 'daecore.request_span'
 
 
 class ReadBeforeAnswerASGI:
     """Read the rest of a request before its answer begins.
 
-    A refusal is decided from the headers, so its answer can be ready before the
-    body arrives. When the client also asked to close the connection, a body that
-    lands during that close makes asyncio's TLS layer abort it and drop whatever it
-    has not sent, and the client sees a lost connection instead of the refusal. The
-    relay sends every request that way. Both limits keep a client that withholds
-    its body, or sends a huge one, from holding the answer back.
+    A body that lands while its connection closes makes asyncio drop an unsent refusal, and the relay closes after
+    every request. Both limits bound a client that withholds its body or sends a huge one.
     """
 
     def __init__(self, app):
@@ -79,12 +80,9 @@ def _declares_body(scope) -> bool:
 
 
 class ClientLeftASGI:
-    """Close a request whose client left before any response began.
+    """Close a request whose client left before any response began, with a status nobody is left to read.
 
-    Leaving is how a client cancels: the SDK ends the request in silence, and
-    BaseHTTPMiddleware reports silence as an application error. This answers
-    for the SDK, inside the drain gate, with a status nobody is left to read.
-    Silence from a client that stayed remains that error.
+    Leaving is how a client cancels, and BaseHTTPMiddleware would report that silence as an application error.
     """
 
     def __init__(self, app):
@@ -124,118 +122,104 @@ class DrainGateMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         controller = drain.get_controller()
         path = request.url.path
-        # /admin/* and /health bypass the drain gate so the
-        # explicit updater and monitoring tools stay reachable
-        # while the daemon is shutting down.
-        if path.startswith('/admin/') or path in {
-            HEALTH_ROUTE, ATTACH_ROUTE_READY, ATTACH_ROUTE_CHALLENGE,
-        }:
-            # Health, readiness, and the credential challenge are
-            # diagnostic or credential observations. None of them may
-            # create demand or join the drain counter; only /attach
-            # itself becomes a lease. A draining daemon still answers
-            # challenges so an authenticated frame can reach its
-            # drain refusal instead of an anonymous 401.
+        # The updater and monitoring tools stay reachable while the daemon shuts down.
+        if path.startswith('/admin/') or path in _OBSERVATIONS:
             return await call_next(request)
         maintenance = await self._maintenance_cache.get()
         if maintenance is not None or not controller.is_accepting_requests():
-            if path in {MCP_ROUTE, ATTACH_ROUTE_ACQUIRE} and request.method == 'POST':
-                from daecore.server.lifecycle import get_context
-
-                try:
-                    view = await asyncio.to_thread(get_context().update_window.view)
-                    if view is not None:
-                        if path == ATTACH_ROUTE_ACQUIRE:
-                            # Availability is observable without admitting a
-                            # conversation lease or extending daemon lifetime.
-                            return JSONResponse({**(maintenance or {}),
-                                'capabilities': {UPDATE_WINDOW_CAPABILITY: UPDATE_WINDOW_VERSION}}, status_code=503)
-                        view.begin_response()
-                        span = request.scope.get('daecore.request_span')
-                        if isinstance(span, dict):
-                            span['frozen'] = view
-                        try:
-                            with read_posture.bind(view):
-                                return await call_next(request)
-                        finally:
-                            if not isinstance(span, dict):
-                                view.end_response()
-                except FrozenReadRefused as exc:
-                    if path == MCP_ROUTE:
-                        return JSONResponse({'jsonrpc': '2.0', 'id': None, 'error': exc.error}, status_code=503)
-                except LockFault as exc:
-                    # Daecore's own fault, never "updating": the view is closed and the agent learns why.
-                    if path == MCP_ROUTE:
-                        from daecore.server.content_access import lock_fault_refusal
-
-                        return JSONResponse({'jsonrpc': '2.0', 'id': None, 'error': lock_fault_refusal(None, exc)},
-                                            status_code=500)
-            if maintenance is not None:
-                return JSONResponse(maintenance, status_code=503)
-            return JSONResponse(
-                {
-                    'error': DRAIN_REFUSAL_ERROR,
-                    'state': controller.state.value,
-                },
-                status_code=503,
-            )
+            answer = await _window_answer(request, call_next, maintenance)
+            if answer is not None:
+                return answer
+            return _drain_refusal(controller) if maintenance is None else JSONResponse(maintenance, status_code=503)
         if request.method == 'GET':
-            # A streamable-HTTP GET is the long-lived server->client
-            # listen stream, not work: it must neither hold the
-            # demand lifetime (an idle host with an open stream would
-            # make the daemon resident) nor enter the drain counter
-            # (a held stream would pin wait_for_drain to its force
-            # timeout). Every content tool call is a POST and gets
-            # the full admitted span. New streams are still refused
-            # above once a drain begins.
+            # An idle host's open listen stream is not work: counted, it would keep the daemon resident or hold a
+            # drain. Every content tool call is a POST.
             return await call_next(request)
         if not controller.try_admit_request():
-            return JSONResponse(
-                {
-                    'error': DRAIN_REFUSAL_ERROR,
-                    'state': controller.state.value,
-                },
-                status_code=503,
-            )
-        # Admission opens the request span; the OUTER pure-ASGI
-        # wrapper closes it once the response has fully completed.
-        # BaseHTTPMiddleware's call_next returns at response START
-        # (header time) — for the SSE tool surface that is BEFORE
-        # the tool body runs, so ending the span here would let the
-        # final-detach grace (and a drain) treat an executing tool
-        # as finished and shut the daemon down mid-call.
-        span = request.scope.get('daecore.request_span')
-        registry = server_attachments.attachment_registry()
-        try:
-            if registry is not None:
-                registry.begin_request()
-        except BaseException:
-            # Drain admission and lifetime admission form one span.
-            # If lifetime accounting cannot open, release the drain
-            # count immediately or every replacement will wait on a
-            # request that never reached the application.
-            controller.finish_request()
-            raise
-        if isinstance(span, dict):
-            span['admitted'] = True
+            return _drain_refusal(controller)
+        return await _run_admitted(request, call_next, controller)
+
+
+def _drain_refusal(controller):
+    return JSONResponse({'error': DRAIN_REFUSAL_ERROR, 'state': controller.state.value}, status_code=503)
+
+
+async def _window_answer(request, call_next, maintenance):
+    """What an update's read window answers while the gate is closed, or None when it has no answer."""
+    path = request.url.path
+    if path not in {MCP_ROUTE, ATTACH_ROUTE_ACQUIRE} or request.method != 'POST':
+        return None
+    from daecore.server.lifecycle import get_context
+
+    try:
+        view = await asyncio.to_thread(get_context().update_window.view)
+        if view is None:
+            return None
+        if path == ATTACH_ROUTE_ACQUIRE:
+            # Availability is observable without admitting a conversation lease or
+            # extending daemon lifetime.
+            return JSONResponse({**(maintenance or {}),
+                                 'capabilities': {UPDATE_WINDOW_CAPABILITY: UPDATE_WINDOW_VERSION}}, status_code=503)
+        return await _read_frozen(view, request, call_next)
+    except (FrozenReadRefused, LockFault) as exc:
+        return _window_refusal(exc) if path == MCP_ROUTE else None
+
+
+def _window_refusal(exc):
+    """The error of a tool call that the read window could not serve."""
+    if isinstance(exc, FrozenReadRefused):
+        error, status = exc.error, 503
+    else:
+        # Daecore's own fault, never "updating": the view is closed and the agent learns why.
+        from daecore.server.content_access import lock_fault_refusal
+
+        error, status = lock_fault_refusal(None, exc), 500
+    return JSONResponse({'jsonrpc': '2.0', 'id': None, 'error': error}, status_code=status)
+
+
+async def _read_frozen(view, request, call_next):
+    """Serve one call from the update's snapshot, held until the whole response is out."""
+    view.begin_response()
+    span = request.scope.get(_SPAN)
+    if isinstance(span, dict):
+        span['frozen'] = view
+    try:
+        with read_posture.bind(view):
             return await call_next(request)
-        # No outer wrapper (direct app use in tests): close inline.
-        try:
-            return await call_next(request)
-        finally:
-            controller.finish_request()
-            if registry is not None:
-                registry.end_request(content_call=_content_call(request.scope))
+    finally:
+        if not isinstance(span, dict):
+            view.end_response()
+
+
+async def _run_admitted(request, call_next, controller):
+    """Run an admitted request inside its span, which ``RequestSpanASGI`` closes.
+
+    ``call_next`` returns when the response starts, which on the SSE tool surface is before the tool body runs.
+    """
+    span = request.scope.get(_SPAN)
+    registry = server_attachments.attachment_registry()
+    try:
+        if registry is not None:
+            registry.begin_request()
+    except BaseException:
+        # Drain and lifetime admission form one span. If the second cannot open, the
+        # first ends now, or every replacement waits on a request that never ran.
+        controller.finish_request()
+        raise
+    if isinstance(span, dict):
+        span['admitted'] = True
+        return await call_next(request)
+    # No outer wrapper (direct app use in tests): close inline.
+    try:
+        return await call_next(request)
+    finally:
+        controller.finish_request()
+        if registry is not None:
+            registry.end_request(content_call=_content_call(request.scope))
 
 
 class RequestSpanASGI:
-    """Outermost ASGI wrapper owning request-span RELEASE.
-
-    The span ends only when the response has fully completed — the
-    final body message is sent, or the request coroutine unwinds
-    (client disconnect, exception) — never at header time. Release
-    is idempotent and fires only for spans the drain gate admitted.
-    """
+    """Ends a request's span once the response has fully completed, or when the request unwinds."""
 
     def __init__(self, app):
         self._app = app
@@ -249,69 +233,81 @@ class RequestSpanASGI:
         if scope.get('type') != 'http':
             await self._app(scope, receive, send)
             return
-        span = {'admitted': False, 'ended': False}
-        scope['daecore.request_span'] = span
+        response = _SpannedResponse(scope, send)
+        try:
+            await self._app(scope, receive, response.forward)
+        finally:
+            response.close()
+
+
+class _SpannedResponse:
+    """One response on its way out: its content check, the record of its delivery and the end of its span."""
+
+    def __init__(self, scope, send):
+        self._scope, self._transport = scope, send
+        self._span = scope[_SPAN] = {'admitted': False, 'ended': False}
         from daecore.server.response_write import RESPONSE_WRITE_SCOPE_KEY, ResponseWrite
 
-        written = ResponseWrite() if _content_call(scope) else None
-        if written is not None:
-            scope[RESPONSE_WRITE_SCOPE_KEY] = written
-        response_status, content_type = 0, ''
-
-        def _end_span():
-            if span['ended']:
-                return
-            span['ended'] = True
-            if 'frozen' in span:
-                span['frozen'].end_response()
-            if not span['admitted']:
-                return
-            drain.get_controller().finish_request()
-            registry = server_attachments.attachment_registry()
-            if registry is not None:
-                registry.end_request(content_call=written is not None)
-
-        async def _transport_send(message):
-            if 'frozen' in span:
-                if written is not None:
-                    written.close()
-                if message.get('type') == 'http.response.body' and message.get('body'):
-                    await asyncio.to_thread(span['frozen'].check_response)
-                    span['frozen'].admit('health')
-                elif message.get('type') == 'http.response.start':
-                    span['frozen'].admit('health')
-            await send(message)
-
-        async def _observe_send(message):
-            nonlocal response_status, content_type
-            if written is not None:
-                if message.get('type') == 'http.response.start':
-                    response_status = message['status']
-                    content_type = dict(message.get('headers', ())).get(b'content-type', b'').decode('ascii')
-                elif message.get('type') == 'http.response.body':
-                    written.append(message.get('body', b''))
-            if (
-                message.get('type') == 'http.response.body'
-                and not message.get('more_body', False)
-            ):
-                if written is not None:
-                    await written.finish(content_type=content_type, status=response_status)
-                _end_span()
-
+        self._written = ResponseWrite() if _content_call(scope) else None
+        if self._written is not None:
+            scope[RESPONSE_WRITE_SCOPE_KEY] = self._written
+        self._status, self._content_type = 0, ''
         from daecore.server.publication import ASGIContentHandoff
 
-        publication = ASGIContentHandoff(_transport_send, _observe_send, retrieval=scope.get('path') == '/retrieval')
+        self._handoff = ASGIContentHandoff(self._send, self._observe, retrieval=scope.get('path') == '/retrieval')
 
-        async def _send(message):
-            if scope.get('path') in (MCP_ROUTE, '/retrieval'):
-                await publication.forward(message)
-            else:
-                await _transport_send(message)
-                await _observe_send(message)
+    async def forward(self, message):
+        if self._scope.get('path') in (MCP_ROUTE, '/retrieval'):
+            await self._handoff.forward(message)
+            return
+        await self._send(message)
+        await self._observe(message)
 
-        try:
-            await self._app(scope, receive, _send)
-        finally:
-            if written is not None:
-                written.close()
-            _end_span()
+    def close(self):
+        if self._written is not None:
+            self._written.close()
+        self._end_span()
+
+    async def _send(self, message):
+        if 'frozen' in self._span:
+            await self._check_frozen(self._span['frozen'], message)
+        await self._transport(message)
+
+    async def _check_frozen(self, view, message):
+        """Prove a frozen read's privacy and owner again before each piece. Its delivery is never recorded."""
+        if self._written is not None:
+            self._written.close()
+        kind = message.get('type')
+        if kind == 'http.response.body' and message.get('body'):
+            await asyncio.to_thread(view.check_response)
+            view.admit('health')
+        elif kind == 'http.response.start':
+            view.admit('health')
+
+    async def _observe(self, message):
+        if self._written is not None:
+            self._note_written(self._written, message)
+        if message.get('type') == 'http.response.body' and not message.get('more_body', False):
+            if self._written is not None:
+                await self._written.finish(content_type=self._content_type, status=self._status)
+            self._end_span()
+
+    def _note_written(self, written, message):
+        if message.get('type') == 'http.response.start':
+            self._status = message['status']
+            self._content_type = dict(message.get('headers', ())).get(b'content-type', b'').decode('ascii')
+        elif message.get('type') == 'http.response.body':
+            written.append(message.get('body', b''))
+
+    def _end_span(self):
+        if self._span['ended']:
+            return
+        self._span['ended'] = True
+        if 'frozen' in self._span:
+            self._span['frozen'].end_response()
+        if not self._span['admitted']:
+            return
+        drain.get_controller().finish_request()
+        registry = server_attachments.attachment_registry()
+        if registry is not None:
+            registry.end_request(content_call=self._written is not None)
