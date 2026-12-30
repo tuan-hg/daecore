@@ -774,8 +774,7 @@ def test_changed_deadline_is_rejected_when_the_ledger_reopens(tmp_path):
 def test_closed_request_receipts_are_bounded_and_drop_raw_targets(
     tmp_path, monkeypatch,
 ):
-    from daecore.memory.canonical import erasure_ledger
-    monkeypatch.setattr(erasure_ledger, 'CLOSED_REQUEST_RETENTION', 2)
+    monkeypatch.setattr(ErasureAuthority, 'CLOSED_REQUEST_RETENTION', 2)
     home = tmp_path / 'home'
     home.mkdir()
     with _write_authority():

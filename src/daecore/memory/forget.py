@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterable
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -122,15 +123,26 @@ def _record_request_error(authority, request_id: str, exc: Exception) -> None:
         pass
 
 
+def _require_one_scope(reference, workspace, all_records, filters) -> None:
+    from daecore.evidence_identity import EvidenceKind, require_kind
+
+    if sum((reference is not None, workspace is not None, bool(all_records), filters is not None)) != 1:
+        raise ForgetError('choose exactly one erasure scope: a mem_ reference, --workspace, --filter, or --all')
+    if reference is not None:
+        require_kind(reference, EvidenceKind.MEMORY, operation='permanent erasure')
+
+
+def _require_selectable(config, plan: ForgetPlan, floor: int, deadline: float) -> None:
+    """Refuse a plan the ledger cannot take: its state needs recovery, or a request already owns a target."""
+    with ErasureAuthority.open(_home(config), key_config=config, read_only=True, deadline=deadline) as authority:
+        if authority.generation() != floor:
+            raise ForgetError('erasure state needs recovery before a complete impact can be approved')
+        authority.require_available(plan.targets)
+
+
 def plan_forget(config, *, reference=None, workspace=None, all_records=False, filters=None,
                 timeout_seconds: float = 5.0) -> ForgetPlan:
     """Freeze one exact snapshot; planning never creates or converges canonical state."""
-    from daecore.evidence_identity import EvidenceKind, require_kind
-    from daecore.memory.canonical.erasure_ledger import (
-        ErasureAuthority,
-        ErasureAuthorityError,
-        daecore_home_for,
-    )
     from daecore.memory.erasure_selection import capture_forget_plan
     from daecore.memory.store import (
         EcsRequiredButUnavailableError,
@@ -138,12 +150,8 @@ def plan_forget(config, *, reference=None, workspace=None, all_records=False, fi
         MemoryStoreIntegrityError,
         StoreNotProvisionedError,
     )
-    from daecore.storage.database import DB_ERRORS
 
-    if sum((reference is not None, workspace is not None, bool(all_records), filters is not None)) != 1:
-        raise ForgetError('choose exactly one erasure scope: a mem_ reference, --workspace, --filter, or --all')
-    if reference is not None:
-        require_kind(reference, EvidenceKind.MEMORY, operation='permanent erasure')
+    _require_one_scope(reference, workspace, all_records, filters)
     deadline = time.monotonic() + timeout_seconds
     try:
         with closing(MemoryStore(config, create=False, recovery_ro=True)) as store:
@@ -151,11 +159,7 @@ def plan_forget(config, *, reference=None, workspace=None, all_records=False, fi
                 plan = capture_forget_plan(connection, reference=reference, workspace=workspace, filters=filters,
                                            deadline=deadline)
                 floor = store.database.erasure_generation_floor(connection=connection)
-            with ErasureAuthority.open(daecore_home_for(config), key_config=config,
-                                       read_only=True, deadline=deadline) as authority:
-                if authority.generation() != floor:
-                    raise ForgetError('erasure state needs recovery before a complete impact can be approved')
-                authority.require_available(plan.targets)
+            _require_selectable(config, plan, floor, deadline)
             if time.monotonic() >= deadline:
                 raise ForgetError('erasure selection exceeded its time budget; no complete plan was produced')
             return replace(plan, exclusion_generation=floor)
@@ -182,6 +186,55 @@ def _request_scope(plan: ForgetPlan) -> tuple[str, str | None]:
     raise ForgetError(f'forget plan has unknown scope {kind!r}')
 
 
+def _require_unchanged(store, plan: ForgetPlan) -> None:
+    """Refuse a plan whose memories or project links changed after a person approved it."""
+    if plan.origin_selection and _current_origins(store, plan.origin_selection[0]) != plan.origin_selection[1]:
+        raise ForgetError('project links changed after approval; review and approve a new erasure impact')
+    current = store.database.record_incarnations(plan.record_ids)
+    if current != dict(zip(plan.record_ids, plan.incarnation_ids, strict=True)):
+        raise ForgetError(
+            'memory changed after approval; review and approve a new '
+            'erasure impact'
+        )
+
+
+def _current_origins(store, token):
+    from daecore.memory.erasure_selection import resolve_forget_workspace
+
+    with store.database.metadata_snapshot() as connection:
+        try:
+            return resolve_forget_workspace(connection, token)[0]
+        except ValueError as exc:
+            raise ForgetError('project links changed after approval; review and approve a new erasure impact') from exc
+
+
+def _store_request(authority: ErasureAuthority, plan: ForgetPlan, at: datetime) -> ForgetRequest:
+    """Schedule the approved plan under an id no other request has."""
+    scope_kind, scope_label = _request_scope(plan)
+    for _attempt in range(8):
+        request = ErasureRequest(
+            request_id='fg_' + secrets.token_hex(16),
+            scope_kind=scope_kind,
+            scope_label=scope_label,
+            record_count=plan.record_count,
+            direct_match_count=plan.direct_match_count,
+            shared_origin_count=plan.shared_origin_count,
+            quarantined_count=plan.quarantined_count,
+            unattributable_held_count=plan.unattributable_held_count,
+            status='pending',
+            created_at=at,
+            execute_after=at + FORGET_DELAY,
+        )
+        try:
+            authority.create_request(request, plan.targets)
+        except ErasureRequestCollisionError:
+            continue
+        return request
+    raise ForgetError(
+        'could not mint a unique forget request id; retry'
+    )
+
+
 def schedule_forget(
     config,
     plan: ForgetPlan,
@@ -192,53 +245,9 @@ def schedule_forget(
     store = _open_store(config)
     try:
         with store._locked():
-            if plan.origin_selection:
-                from daecore.memory.erasure_selection import resolve_forget_workspace
-
-                token, approved_origins = plan.origin_selection
-                with store.database.metadata_snapshot() as connection:
-                    try:
-                        current_origins, _ = resolve_forget_workspace(connection, token)
-                    except ValueError as exc:
-                        raise ForgetError('project links changed after approval; review and approve a new erasure impact') from exc
-                if current_origins != approved_origins:
-                    raise ForgetError('project links changed after approval; review and approve a new erasure impact')
-            current = store.database.record_incarnations(plan.record_ids)
-            planned = dict(zip(
-                plan.record_ids, plan.incarnation_ids, strict=True,
-            ))
-            if current != planned:
-                raise ForgetError(
-                    'memory changed after approval; review and approve a new '
-                    'erasure impact'
-                )
+            _require_unchanged(store, plan)
             with _open_authority(config, create=True) as authority:
-                scope_kind, scope_label = _request_scope(plan)
-                for _attempt in range(8):
-                    request = ErasureRequest(
-                        request_id='fg_' + secrets.token_hex(16),
-                        scope_kind=scope_kind,
-                        scope_label=scope_label,
-                        record_count=plan.record_count,
-                        direct_match_count=plan.direct_match_count,
-                        shared_origin_count=plan.shared_origin_count,
-                        quarantined_count=plan.quarantined_count,
-                        unattributable_held_count=(
-                            plan.unattributable_held_count
-                        ),
-                        status='pending',
-                        created_at=at,
-                        execute_after=at + FORGET_DELAY,
-                    )
-                    try:
-                        authority.create_request(request, plan.targets)
-                    except ErasureRequestCollisionError:
-                        continue
-                    else:
-                        return request
-                raise ForgetError(
-                    'could not mint a unique forget request id; retry'
-                )
+                return _store_request(authority, plan, at)
     except ErasureAuthorityError as exc:
         raise ForgetError(str(exc)) from exc
     finally:
@@ -391,7 +400,11 @@ def execute_due_forgets(
     now: datetime | None = None,
     store: MemoryStore | None = None,
 ) -> list[ForgetExecutionResult]:
-    return _execute_forgets(config, now=now, store=store)
+    sweep = partial(_DueSweep, at=now or _utc_now())
+    if store is not None:
+        return _run_exclusively(config, store, sweep)
+    with closing(_open_store(config)) as owned:
+        return _run_exclusively(config, owned, sweep)
 
 
 class ForgetStillPending(ForgetError):
@@ -406,14 +419,6 @@ def _enabled_here(config) -> bool:
 
     # The child operation's admission and both disable sentinels belong to the active home.
     return _home(config).resolve() == home().resolve() and sentinel_state_any(project_root=Path.cwd()) == 'enabled'
-
-
-def _check_approved_set(authority: ErasureAuthority, approvals, store: MemoryStore) -> None:
-    offers = authority.execution_offers()
-    if not _enabled_here(store.authority_config) or offers != tuple(a.offer for a in approvals):
-        raise ForgetStillPending(len(offers))
-    if authority.generation() < store.database.erasure_generation_floor():
-        raise ForgetError('the forget ledger is older than the memory store')
 
 
 def offer_outstanding_forgets(config, *, master_key: bytes, ask: Callable[[ForgetRequest], bool],
@@ -448,22 +453,18 @@ def offer_outstanding_forgets(config, *, master_key: bytes, ask: Callable[[Forge
         # takes publication and the store writer itself before admitting the set.
         try:
             with closing(MemoryStore(config, create=False, encryption_key=derive_memory_key(master_key))) as store:
-                _execute_forgets(config, store=store, approvals=approvals, master_key=master_key, progress=progress)
+                _run_exclusively(config, store, partial(_ApprovedSet, approvals=approvals, progress=progress),
+                                 master_key=master_key)
         except (StoreAccessBusyError, StoreNotProvisionedError, StoreFsUnsafeError, MemoryStoreIntegrityError,
                 MemoryStoreWriteError, CorrectionIsolationError, EncryptedDbUnavailable, OSError, *DB_ERRORS) as exc:
             raise ForgetError(f'this device could not finish permanent erasure: {exception_text.reason(exc)}') from exc
 
 
-def _execute_forgets(config, *, now: datetime | None = None, store: MemoryStore | None = None,
-                     approvals=None, master_key: bytes | None = None,
-                     progress: Callable[[int, int], None] | None = None) -> list[ForgetExecutionResult]:
+def _run_exclusively(config, store: MemoryStore, execution: Callable[..., _Execution], *,
+                     master_key: bytes | None = None) -> list[ForgetExecutionResult]:
+    """Hold content publication and the ledger for one whole run."""
     from daecore.memory.publication import exclusive_publication
 
-    at = now or _utc_now()
-    owned_store = store is None
-    store = store or _open_store(config)
-    results: list[ForgetExecutionResult] = []
-    first_error: Exception | None = None
     try:
         with ExitStack() as resources:
             try:
@@ -471,142 +472,201 @@ def _execute_forgets(config, *, now: datetime | None = None, store: MemoryStore 
             except TimeoutError as exc:
                 raise ForgetError('content publication is busy; retry permanent erasure') from exc
             authority = resources.enter_context(_open_authority(config, master_key=master_key))
-            needs_recovery = bool(authority.pending_cancellations())
-            if approvals is not None:
-                # This private handle skipped ordinary open-time convergence. Apply
-                # any older sealed exclusions before a new execution advances its floor.
-                needs_recovery |= authority.generation() > store.database.erasure_generation_floor()
-            if needs_recovery and approvals is not None:
-                with store._locked():
-                    _check_approved_set(authority, approvals, store)
-            if needs_recovery:
-                reconcile_erasure_publication(config, store=store)
-            with store._locked():
-                if approvals is None:
-                    selected = ((r, None) for r in authority.due_requests(at=at))
-                else:
-                    _check_approved_set(authority, approvals, store)
-                    selected = ((a.offer.request, a) for a in approvals)
-                for request, approval in selected:
-                    try:
-                        targets = approval.offer.targets if approval is not None else authority.targets(request.request_id)
-
-                        def admit(prepared, request_id=request.request_id, targets=targets, approval=approval):
-                            observed = dict(prepared.successions)
-                            if approval is not None and not _enabled_here(config):
-                                raise ForgetStillPending(len(approvals))
-                            executing, _targets = authority.begin_execution(
-                                request_id, at=_utc_now() if approval is not None else at,
-                                successions=observed, approval=approval,
-                            )
-                            if executing.generation is None:
-                                raise ForgetError(f'{request_id} has no erasure generation')
-                            return authority.permission_for(targets, observed,
-                                                            referenced_instances=prepared.referenced_instances)
-
-                        counts = store.database.commit_erasure(
-                            {
-                                target.record_id: target.incarnation_id
-                                for target in targets
-                            },
-                            retained_successions=authority.successions_for(targets),
-                            admit=admit,
-                        )
-                    except Exception as exc:  # noqa: BLE001 - the sweep raises its first failure after the rest run
-                        if approvals is not None:
-                            raise
-                        _record_request_error(authority, request.request_id, exc)
-                        if first_error is None:
-                            first_error = exc
-                        continue
-                    try:
-                        authority.complete_request(request.request_id, at=_utc_now() if approval is not None else at)
-                    except Exception as exc:  # noqa: BLE001 - erasure is committed; its receipt is retried
-                        # The irreversible marker and canonical deletion are
-                        # already committed. A receipt-finalization failure is
-                        # retryable housekeeping, not grounds to expose a
-                        # deleted incarnation or wedge every unrelated read.
-                        _record_request_error(authority, request.request_id, exc)
-                        continue
-                    results.append(
-                        ForgetExecutionResult(
-                            request_id=request.request_id,
-                            records_erased=request.record_count,
-                            events_deleted=counts.events_deleted,
-                        )
-                    )
-                    if progress is not None:
-                        progress(len(results), len(approvals))
-            if first_error is not None:
-                if results:
-                    raise ForgetSweepPartialError(
-                        f'{len(results)} due erasure(s) completed before one '
-                        f'failed: {first_error}',
-                        results=results,
-                        cause=first_error,
-                    )
-                raise first_error
-            return results
+            return execution(config, store, authority).run()
     except ErasureAuthorityError as exc:
         raise ForgetError(str(exc)) from exc
-    finally:
-        if owned_store:
-            store.close()
 
 
-def reconcile_erasure_publication(
-    config, *, store: MemoryStore | None = None,
-    store_factory: Callable[[], MemoryStore] | None = None, dependency_view=None,
-) -> int:
-    """Converge durable exclusions and inverses before any candidate is published.
+class _Execution:
+    """Erase one request after another. Each kind of run says which requests, and what a failure means."""
 
-    A restore supplies its unpublished source view. An ordinary live store pins
-    the currently published source generation. Both use the same canonical
-    dependency proof, inverse and erasure writer.
-    """
-    from daecore.memory.correction_dependencies import CorrectionIsolationError, dependency_scope
-    from daecore.memory.exclusion_recovery import converge_exclusions
+    def __init__(self, config, store: MemoryStore, authority: ErasureAuthority) -> None:
+        self.config, self.store, self.authority = config, store, authority
+        self.results: list[ForgetExecutionResult] = []
+
+    def run(self) -> list[ForgetExecutionResult]:
+        if self.owes_recovery():
+            self.before_recovery()
+            _reconcile(self.config, self.store)
+        with self.store._locked():
+            for request, approval in self.selection():
+                self._execute(request, approval)
+        return self.outcome()
+
+    def owes_recovery(self) -> bool:
+        return bool(self.authority.pending_cancellations())
+
+    def _execute(self, request: ForgetRequest, approval) -> None:
+        try:
+            erased = self._erase(request, approval)
+        except Exception as exc:  # noqa: BLE001 - the kind of run decides whether the others still run
+            if not self.continues_after(request, exc):
+                raise
+            return
+        try:
+            self.authority.complete_request(request.request_id, at=self.now())
+        except Exception as exc:  # noqa: BLE001 - erasure is committed; its receipt is retried
+            # The irreversible marker and canonical deletion are
+            # already committed. A receipt-finalization failure is
+            # retryable housekeeping, not grounds to expose a
+            # deleted incarnation or wedge every unrelated read.
+            _record_request_error(self.authority, request.request_id, exc)
+            return
+        self.results.append(ForgetExecutionResult(request_id=request.request_id, records_erased=request.record_count,
+                                                  events_deleted=erased.events_deleted))
+        self.completed()
+
+    def _erase(self, request: ForgetRequest, approval):
+        targets = approval.offer.targets if approval is not None else self.authority.targets(request.request_id)
+        return self.store.database.commit_erasure(
+            {target.record_id: target.incarnation_id for target in targets},
+            retained_successions=self.authority.successions_for(targets),
+            admit=partial(self._admit, request.request_id, targets, approval),
+        )
+
+    def _admit(self, request_id: str, targets, approval, prepared):
+        """Cross the irreversible boundary once the store has prepared this erasure."""
+        observed = dict(prepared.successions)
+        self.before_start()
+        executing, _targets = self.authority.begin_execution(request_id, at=self.now(), successions=observed,
+                                                             approval=approval)
+        if executing.generation is None:
+            raise ForgetError(f'{request_id} has no erasure generation')
+        return self.authority.permission_for(targets, observed, referenced_instances=prepared.referenced_instances)
+
+
+class _DueSweep(_Execution):
+    """Every request whose time has come. A failure is noted on its request, and the others still run."""
+
+    def __init__(self, config, store: MemoryStore, authority: ErasureAuthority, *, at: datetime) -> None:
+        super().__init__(config, store, authority)
+        self.at = at
+        self.first_error: Exception | None = None
+
+    def before_recovery(self) -> None:
+        """A sweep takes what is due when it runs, so it has nothing to check again."""
+
+    def selection(self):
+        return [(request, None) for request in self.authority.due_requests(at=self.at)]
+
+    def now(self) -> datetime:
+        return self.at
+
+    def before_start(self) -> None:
+        """The caller's own admission covers a sweep."""
+
+    def continues_after(self, request: ForgetRequest, exc: Exception) -> bool:
+        _record_request_error(self.authority, request.request_id, exc)
+        if self.first_error is None:
+            self.first_error = exc
+        return True
+
+    def completed(self) -> None:
+        """Nobody watches a sweep."""
+
+    def outcome(self) -> list[ForgetExecutionResult]:
+        if self.first_error is None:
+            return self.results
+        if self.results:
+            raise ForgetSweepPartialError(
+                f'{len(self.results)} due erasure(s) completed before one '
+                f'failed: {self.first_error}',
+                results=self.results,
+                cause=self.first_error,
+            )
+        raise self.first_error
+
+
+class _ApprovedSet(_Execution):
+    """Exactly the requests a person approved. The first failure ends the run."""
+
+    def __init__(self, config, store: MemoryStore, authority: ErasureAuthority, *, approvals,
+                 progress: Callable[[int, int], None]) -> None:
+        super().__init__(config, store, authority)
+        self.approvals, self.progress = approvals, progress
+
+    def owes_recovery(self) -> bool:
+        # This private handle skipped ordinary open-time convergence. Apply
+        # any older sealed exclusions before a new execution advances its floor.
+        pending = super().owes_recovery()
+        return self.authority.generation() > self.store.database.erasure_generation_floor() or pending
+
+    def before_recovery(self) -> None:
+        with self.store._locked():
+            self._require_unchanged_set()
+
+    def selection(self):
+        self._require_unchanged_set()
+        return [(approval.offer.request, approval) for approval in self.approvals]
+
+    def _require_unchanged_set(self) -> None:
+        offers = self.authority.execution_offers()
+        if not _enabled_here(self.store.authority_config) or offers != tuple(a.offer for a in self.approvals):
+            raise ForgetStillPending(len(offers))
+        if self.authority.generation() < self.store.database.erasure_generation_floor():
+            raise ForgetError('the forget ledger is older than the memory store')
+
+    def now(self) -> datetime:
+        return _utc_now()
+
+    def before_start(self) -> None:
+        if not _enabled_here(self.config):
+            raise ForgetStillPending(len(self.approvals))
+
+    def continues_after(self, request: ForgetRequest, exc: Exception) -> bool:
+        return False
+
+    def completed(self) -> None:
+        self.progress(len(self.results), len(self.approvals))
+
+    def outcome(self) -> list[ForgetExecutionResult]:
+        return self.results
+
+
+def _reconcile(config, store: MemoryStore) -> None:
+    """Apply every decision the ledger holds, so the store serves nothing that was forgotten or undone."""
+    from daecore.memory.correction_dependencies import CorrectionIsolationError
     from daecore.memory.publication import exclusive_publication
-    from daecore.time_utils import parse_time
 
-    path = erasure_ledger_path(_home(config))
-    if not file_probe.path_exists(path):
-        if store is not None and store.database.erasure_generation_floor():
+    if not file_probe.path_exists(erasure_ledger_path(_home(config))):
+        if store.database.erasure_generation_floor():
             raise ForgetError('The exclusion authority is missing; restore its protected state before serving content.')
-        return 0
-    owned_store = store is None and store_factory is None
-    if store is None:
-        store = store_factory() if store_factory else _open_store(config)
-    try:
-        with ExitStack() as resources:
-            try:
-                resources.enter_context(exclusive_publication(timeout_seconds=store.lock_wait_seconds()))
-            except TimeoutError as exc:
-                raise CorrectionIsolationError('Content publication is busy; retry exclusion recovery.',
-                                               unavailable=True, retryable=True) from exc
-            with _open_authority(config) as observer:
-                has_cancellations = bool(observer.exclusions().cancellations)
-            # Content publication is held here, so waiting for the index lease would hold up every
-            # save. A busy index still refuses at once, retryably, as it always has.
-            proof = ((dependency_view if dependency_view is not None else dependency_scope(store, wait_for_lease=False))
-                     if has_cancellations else nullcontext((None, None)))
-            source_references, deadline = resources.enter_context(proof)
-            with store._locked(), _open_authority(config) as authority:
-                floor = store.database.erasure_generation_floor()
-                if authority.generation() < floor:
-                    raise ForgetError('The exclusion authority is older than the canonical store; restore its protected state.')
-                if authority.generation() == 0:
-                    return 0
-                exclusions = authority.exclusions()
-                counts = converge_exclusions(store, exclusions, source_references=source_references,
-                                             deadline=deadline, admit=authority.import_exclusions)
-                for identity in authority.pending_cancellations():
-                    decision = authority.exclusions().cancellations[identity]
-                    authority.complete_cancellation(identity, at=max(_utc_now(), parse_time(decision.canceled_at)))
-                return counts.records_deleted
-    finally:
-        if owned_store:
-            store.close()
+        return
+    with ExitStack() as resources:
+        try:
+            resources.enter_context(exclusive_publication(timeout_seconds=store.lock_wait_seconds()))
+        except TimeoutError as exc:
+            raise CorrectionIsolationError('Content publication is busy; retry exclusion recovery.',
+                                           unavailable=True, retryable=True) from exc
+        source_references, deadline = resources.enter_context(_dependency_proof(config, store))
+        with store._locked(), _open_authority(config) as authority:
+            _apply_exclusions(store, authority, source_references, deadline)
+
+
+def _dependency_proof(config, store: MemoryStore):
+    """What cancellations need to know about dependent work, or nothing when there are none."""
+    from daecore.memory.correction_dependencies import dependency_scope
+
+    with _open_authority(config) as observer:
+        has_cancellations = bool(observer.exclusions().cancellations)
+    if not has_cancellations:
+        return nullcontext((None, None))
+    # Content publication is held here, so waiting for the index lease would hold up every
+    # save. A busy index still refuses at once, retryably, as it always has.
+    return dependency_scope(store, wait_for_lease=False)
+
+
+def _apply_exclusions(store: MemoryStore, authority: ErasureAuthority, source_references, deadline) -> None:
+    from daecore.memory.exclusion_recovery import converge_exclusions
+
+    floor = store.database.erasure_generation_floor()
+    if authority.generation() < floor:
+        raise ForgetError('The exclusion authority is older than the canonical store; restore its protected state.')
+    if authority.generation() == 0:
+        return
+    converge_exclusions(store, authority.exclusions(), source_references=source_references, deadline=deadline,
+                        admit=authority.import_exclusions)
+    authority.complete_pending_cancellations()
 
 
 def ensure_erasure_ready(
@@ -624,7 +684,7 @@ def ensure_erasure_ready(
         if forget_watermark(config, now=now)
         else []
     )
-    reconcile_erasure_publication(config, store=store)
+    _reconcile(config, store)
     return results
 
 
@@ -644,7 +704,6 @@ __all__ = [
     'forget_watermark',
     'list_requests',
     'offer_outstanding_forgets',
-    'reconcile_erasure_publication',
     'schedule_forget',
     'undo_forget',
 ]

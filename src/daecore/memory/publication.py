@@ -19,14 +19,17 @@ from daecore.operations.context import current_operation_context
 from daecore.operations.lease import acquire_content_publication_lease
 
 
-def exclusion_generation(home, floor, *, key_config=None, master_key=None, ledger: LedgerReader | None = None):
-    """Require a captured canonical view to have applied all current decisions."""
+def exclusion_generation(home, floor, *, ledger: LedgerReader | None = None, **key):
+    """Require a captured canonical view to have applied all current decisions.
+
+    ``key`` is the ``key_config`` or the ``master_key`` that opens the exclusion authority.
+    """
     if not file_probe.path_exists(erasure_ledger_path(home)):
         if floor:
             raise RuntimeError('exclusion authority is missing')
         return 0
-    with (ledger.read(home, key_config=key_config) if ledger is not None else
-          ErasureAuthority.open(home, key_config=key_config, master_key=master_key, read_only=True)) as authority:
+    opened = ledger.read(home, **key) if ledger is not None else ErasureAuthority.open(home, read_only=True, **key)
+    with opened as authority:
         if authority.pending_cancellations():
             raise RuntimeError('cancellation recovery is pending')
         generation = authority.generation()
@@ -96,14 +99,12 @@ def _coordinated(*, exclusive, timeout_seconds=5.0):
 def preparation_scope(config, store):
     frozen = read_posture.current()
     observed = store.database.erasure_generation_floor() if store is not None else 0
-    if frozen is not None or store is None:
-        # Snapshot SQL belongs to its worker; FrozenReads owns its live proof.
-        def floor():
-            return observed
+    if store is not None and frozen is None:
+        floor, ledger = store.database.publication_generation_floor, store.database.ledger
     else:
-        floor = store.database.publication_generation_floor
+        # Snapshot SQL belongs to its worker; FrozenReads owns its live proof.
+        floor, ledger = (lambda: observed), None
     home = daecore_home_for(config).resolve()
-    ledger = store.database.ledger if frozen is None and store is not None else None
     stamp = PublicationStamp(config, home, _generation(config, home, floor, ledger), floor,
                              frozen.check_response if frozen is not None else None, ledger)
     context = current_operation_context()
