@@ -1,6 +1,7 @@
 """Watch for orphaned connections and readiness checks that stall a host."""
 from __future__ import annotations
 
+import socket
 import subprocess
 import sys
 import time
@@ -135,3 +136,13 @@ def test_failed_readiness_is_diagnostic_and_does_not_block_initialize(relay):
                 time.sleep(0.05)
             assert host.call('ping', 2) == result(2, {})
         assert relay.diagnostics.count('fixture failure') == 1
+
+
+def test_a_port_that_another_program_holds_is_named_in_the_log(relay, monkeypatch):
+    """The relay itself sees an open port and stays quiet, so its startup helper has to give the reason."""
+    with socket.create_server(('127.0.0.1', 0)) as taken:
+        address = f'127.0.0.1:{taken.getsockname()[1]}'
+        monkeypatch.setenv('DAECORE_DAEMON_PORT', address.rpartition(':')[2])
+        with relay.connect() as host:
+            assert 'serverInfo' in host.call('initialize', 1)['result']
+    assert relay.diagnostics.count(f'what answers at {address} did not prove that it is this Daecore') == 1

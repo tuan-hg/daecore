@@ -6136,6 +6136,12 @@ def _spawn_turn(
         else:
             now = time.monotonic()
             grace_ends = now + _OCCUPIED_GRACE_SEC if grace_ends is None else grace_ends
+            if now >= grace_ends:
+                # The Rust relay sees an open port here, so it reports nothing itself.
+                stderr_note(
+                    f"daecore relay: Daecore cannot start, because what answers at {host}:{port} did not prove "
+                    "that it is this Daecore; run `daecore restart` to see the fix.", bounded=True,
+                )
             if now >= min(grace_ends, deadline):
                 return "occupied"
         _pause(deadline)
@@ -6151,7 +6157,13 @@ def _turn_before_asking_the_port() -> str | None:
         # journals. Elect a leader so the package-backed ``serve`` child
         # can run the one recovery coordinator before daemon startup.
         owner = _native_lifecycle_spawn_refusal()
-        return "lead" if owner is None else _refused(owner)
+        if owner is not None:
+            return _refused(owner)
+        stderr_note(
+            "daecore relay: Daecore first finishes an interrupted update or restore, then starts; "
+            "run `daecore restart` if its tools do not appear.", bounded=True,
+        )
+        return "lead"
     switch = native_lifecycle_state()
     if switch != "enabled":
         notice = TURNED_OFF_NOTICE if switch == "disabled" else STAYS_OFF_NOTICE

@@ -55,6 +55,7 @@ def _no_listener(relay, monkeypatch):
 def test_native_maintenance_delegates_recovery_to_package_serve(
     relay,
     monkeypatch,
+    capsys,
 ):
     _interrupted_update(relay)
     monkeypatch.setattr(
@@ -64,9 +65,13 @@ def test_native_maintenance_delegates_recovery_to_package_serve(
     )
 
     assert relay._spawn_turn(LOOPBACK, 7424, deadline=time.monotonic() + 1) == "lead"
+    # The recovery can take longer than an agent app waits for its tools.
+    assert capsys.readouterr().err == (
+        "daecore relay: Daecore first finishes an interrupted update or restore, then starts; "
+        "run `daecore restart` if its tools do not appear.\n")
 
 
-def test_a_listener_without_identity_is_never_started_into(relay, monkeypatch):
+def test_a_listener_without_identity_is_never_started_into(relay, monkeypatch, capsys):
     """Settlement already ran for the elected caller; whatever still listens
     unidentified is no start's to replace, and a new `serve` could not bind."""
     monkeypatch.setattr(relay, "read_daemon_health", lambda *_: None)
@@ -78,7 +83,21 @@ def test_a_listener_without_identity_is_never_started_into(relay, monkeypatch):
     )
 
     assert relay._spawn_turn(LOOPBACK, 7424, deadline=time.monotonic() + 5) == "occupied"
+    capsys.readouterr()
     assert relay.maybe_spawn_daemon(LOOPBACK, 7424, timeout=5.0) is False
+    # The Rust program sees a port that answers and says nothing itself.
+    assert capsys.readouterr().err == (
+        "daecore relay: Daecore cannot start, because what answers at 127.0.0.1:7424 did not prove "
+        "that it is this Daecore; run `daecore restart` to see the fix.\n")
+
+
+def test_a_listener_is_not_judged_before_its_time_is_up(relay, monkeypatch, capsys):
+    """A Daecore that has just started can still prove itself after this caller stops waiting."""
+    monkeypatch.setattr(relay, "read_daemon_health", lambda *_: None)
+    monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
+
+    assert relay._spawn_turn(LOOPBACK, 7424, deadline=time.monotonic() + 0.2) == "occupied"
+    assert capsys.readouterr().err == ""
 
 
 def test_a_listener_that_proves_its_identity_within_the_grace_is_adopted(relay, monkeypatch):
