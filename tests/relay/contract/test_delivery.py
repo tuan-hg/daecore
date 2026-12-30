@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from daecore.relay_support import identity
 from daecore.relay_support.protocol import maintenance_refusal, unauthenticated_jsonrpc_error
 from tests.relay.contract._peer import serving
 from tests.relay.contract._process import result
@@ -33,6 +34,28 @@ def test_lost_result_is_uncertain_and_never_repeats_a_tool(relay, name):
             assert host.call('tools/call', 'next', name=name) == result('next', {'echo': 'next'})
         assert deliveries == ['once', 'next']
         assert 'withhold-me' not in relay.diagnostics
+
+
+@pytest.mark.parametrize('meanwhile', ['turned off', 'replaced'])
+def test_only_a_call_that_never_left_is_told_that_daecore_is_gone(relay, meanwhile):
+    taken = []
+
+    def lose_the_reply(handler, frame):
+        if frame['method'] == 'tools/call':
+            taken.append(frame['id'])
+            if meanwhile == 'turned off':
+                identity.user_sentinel_path(relay.home).write_bytes(b'{}')
+            return _drop(handler)
+        return bool(taken) and handler.reply(b'', status=404)
+
+    with serving(relay) as peer, relay.connect(url=peer.url) as host:
+        peer.respond = lose_the_reply
+        lost = host.call('tools/call', 'lost', name='remember')['error']
+        refused = host.call('tools/call', 'refused', name='remember')['error']
+    assert taken == ['lost']
+    assert lost['code'] == -32000
+    assert 'may not have run; retry it' in lost['message']
+    assert ('daecore enable' if meanwhile == 'turned off' else 'daecore restart') in refused['message']
 
 
 def test_protocol_read_replays_once_after_rediscovery(relay):

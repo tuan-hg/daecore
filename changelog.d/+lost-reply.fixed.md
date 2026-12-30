@@ -1,0 +1,1 @@
+Fixed an agent's call, such as a save, looking refused when Daecore was turned off before the reply arrived. The call may have worked, so the agent now hears that no answer came and that it should retry.

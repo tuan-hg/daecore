@@ -69,6 +69,13 @@ struct Undelivered {
     peer: Peer,
     may_have_run: bool,
 }
+impl Undelivered {
+    /// The answer to a call that may have run. It holds whatever the service has
+    /// become since, because the host would take any other for a call that never left.
+    fn answer(&self, id: &Value) -> Option<Vec<Value>> {
+        self.may_have_run.then(|| vec![retry(id, true)])
+    }
+}
 #[derive(Default)]
 struct Connection {
     generation: Option<Value>,
@@ -260,7 +267,7 @@ impl Pump {
                 break;
             }
         }
-        None
+        sent?.answer(&req.frame["id"])
     }
 
     /// Try once to answer. `sent` carries a failed delivery into the next attempt.
@@ -270,7 +277,11 @@ impl Pump {
             .launch
             .console
             .then(|| self.continuity.lock().unwrap().sequence);
-        let (peer, discovery) = match self.attach(req, sent.as_ref().map(|sent| &sent.peer)) {
+        let attached = self.attach(req, sent.as_ref().map(|sent| &sent.peer));
+        if let Some(answers) = sent.as_ref().and_then(|sent| sent.answer(id)) {
+            return Ok(answers);
+        }
+        let (peer, discovery) = match attached {
             Err(Fault::Missing) => {
                 return Ok(vec![unsupported(
                     id,
@@ -279,9 +290,6 @@ impl Pump {
             }
             attached => attached?,
         };
-        if sent.as_ref().is_some_and(|sent| sent.may_have_run) {
-            return Ok(vec![retry(id, true)]);
-        }
         if let Some(answer) = settled(&req.frame, &discovery) {
             return Ok(vec![answer]);
         }
