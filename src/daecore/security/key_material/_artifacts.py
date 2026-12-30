@@ -42,7 +42,7 @@ def encrypted_artifacts_present_for_config(config, *, home: Path | None = None) 
 
 def content_present(home: Path, config=None) -> bool:
     """Whether content ciphertext exists, excluding provider material itself."""
-    return _content_in(home) or _index_present(config) or _catalog_present(config)
+    return _content_in(home) or _index_present(config)
 
 
 def _content_in(home: Path) -> bool:
@@ -67,7 +67,7 @@ def _index_present(config) -> bool:
     index_path = getattr(config, 'index_path', None)
     if index_path is None:
         return False
-    from daecore.storage.index.pointer import pointer_path
+    from daecore.storage.index.pointer import catalog_paths, pointer_path
 
     base = Path(index_path)
     try:
@@ -75,19 +75,8 @@ def _index_present(config) -> bool:
             file_probe.path_exists(base)
             or file_probe.path_exists(pointer_path(base))
             or any(file_probe.path_glob(base.parent, base.name + '.gen-*'))
+            or any(file_probe.path_is_file(path) for path in catalog_paths(base))
         )
-    except OSError:
-        return True
-
-
-def _catalog_present(config) -> bool:
-    index_path = getattr(config, 'index_path', None)
-    if index_path is None:
-        return False
-    from daecore.storage.index.pointer import catalog_paths
-
-    try:
-        return any(file_probe.path_is_file(path) for path in catalog_paths(Path(index_path)))
     except OSError:
         return True
 
@@ -100,8 +89,12 @@ def witnesses(home: Path, config=None) -> list[tuple[Path, str]]:
     found: dict[str, tuple[Path, str]] = {}
     for path, family in _sealed_files(home, config):
         with _inspecting(f'cannot inspect encrypted key witness {path}'):
-            if file_probe.path_is_file(path) and path.stat().st_size > 0:
-                found.setdefault(str(path.resolve(strict=False)), (path, family))
+            try:
+                if file_probe.path_is_file(path) and path.stat().st_size > 0:
+                    found.setdefault(str(path.resolve(strict=False)), (path, family))
+            except FileNotFoundError:
+                if family != INDEX:
+                    raise  # A new index replaces the old files at any time. Nothing else may disappear.
     return list(found.values())
 
 

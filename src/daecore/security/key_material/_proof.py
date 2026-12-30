@@ -25,7 +25,10 @@ from daecore.security.key_material._derivation import (
     derive_project_key,
     derive_transfer_key,
 )
-from daecore.security.key_material._errors import KeyMaterialUnavailableError
+from daecore.security.key_material._errors import (
+    KeyMaterialBusyError,
+    KeyMaterialUnavailableError,
+)
 
 _LOG = logging.getLogger(__name__)
 _FAMILY_KEYS = {
@@ -54,10 +57,7 @@ def proves_ciphertext(home: Path, candidate: bytes, config=None, *, deadline: fl
         # A sealed provider artifact is material, not a proof witness. It is
         # safe by itself. Unknown or uninspectable content ciphertext is not.
         return not content_present(home, config)
-    try:
-        fingerprint = _fingerprint(home, candidate, found)
-    except OSError:
-        return False
+    fingerprint = _fingerprint(home, candidate, found)
     with _proof_lock:
         if fingerprint in _proved:
             return True
@@ -72,34 +72,52 @@ def _fingerprint(home: Path, candidate: bytes, found: list[tuple[Path, str]]) ->
     """The files and the candidate that one verdict is about, without keeping the candidate."""
     stamps: list[tuple[str, int, int]] = []
     for path, _family in found:
-        seen = path.stat()
-        stamps.append((str(path.resolve(strict=False)), seen.st_size, seen.st_mtime_ns))
+        try:
+            seen = path.stat()
+        except OSError:
+            stamps.append((str(path), -1, -1))  # It disappeared since it was listed. Opening it decides nothing.
+        else:
+            stamps.append((str(path.resolve(strict=False)), seen.st_size, seen.st_mtime_ns))
     digest = hashlib.sha256(bytes(candidate) + repr(stamps).encode('utf-8', errors='surrogateescape'))
     return str(home), digest.hexdigest()
 
 
 def _any_opens(home: Path, candidate: bytes, found: list[tuple[Path, str]], deadline: float | None) -> bool:
+    _require_driver()
+    unavailable: tuple[Path, BaseException] | None = None
+    for path, family in found:
+        if deadline is not None and time.monotonic() >= deadline:
+            unavailable = path, TimeoutError('key witness observation budget exhausted')
+            break
+        opened, trouble = _opens(home, path, family, candidate, deadline)
+        if opened:
+            return True
+        if trouble is not None:
+            unavailable = path, trouble
+    if unavailable is not None:
+        raise _busy(unavailable[0]) from unavailable[1]
+    return False
+
+
+def _require_driver() -> None:
     from daecore.storage.database import EncryptedDbUnavailable, require_storage_driver
 
     try:
         require_storage_driver()
     except EncryptedDbUnavailable as exc:
         raise KeyMaterialUnavailableError(str(exc)) from exc
-    unavailable: BaseException | None = None
-    for path, family in found:
-        if deadline is not None and time.monotonic() >= deadline:
-            unavailable = TimeoutError('key witness observation budget exhausted')
-            break
-        opened, trouble = _opens(home, path, family, candidate, deadline)
-        if opened:
-            return True
-        unavailable = trouble or unavailable
-    if unavailable is not None:
-        raise KeyMaterialUnavailableError(
-            f'key verification could not access retained ciphertext ({exception_text.error_kind(unavailable)}); '
-            'retry when its owner is idle'
-        ) from unavailable
-    return False
+
+
+def _busy(path: Path) -> KeyMaterialBusyError:
+    return KeyMaterialBusyError(f'{path} cannot be read right now, perhaps because another program uses it; try again')
+
+
+def _not_readable_now(exc: BaseException) -> bool:
+    """Whether an open failed because of another program or this computer, so that it says nothing about the key."""
+    from daecore.storage.database import is_database_interruption
+    from daecore.storage.integrity import is_machine_fault
+
+    return isinstance(exc, OSError) or is_database_interruption(exc) or is_machine_fault(exc)
 
 
 def _opens(
@@ -109,7 +127,7 @@ def _opens(
     from daecore._exclusive_lock import LockHeldError
     from daecore.operation_files.results import WorkError
     from daecore.operation_files.work_area import WorkArea
-    from daecore.storage.database import is_database_interruption, open_encrypted_db
+    from daecore.storage.database import open_encrypted_db
 
     lease = WorkArea(home).read_payload(path.parent.parent, witness=True) if family == TRANSFER else nullcontext()
     opened, trouble = False, None
@@ -118,7 +136,7 @@ def _opens(
             try:
                 connection = open_encrypted_db(path, _key_for(candidate, family), mode='recovery-ro', deadline=deadline)
             except Exception as exc:  # noqa: BLE001 — a torn witness may open for nobody
-                if isinstance(exc, TimeoutError) or is_database_interruption(exc):
+                if _not_readable_now(exc):
                     trouble = exc
             else:
                 opened = True
@@ -144,15 +162,20 @@ def validate_master(master_key: bytes, config=None, *, home: Path | None = None)
     """
     from daecore.storage.database import open_encrypted_db
 
-    try:
-        for path, family in witnesses(home_root(home), config):
+    found = witnesses(home_root(home), config)
+    if found:
+        _require_driver()
+    for path, family in found:
+        try:
             open_encrypted_db(path, _key_for(master_key, family), mode='recovery-ro').close()
-    except KeyMaterialUnavailableError:
-        raise
-    except Exception as exc:
-        raise KeyMaterialUnavailableError(
-            'an existing encrypted content artifact rejected the resolved '
-            f'master key ({exception_text.reason(exc)}); starting without the '
-            'content plane. Check the configured key provider and encrypted '
-            'artifacts, then run `daecore doctor`.'
-        ) from exc
+        except Exception as exc:
+            raise (_busy(path) if _not_readable_now(exc) else _rejected(exc)) from exc
+
+
+def _rejected(exc: Exception) -> KeyMaterialUnavailableError:
+    return KeyMaterialUnavailableError(
+        'an existing encrypted content artifact rejected the resolved '
+        f'master key ({exception_text.reason(exc)}); starting without the '
+        'content plane. Check the configured key provider and encrypted '
+        'artifacts, then run `daecore doctor`.'
+    )

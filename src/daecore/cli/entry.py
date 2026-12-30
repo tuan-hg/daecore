@@ -8,12 +8,7 @@ from daecore import envconf
 
 
 def _render_operation_refusal(refusal, term, *, debug: bool) -> None:
-    """Translate control-plane fields into useful operator language.
-
-    The complete structured refusal is already recorded by operation tracing.
-    Normal CLI output leads with what happened and what the operator can do;
-    ``--debug`` additionally exposes the transport-neutral fields.
-    """
+    """Say what happened and what the person can do. ``--debug`` adds the refusal's own fields."""
     path = None
     if refusal.code == 'operation.admission_busy':
         title = 'Daecore is temporarily busy'
@@ -58,6 +53,24 @@ def _render_operation_refusal(refusal, term, *, debug: bool) -> None:
             detail=json.dumps(refusal.as_dict(), sort_keys=True),
             stream=sys.stderr,
         )
+
+
+def _render_key_problem(exc: BaseException, term) -> None:
+    from daecore.security.key_material import KeyMaterialBusyError
+
+    busy = exc
+    while busy is not None and not isinstance(busy, KeyMaterialBusyError):
+        busy = busy.__cause__
+    if busy is not None:
+        term.step('fail', 'Daecore cannot read its encrypted files yet', detail=str(busy), stream=sys.stderr)
+        return
+    term.step(
+        'fail',
+        'Store locked: master key unavailable',
+        detail=f'{exc}; check the OS keychain, then run `daecore doctor`',
+        stream=sys.stderr,
+    )
+    term.fix_hint('daecore doctor', stream=sys.stderr)
 
 
 def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -> bool:
@@ -120,13 +133,7 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
         | KeyMaterialUnavailableError
         | StoreLockedError,
     ):
-        term.step(
-            'fail',
-            'Store locked: master key unavailable',
-            detail=f'{exc}; check the OS keychain, then run `daecore doctor`',
-            stream=sys.stderr,
-        )
-        term.fix_hint('daecore doctor', stream=sys.stderr)
+        _render_key_problem(exc, term)
     elif isinstance(exc, GenerationCandidateExistsError):
         term.step(
             'fail', 'Unfinished index build needs attention',
@@ -190,14 +197,9 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
 
 
 def main():
-    """CLI entry: the global exception boundary around dispatch.
+    """Run one command. No raw traceback reaches the person without ``--debug``, and Ctrl-C exits with 130.
 
-    A raw traceback reaching an operator is a defect: unexpected exceptions
-    render one crash frame (type + message + log pointer) with the full
-    traceback available under ``--debug``; Ctrl-C
-    renders ``‒ Cancelled`` with the command's time and exits 130.
-    ``SystemExit`` passes through — argparse usage errors (2) and verb return
-    codes own their meaning.
+    ``SystemExit`` passes through, because usage errors and commands own their exit codes.
     """
     from daecore.relay_support.environment import SCREEN_HANDOFF, capture_handoffs, handoff_value
 
@@ -205,8 +207,7 @@ def main():
     from daecore.relay_support.home_location import daecore_home
     from daecore.relay_support.home_rename import finish_interrupted_rename
 
-    # A move that stopped between renaming the home and recording it is finished before anything
-    # looks for the home; the launcher does the same, and a run from a source checkout has none.
+    # A move that stopped between renaming the home and recording it is finished before anything looks for the home.
     # A location record that cannot be read is left for the command to report.
     with contextlib.suppress(OSError, ValueError):
         finish_interrupted_rename(daecore_home())
@@ -231,10 +232,7 @@ def main():
             rc = _dispatch()
         except KeyboardInterrupt as exc:
             if not term.consume_interrupt_receipt():
-                # A bare Ctrl-C carries no message; a BuildCancelled (cooperative
-                # cancellation at a durable batch boundary) carries its state
-                # guarantee — "candidate remains resumable" — which the operator
-                # must see to know a rerun continues instead of restarting.
+                # A cancelled build says here that a rerun continues it. A bare Ctrl-C has no message.
                 term.cancelled(str(exc), stream=sys.stderr)
             rc = exit_codes.INTERRUPTED
         except SystemExit:

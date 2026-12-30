@@ -34,7 +34,10 @@ from daecore.security.key_material._derivation import (
     derive_telemetry_key,
     derive_transfer_key,
 )
-from daecore.security.key_material._errors import KeyMaterialUnavailableError
+from daecore.security.key_material._errors import (
+    KeyMaterialBusyError,
+    KeyMaterialUnavailableError,
+)
 from daecore.security.key_material._proof import validate_master
 from daecore.security.key_material._records import (
     HomeIdentityError,
@@ -62,6 +65,7 @@ __all__ = [
     'KeyDeletionOutcome',
     'KeyDeletionPlan',
     'KeyDeletionTarget',
+    'KeyMaterialBusyError',
     'KeyMaterialUnavailableError',
     'MasterKey',
     'ProviderId',

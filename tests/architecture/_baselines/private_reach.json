@@ -125,6 +125,7 @@
   "_dpapi",
   "_machine",
   "_os_keychain",
+  "_proof",
   "_records",
   "_registry"
  ],

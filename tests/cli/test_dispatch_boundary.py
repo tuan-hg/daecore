@@ -523,6 +523,25 @@ def test_memory_handlers_render_encrypted_keystore_unavailable_as_designed_failu
     assert 'fix: daecore doctor' in err
     assert 'unexpected error' not in err
     assert 'Traceback' not in err
+
+
+def test_a_file_in_use_is_not_reported_as_a_key_problem(crash_home, monkeypatch, capsys):
+    import daecore.memory.store as memory_store
+    from daecore.memory.store import EcsRequiredButUnavailableError
+    from daecore.security.key_material import KeyMaterialBusyError
+
+    def _refuse(_config, **_kwargs):
+        raise EcsRequiredButUnavailableError('its key cannot be resolved') from KeyMaterialBusyError('store.enc is in use; try again')
+
+    monkeypatch.setattr(memory_store, 'MemoryStore', _refuse)
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'remember', 'durable fact'])
+    with pytest.raises(SystemExit) as exc:
+        cli_entry.main()
+
+    err = capsys.readouterr().err
+    assert exc.value.code == 1
+    assert 'cannot read its encrypted files yet' in err and 'store.enc is in use; try again' in err
+    assert 'keychain' not in err and 'master key' not in err
     assert not (crash_home / 'cli-crash.log').exists()
 
 

@@ -1,0 +1,1 @@
+Fixed Daecore calling the right encryption key wrong while another program, such as a backup tool, held one of its files. When it starts, it now waits a few seconds for the file. Commands name the file and say to try again.

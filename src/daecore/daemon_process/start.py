@@ -7,6 +7,7 @@ watcher and the shutdown routine, imports the serving side only inside the funct
 from __future__ import annotations
 
 import sys
+import time
 
 import daecore
 from daecore import config as configuration
@@ -20,6 +21,9 @@ from daecore.security import key_material
 from daecore.security.key_material import validate_master
 from daecore.storage.database import read_virtualization_ack
 from daecore.term import diagnostic_text
+
+# How long a file that another program holds may keep Daecore from checking its key.
+KEY_FILES_BUSY_SEC = 5.0
 
 
 def _invalid_boolean_environment() -> str | None:
@@ -51,12 +55,7 @@ def _start_noncritical_daemon_services(
     master_key,
     stop_event,
 ) -> None:
-    """Construct daemon housekeeping only after the listener is published.
-
-    Scheduler replay and assurance assembly can touch disk and model-cache
-    state. They are useful background services, not prerequisites for health,
-    attachment, or recall readiness, so none may delay the demand-start bind.
-    """
+    """Start the housekeeping once the listener is published. It reads disk and models, so it must not delay the bind."""
 
     if stop_event.is_set():
         return
@@ -120,10 +119,9 @@ def _launch_noncritical_daemon_services(**kwargs):
 
 
 class DaemonStartup:
-    """Own one process startup, publication worker and transport cleanup.
+    """One start of the process: its admission, its published credentials and their stop signals.
 
-    ServingContext still owns models, stores and request workers. This owner
-    keeps process admission, credential publication and their stop signals together.
+    ServingContext owns the models, stores and request workers.
     """
 
     def __init__(self, host, port, pidfile, startup_lease):
@@ -231,13 +229,34 @@ class DaemonStartup:
                         detail=posture_report.concerns,
                     )
 
+    def _proven_key(self):
+        """This home's key, once its files confirm it. A file that another program holds gets a moment to come free."""
+        from daecore.security.key_material import KeyMaterialBusyError
+
+        deadline = time.monotonic() + KEY_FILES_BUSY_SEC
+        while True:
+            try:
+                master = key_material.bootstrap_master(config=self.config).key
+                validate_master(master, self.config)
+                return master
+            except KeyMaterialBusyError:
+                if time.monotonic() >= deadline:
+                    raise
+            time.sleep(0.25)
+
     def _bootstrap_key(self):
         from daecore.security import lock_state as _lock_state
-        from daecore.security.key_material import KeyMaterialUnavailableError
+        from daecore.security.key_material import (
+            KeyMaterialBusyError,
+            KeyMaterialUnavailableError,
+        )
         _lock_state.clear_locked()
         try:
-            self.master_key = key_material.bootstrap_master(config=self.config).key
-            validate_master(self.master_key, self.config)
+            self.master_key = self._proven_key()
+        except KeyMaterialBusyError as exc:
+            # Locked mode would last until a restart. The next request starts Daecore again and may find the file free.
+            daemon_note('fail', 'Daecore cannot read its encrypted files yet', detail=str(exc))
+            raise SystemExit(exit_codes.FAILED) from None
         except KeyMaterialUnavailableError as exc:
             from daecore.security.key_material import (
                 encrypted_artifacts_present_for_config,
@@ -377,9 +396,7 @@ class DaemonStartup:
         )
         self.attachments.install_attach_token(self.attach_token)
 
-        # Bind the actual pidfile for transport-side state transitions:
-        # a `--pidfile` override must carry the draining/running states
-        # too, not just the initial publication.
+        # A `--pidfile` override must carry the later draining and running states too.
         from daecore.server import maintenance as server_maintenance
 
         server_maintenance.set_pidfile_path(self.pidfile, readers=self.readers)
@@ -407,12 +424,8 @@ class DaemonStartup:
             baseline_doc=self.authority_doc,
             listener_failed=self.listener_failed,
         )
-        # Pidfile is written inside a startup thread that polls until the port is
-        # actually bound. This ensures the launcher never reads a pidfile pointing
-        # at a daemon that hasn't finished booting — process control's
-        # `daemon_trusted` only succeeds after the port is live.
-        # `config` records the stable installation authority path — the
-        # singleton-attach key both this daemon and the launcher compare.
+        # A thread writes the pidfile once the port is bound, so the launcher never reads one of a daemon that is
+        # still starting. `config` is the installation's path, which this daemon and the launcher compare.
         _config_path = watch.effective_config_identity()
         _runtime_python = _os.environ.get('__PYVENV_LAUNCHER__') or sys.executable
         from daecore.daemon.pidfile import running_record
@@ -514,13 +527,9 @@ class DaemonStartup:
             )
         else:
             published = True
-            # Startup is confirmed. This private channel must
-            # not follow background children or be written by
-            # the entrypoint's failure fallback at shutdown.
+            # The start is confirmed, so neither a child nor the shutdown may still write to this channel.
             relinquish_spawn_outcome()
-            # A drain requested before publication (an early
-            # /admin/replace or maintenance quiesce) must not
-            # be erased by this later 'running' write.
+            # This write of 'running' must not erase a drain that was requested before it.
             try:
                 from daecore.daemon.drain import get_controller
                 from daecore.daemon.pidfile import (
@@ -560,10 +569,7 @@ class DaemonStartup:
                 force_nonresident=not published,
             )
         except RuntimeError as exc:
-            # The listener is already live, so abandoning this
-            # worker would leave no owner for lease expiry or the
-            # final-detach grace. Reuse the pidfile-publication
-            # thread as the evaluator; it needs no new resource.
+            # The listener is live, and something must end expired leases. This thread takes the job over.
             daemon_note(
                 'warn', 'lifetime evaluator thread unavailable',
                 detail=f'{exc}; supervising on the startup worker',
@@ -591,11 +597,9 @@ class DaemonStartup:
 
 
 def _daemon_listener_owned(host: str, port: int, *, expected_pid: int, certificate: str) -> bool:
-    """True only when the live Daecore health endpoint names this process.
+    """Whether Daecore's health route answers with this process id.
 
-    A TCP connect is not listener ownership: another process can bind between
-    singleton preflight and uvicorn startup. Pidfile publication therefore
-    waits for the actual `/health` route and binds it to this process PID.
+    An open port proves nothing: another process can take it between the first check and the bind.
     """
     import http.client
     import json

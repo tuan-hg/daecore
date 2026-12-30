@@ -112,7 +112,7 @@ def test_import_job_reader_contention_reports_unavailable_and_can_retry(isolated
         job.record_verified(operation_id='b' * 32, journal_id='c' * 32, journal_sha256='d' * 64,
                             result=empty_verified_result(job))
     with acquire_lease(group / '.lease.lock', exclusive=True, create=False):
-        with pytest.raises(km.KeyMaterialUnavailableError, match='could not access retained ciphertext'):
+        with pytest.raises(km.KeyMaterialUnavailableError, match='cannot be read right now'):
             km.resolve_master()
     assert km.resolve_master().key == master.key
     assert len(keychain_only.writes) == writes
