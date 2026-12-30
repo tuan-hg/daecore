@@ -31,14 +31,14 @@ from daecore.read_vocabulary import (
 from daecore.server.reads.dating import DATE_DIMENSIONS, DateBuckets
 from daecore.storage.index.text_match import TextMatcher
 
-from ._exact_population import (
+from ._population import (
     MemoryColumns,
     MemoryPopulation,
     matched_note,
     stored_body,
     stored_notes,
 )
-from ._exact_types import IncompleteCount, check_deadline
+from ._types import IncompleteCount, check_deadline
 
 
 class _MemoryFactProjection:

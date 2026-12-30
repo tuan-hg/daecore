@@ -117,7 +117,7 @@ def test_totals_count_the_listed_population_as_fetch_stats_does(population, filt
 
 
 def test_totals_out_of_time_say_why_and_give_no_number(population, monkeypatch):
-    import daecore.server.reads._exact_statistics as statistics
+    import daecore.server.reads.exact._statistics as statistics
     from tests._helpers.replies import rendered
 
     now = [0.0]
@@ -135,7 +135,7 @@ def test_totals_out_of_time_say_why_and_give_no_number(population, monkeypatch):
 
 
 def test_later_pages_carry_the_first_pages_totals_instead_of_counting_again(population, monkeypatch):
-    import daecore.server.reads._exact_statistics as statistics
+    import daecore.server.reads.exact._statistics as statistics
 
     for index in range(PAGE_SIZE):
         _call(population.tools['remember'], content=f'filler record number {index}', model='claude-test', ctx=None)

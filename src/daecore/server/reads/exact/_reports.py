@@ -20,7 +20,7 @@ from daecore.read_vocabulary import bucket as number_bucket
 from daecore.request_deadline import check_read_budget
 from daecore.server.reads.dating import DATE_DIMENSIONS, DateBuckets
 
-from ._exact_types import _CONTRIBUTOR_DIMENSIONS
+from ._types import _CONTRIBUTOR_DIMENSIONS
 
 # A memory fact's kind, as the id prefix agents see.
 _FACT_PREFIXES = {'owned': 'mem_', 'imported': 'imp_'}

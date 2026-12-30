@@ -16,8 +16,8 @@ from daecore.memory.records.origin_rights import recorded_time
 from daecore.request_deadline import check_read_budget
 from daecore.server.reads.attribution import read_creators
 
-from ._exact_documents import document_match, document_rows, documents_holding
-from ._exact_population import (
+from ._documents import document_match, document_rows, documents_holding
+from ._population import (
     MemoryColumns,
     MemoryPopulation,
     corpus_rows,
@@ -25,7 +25,7 @@ from ._exact_population import (
     number_position,
     passage_body,
 )
-from ._exact_types import Creator, ExactMatch, Omission, Position, RecordFacts
+from ._types import Creator, ExactMatch, Omission, Position, RecordFacts
 
 
 class MemoryLane:

@@ -27,9 +27,9 @@ from daecore.storage.index.link_view import IndexLinkView
 from daecore.storage.index.search_atoms import document_timeline_sql
 from daecore.time_utils import UTC_CALENDAR, Calendar
 
-from . import _exact_reports as reports
-from ._exact_population import recorded_clauses
-from ._exact_types import ExactMatch, Position, RecordFacts
+from . import _reports as reports
+from ._population import recorded_clauses
+from ._types import ExactMatch, Position, RecordFacts
 
 # What a document says of itself for each grouping, over the relation ``d``; every other fact is one it cannot carry.
 _GROUP_SQL = {'id_prefix': f"'{DOCUMENT}'", 'state': "'current'", 'origin_workspace': 'd.workspace_id',

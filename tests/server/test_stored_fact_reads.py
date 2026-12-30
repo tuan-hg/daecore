@@ -142,13 +142,13 @@ def test_a_range_of_dates_reads_the_same_by_lookup_and_from_the_facts(many, inde
 
     # An index smaller than the sample is quick to read either way, and looks its passages up.
     for sample in (400, 40):
-        monkeypatch.setattr('daecore.server.reads._exact_population._DATE_SAMPLE', sample)
+        monkeypatch.setattr('daecore.server.reads.exact._population._DATE_SAMPLE', sample)
         listed = _walk({'where': {'id_prefix': ['corp_'], **where}, 'order': 'oldest_first'}, deps, per_page=5)
         assert [item['id'] for item in listed] == [ident for _, ident in chosen]
         assert counted(where) == (len(chosen), [len(chosen)], sample == 40)
     assert counted({'recorded_from': '2020-01-01', 'recorded_to': '2020-12-31'}) == (0, [], False)
     # Removed passages leave their row numbers behind, so most of a sample can meet nothing.
-    monkeypatch.setattr('daecore.server.reads._exact_population._DATE_SAMPLE', 400)
+    monkeypatch.setattr('daecore.server.reads.exact._population._DATE_SAMPLE', 400)
     with closing(connections.open_db(searcher.resolved_db_path)) as conn:
         conn.execute('UPDATE chunks SET rowid = rowid + 3000')
         conn.commit()

@@ -10,7 +10,7 @@ from daecore.request_deadline import ReadBudgetExceeded
 from daecore.server.reads.pagination import encode_cursor
 from daecore.storage.index.text_match import MatchSpan
 
-from ._exact_request import Request
+from ._request import Request
 
 # The contributor dimensions keep one retained event's client, model and action together.
 _CONTRIBUTOR_DIMENSIONS = frozenset({'contributor_client', 'contributor_model', 'contributor_action'})

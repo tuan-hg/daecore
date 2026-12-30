@@ -374,6 +374,7 @@ PUBLIC_MODULES = {
         'daecore.storage.native',
     }),
     'daecore.storage.database': frozenset({'daecore.storage.database'}),
+    'daecore.server.reads.exact': frozenset({'daecore.server.reads.exact'}),
 }
 # Package -> the internals its tests and the eval harness may also reach.
 TEST_INTERNALS = {
@@ -411,6 +412,12 @@ TEST_IMPORTERS = ('tests/', 'eval/')
 # Internal module -> the implementation tests that may reach it, each with the hardware or failure it fakes.
 # Nothing else reaches these modules, and a test that no longer does leaves the list.
 FAULT_TEST_INTERNALS = {
+    'daecore.server.reads.exact._statistics': {
+        'tests/server/test_browse_tools.py': 'a count that runs out of time, and how often totals are counted',
+    },
+    'daecore.server.reads.exact._population': {
+        'tests/server/test_stored_fact_reads.py': 'a smaller date sample, so a small index is read both ways',
+    },
     'daecore.assurance.ledger._chain': {
         'tests/backup/checkpoint/test_recovery_coverage.py':
             'batch valid retired events without per-event fsync to measure current-proof lookup cost',

@@ -122,7 +122,7 @@ def test_the_memories_citing_one_item_are_listed_without_reading_the_rest(served
     from functools import partial
 
     from daecore.server.reads import exact
-    from daecore.server.reads._exact_types import PageLimits
+    from daecore.server.reads.exact import PageLimits
 
     for number in range(6):
         _remember(served, f'Newer memory {number} cites something else.', linked.current)

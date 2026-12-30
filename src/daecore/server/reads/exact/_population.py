@@ -35,7 +35,7 @@ from daecore.storage.index.text_match import (
 )
 from daecore.time_utils import UTC_CALENDAR, Calendar
 
-from ._exact_snapshot import Snapshot
+from ._snapshot import Snapshot
 
 _RECORDED_KEY = 'r.timeline_at'
 # The path of the file a passage ``c`` of the search view comes from; the view itself carries no path.

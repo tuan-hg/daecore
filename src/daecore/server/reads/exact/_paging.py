@@ -9,11 +9,11 @@ from daecore.server.reads.pagination import PageError, decode_cursor, digest
 from daecore.storage.database import sql_read_budget
 from daecore.storage.index.text_match import TextMatcher
 
-from . import _exact_statistics as statistics
-from ._exact_lanes import ByNumber, DocumentLane, MemoryLane, PassageLane
-from ._exact_request import Request
-from ._exact_snapshot import Needs, Sources, read_instant, read_snapshot
-from ._exact_types import (
+from . import _statistics as statistics
+from ._lanes import ByNumber, DocumentLane, MemoryLane, PassageLane
+from ._request import Request
+from ._snapshot import Needs, Sources, read_instant, read_snapshot
+from ._types import (
     DEFAULT_PAGE_LIMITS,
     Continuation,
     ExactMatch,

@@ -11,8 +11,8 @@ from daecore.read_vocabulary import INAPPLICABLE
 from daecore.server.reads.dating import DATE_DIMENSIONS, DateBuckets
 from daecore.storage.index.text_match import TextMatcher
 
-from . import _exact_reports as reports
-from ._exact_population import (
+from . import _reports as reports
+from ._population import (
     FACT_SIZE_SQL,
     PASSAGE_PATH_SQL,
     PASSAGE_SIZE_SQL,
@@ -21,7 +21,7 @@ from ._exact_population import (
     fact_groups,
     passage_body,
 )
-from ._exact_types import check_deadline
+from ._types import check_deadline
 
 # What a passage is counted by besides its date, as the facts hold it.
 _FACT_COLUMNS = {'origin_workspace': 'c.workspace_id', 'document': 'c.source_path', 'size': FACT_SIZE_SQL}

@@ -40,7 +40,7 @@ SAFETY_OWNERS = (
     'cli/commands/update/packages.py',
     'cli/commands/lifecycle.py',
     'retrieval/delta.py', 'retrieval/searcher.py', 'retrieval/freshness.py',
-    'server/reads/_exact_snapshot.py', 'server/reads/recent_context.py', 'setup/cli.py', 'setup/hosts.py',
+    'server/reads/exact/_snapshot.py', 'server/reads/recent_context.py', 'setup/cli.py', 'setup/hosts.py',
     'setup/merge/skill_file.py',
 )
 SUPPRESSED = frozenset({

@@ -19,19 +19,19 @@ from daecore.server.reads.pagination import (
 from daecore.storage.database import sql_read_budget
 from daecore.storage.index.text_match import TextMatcher
 
-from . import _exact_reports as reports
-from ._exact_documents import count_documents
-from ._exact_memory_facts import MemoryFacts, contributions
-from ._exact_passage_counts import PassageCounts, confirmed_passages
-from ._exact_population import MemoryPopulation
-from ._exact_request import Request
-from ._exact_snapshot import (
+from . import _reports as reports
+from ._documents import count_documents
+from ._memory_facts import MemoryFacts, contributions
+from ._passage_counts import PassageCounts, confirmed_passages
+from ._population import MemoryPopulation
+from ._request import Request
+from ._snapshot import (
     Needs,
     Sources,
     read_instant,
     read_snapshot,
 )
-from ._exact_types import (
+from ._types import (
     _CONTRIBUTOR_DIMENSIONS,
     CompleteStatsRead,
     IncompleteCount,

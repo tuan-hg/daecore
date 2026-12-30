@@ -6,11 +6,12 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
 from daecore.request_deadline import read_budget
+from daecore.server.reads.pagination import PageError
 
-from . import _exact_paging, _exact_snapshot, _exact_statistics
-from ._exact_request import GROUP_DIMENSIONS, Request, compile_request
-from ._exact_statistics import DEFAULT_STATS_LIMITS
-from ._exact_types import (
+from . import _paging, _snapshot, _statistics
+from ._request import GROUP_DIMENSIONS, Request, compile_request
+from ._statistics import DEFAULT_STATS_LIMITS
+from ._types import (
     DEFAULT_PAGE_LIMITS,
     CompleteStatsRead,
     Creator,
@@ -27,7 +28,6 @@ from ._exact_types import (
     StatsLimits,
     continuation_for,
 )
-from .pagination import PageError
 
 
 @contextmanager
@@ -45,8 +45,8 @@ def read_exact_page(request: Request, *, searcher, memory_database, selection, p
                     cursor: str | None = None, limits: PageLimits = DEFAULT_PAGE_LIMITS) -> ExactPage | LinkPage:
     """One detached page at the common confirmed frontier of all active lanes; of links when asked."""
     with read_budget(), _stale_only_if_sent(cursor):
-        return _exact_paging.read_exact_page(
-            request, sources=_exact_snapshot.Sources(searcher, memory_database, selection, policy_snapshot, on_projects),
+        return _paging.read_exact_page(
+            request, sources=_snapshot.Sources(searcher, memory_database, selection, policy_snapshot, on_projects),
             cursor=cursor, limits=limits,
         )
 
@@ -57,8 +57,8 @@ def fetch_stats(request: Request, *, searcher, memory_database, selection, polic
                 clock: Callable[[], float] = time.monotonic) -> CompleteStatsRead | IncompleteStatsRead:
     """Exact counts over the eligible population, plus its groups and reports."""
     with read_budget(clock=clock) as budget, _stale_only_if_sent(cursor):
-        return _exact_statistics.fetch_stats(
-            request, sources=_exact_snapshot.Sources(searcher, memory_database, selection, policy_snapshot, on_projects),
+        return _statistics.fetch_stats(
+            request, sources=_snapshot.Sources(searcher, memory_database, selection, policy_snapshot, on_projects),
             cursor=cursor, limits=limits, clock=budget.clock,
         )
 
