@@ -14,8 +14,8 @@ from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.sqlite_identity import require_database_integrity, sql_contract_tokens
 
-from ._erasure_proofs import raw_exclusions, validate_request_markers
-from ._erasure_records import (
+from ._proofs import raw_exclusions, validate_request_markers
+from ._records import (
     MARKER_IDENTITY,
     MARKER_INCARNATION,
     ErasureAuthorityError,

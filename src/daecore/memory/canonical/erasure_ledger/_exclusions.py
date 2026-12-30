@@ -15,10 +15,10 @@ from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.sqlite_identity import read_snapshot
 
-from . import _erasure_proofs as proofs
-from . import _erasure_schema as schema
-from ._erasure_connection import OpenLedger
-from ._erasure_records import (
+from . import _proofs as proofs
+from . import _schema as schema
+from ._connection import OpenLedger
+from ._records import (
     ErasureAuthorityError,
     ErasurePermission,
     ErasureTarget,

@@ -35,9 +35,9 @@ from daecore.memory.records.exclusions import Exclusions
 from daecore.memory.records.succession import SuccessionEndpoint
 from daecore.sqlite_identity import read_snapshot
 
-from . import _erasure_proofs as proofs
-from . import _erasure_schema as schema
-from ._erasure_connection import (
+from . import _proofs as proofs
+from . import _schema as schema
+from ._connection import (
     ERASURE_LEDGER_FILENAME,
     LedgerOpening,
     daecore_home_for,
@@ -45,9 +45,9 @@ from ._erasure_connection import (
     refusing_unreadable,
     resolve_master_key,
 )
-from ._erasure_exclusions import ExclusionDecisions
-from ._erasure_proofs import identity_fingerprint, marker_fingerprint
-from ._erasure_records import (
+from ._exclusions import ExclusionDecisions
+from ._proofs import identity_fingerprint, marker_fingerprint
+from ._records import (
     ERASURE_REQUEST_ID_PATTERN,
     FORGET_DELAY,
     ErasureAdmissionResult,
@@ -57,8 +57,8 @@ from ._erasure_records import (
     ErasureRequestCollisionError,
     ErasureTarget,
 )
-from ._erasure_requests import ForgetRequests
-from ._erasure_schema import ERASURE_LEDGER_SCHEMA_VERSION
+from ._requests import ForgetRequests
+from ._schema import ERASURE_LEDGER_SCHEMA_VERSION
 
 if TYPE_CHECKING:
     from daecore.memory.records.schema import MemoryRecord

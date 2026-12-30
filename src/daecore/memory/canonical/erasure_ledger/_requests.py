@@ -14,9 +14,9 @@ from daecore.operations.contract import Authority, Effect
 from daecore.sqlite_identity import read_snapshot
 from daecore.time_utils import utc_now
 
-from . import _erasure_proofs as proofs
-from ._erasure_connection import OpenLedger
-from ._erasure_records import (
+from . import _proofs as proofs
+from ._connection import OpenLedger
+from ._records import (
     ErasureAuthorityError,
     ErasureRequest,
     ErasureRequestCollisionError,

@@ -272,6 +272,7 @@ PUBLIC_MODULES = {
         'daecore.memory.support',
     'daecore.memory.support_reads',
     }),
+    'daecore.memory.canonical.erasure_ledger': frozenset({'daecore.memory.canonical.erasure_ledger'}),
     'daecore.memory.native_import': frozenset({'daecore.memory.native_import'}),
     'daecore.retrieval': frozenset({
         'daecore.retrieval',

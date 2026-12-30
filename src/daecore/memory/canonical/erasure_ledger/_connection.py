@@ -12,8 +12,8 @@ from daecore.operations.contract import Authority, Effect
 from daecore.paths import home as default_home
 from daecore.sqlite_identity import read_snapshot
 
-from . import _erasure_schema as schema
-from ._erasure_records import ErasureAuthorityError
+from . import _schema as schema
+from ._records import ErasureAuthorityError
 
 ERASURE_LEDGER_FILENAME = 'erasure.enc'
 

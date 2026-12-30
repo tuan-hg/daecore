@@ -403,7 +403,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/memory/test_erasure_ledger.py', rows={
-            'src/daecore/memory/canonical/_erasure_schema.py:ERASURE_LEDGER_SCHEMA_VERSION':
+            'src/daecore/memory/canonical/erasure_ledger/_schema.py:ERASURE_LEDGER_SCHEMA_VERSION':
                 'memory.erasure-ledger',
         },
     ),

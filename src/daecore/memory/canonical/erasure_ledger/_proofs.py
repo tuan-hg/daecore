@@ -21,7 +21,7 @@ from daecore.memory.records.succession import (
     SuccessionEndpoint,
 )
 
-from ._erasure_records import (
+from ._records import (
     MARKER_IDENTITY,
     MARKER_INCARNATION,
     ErasureAuthorityError,
