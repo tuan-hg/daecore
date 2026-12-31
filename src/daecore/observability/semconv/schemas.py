@@ -464,6 +464,9 @@ _REINDEX_EVENTS = {
     'config_invalid': _schema({
         'error_class': STR,
     }),
+    'config_deferred': _schema({
+        'reason': STR,
+    }),
     'config_restored': _schema({
         'revision': STR,
     }),

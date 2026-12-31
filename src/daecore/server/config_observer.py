@@ -139,8 +139,8 @@ class ConfigObserver:
                     return None
                 update_recovery_copy(payload, self._recovery_path)
                 last = file_stamp(self._active_path)
-        except (OSError, TimeoutError) as exc:
-            self._report(exc, _RESTORE_ACCESS)
+        except OSError as exc:
+            self._report_out_of_reach(exc)
             return None
         # A text editor takes no lock, so the file can have changed meanwhile. The copy just made stays valid.
         return save if last == save.stamp else None
@@ -235,8 +235,8 @@ class ConfigObserver:
                 payload, doc = self._recovery_settings()
                 if doc is not None and not restore_validated_authority(self._active_path, payload):
                     return  # A text editor did. The next looks take in what it saved.
-        except (OSError, TimeoutError) as exc:
-            self._report(exc, _RESTORE_ACCESS)
+        except OSError as exc:
+            self._report_out_of_reach(exc)
             return
         if doc is None:
             self._report(AuthorityConfigError(
@@ -308,6 +308,14 @@ class ConfigObserver:
         except Exception:  # noqa: BLE001 - the next look tries again
             return
         self._dispatch.resume()
+
+    def _report_out_of_reach(self, exc: OSError) -> None:
+        """Say why the settings could not be taken in now. A later look tries again."""
+        if isinstance(exc, TimeoutError):
+            # Another process holds the locks while it saves a change, as `daecore add` can for some seconds.
+            _event('config_deferred', reason='settings_locked')
+        else:
+            self._report(exc, _RESTORE_ACCESS)
 
     def _report(self, exc: BaseException, action: str) -> None:
         _event('config_invalid', 'error', action_hint=action, error_class=exception_text.type_name(exc))

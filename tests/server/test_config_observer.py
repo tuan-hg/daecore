@@ -485,6 +485,32 @@ def test_invalid_save_reports_its_repair_and_a_valid_save_applies():
 
 
 
+@pytest.mark.parametrize('missing', [False, True], ids=['a save', 'a missing file'])
+def test_settings_that_another_process_is_changing_are_taken_in_later_and_not_called_invalid(monkeypatch, missing):
+    from daecore.workspace.registry import registry_writer_lock
+
+    _register('ws-a')
+    _authority_bytes(workspace_ids=('ws-a',))
+    recorder = _Recorder()
+    observer = _observer(recorder)
+    changed = _authority_bytes(workspace_ids=('ws-a',), stanza_bodies={
+        'ws-a': '[workspace."ws-a".ignore]\npatterns = ["*.log"]',
+    })
+    if missing:
+        (home() / 'daecore.toml').rename(home() / 'daecore.toml.last-valid')
+    monkeypatch.setattr('daecore.workspace.registry._REGISTRY_LOCK_TIMEOUT_SECONDS', 0.05)
+    with registry_writer_lock():
+        _settle(observer)
+        assert {(row['kind'], row['level'], row['reason']) for row in _receipts()} == {
+            ('config_deferred', 'info', 'settings_locked')}
+        assert recorder.scoped == []
+
+    _settle(observer)
+    assert (home() / 'daecore.toml').read_bytes() == changed
+    assert 'config_invalid' not in _kinds()
+    assert recorder.scoped == ['ws-a']
+
+
 def test_missing_stanza_save_is_invalid_not_applied():
     _register('ws-a', 'ws-b')
     _authority_bytes()
