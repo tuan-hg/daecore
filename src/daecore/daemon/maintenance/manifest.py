@@ -3,17 +3,16 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from daecore import exception_text, file_probe
 from daecore._atomic_file import atomic_write_bytes
-from daecore.daemon.maintenance.decisions import (
-    MaintenanceRecoveryAdjudicationError,
-    RecoveryDecisionKind,
-    validate_recovery_decision,
-)
+from daecore.daemon.maintenance import recovery_evidence
+from daecore.daemon.maintenance.decisions import RecoveryDecisionKind
 from daecore.daemon.maintenance.intent import (
     MaintenanceIntent,
     _copy_path,
@@ -47,16 +46,21 @@ from ._manifest_errors import (
     MaintenanceManifestIntegrityError,
 )
 from ._manifest_rules import (
-    PHASE_TRANSITIONS,
+    Coordinator,
     advance_manifest,
+    began_as,
+    beginning_of,
     next_change_time,
+    present,
+    require,
     require_coordinator,
-    same_initial_manifest,
+    require_transition,
     validate_adoption,
     validate_current_binding,
+    validate_decision,
     validate_initial_owner,
 )
-from ._manifest_validation import manifest_from_dict, manifest_with_hash, nonblank
+from ._manifest_validation import manifest_from_dict, manifest_with_hash, nonblank, rehash_manifest
 
 
 def maintenance_manifest_path() -> Path:
@@ -111,6 +115,12 @@ def _publish(record: MaintenanceManifest) -> None:
         )
 
 
+def _coordinator(lease: LifecycleLease) -> Coordinator:
+    """The live process that holds this lease."""
+    pid, start = validate_maintenance_lease(lease)
+    return Coordinator(lease.operation, pid, start, lease.correlation_id)
+
+
 def begin_maintenance_manifest(
     *,
     lease: LifecycleLease,
@@ -121,59 +131,32 @@ def begin_maintenance_manifest(
     operation_binding: OperationPolicyBinding,
 ) -> MaintenanceManifest:
     """Publish the initial operation manifest after durable intent exists."""
-    owner_pid, owner_start = validate_maintenance_lease(lease)
-    current_intent = read_maintenance_intent()
-    if current_intent != intent:
-        raise MaintenanceManifestConflictError(
-            "maintenance intent does not match the requested manifest"
-        )
-    validate_initial_owner(lease, intent, operation_binding, (owner_pid, owner_start))
+    owner = _coordinator(lease)
+    require(read_maintenance_intent() == intent, "maintenance intent does not match the requested manifest")
+    validate_initial_owner(owner, intent, operation_binding)
     validate_current_binding(operation_binding)
-    if not nonblank(operation_journal_kind) or not nonblank(operation_journal_id):
-        raise MaintenanceManifestConflictError("operation journal identity is invalid")
-    if type(daemon_was_running) is not bool:
-        raise MaintenanceManifestConflictError("daemon service state is invalid")
+    require(
+        nonblank(operation_journal_kind) and nonblank(operation_journal_id),
+        "operation journal identity is invalid",
+    )
+    require(type(daemon_was_running) is bool, "daemon service state is invalid")
+    journal = operation_journal_kind, operation_journal_id
+    beginning = beginning_of(intent, operation_binding, journal, daemon_was_running)
     existing = read_maintenance_manifest()
     if existing is not None:
-        if same_initial_manifest(
-            existing,
-            intent,
-            operation_journal_kind,
-            operation_journal_id,
-            daemon_was_running,
-            operation_binding,
-        ):
-            return existing
-        raise MaintenanceManifestConflictError(
-            "durable maintenance manifest belongs to another operation"
-        )
+        require(began_as(existing, beginning), "durable maintenance manifest belongs to another operation")
+        return existing
     now = format_time(utc_now())
-    fields: dict[str, Any] = {
+    record = manifest_with_hash({
+        **beginning,
         "schema_version": MAINTENANCE_MANIFEST_SCHEMA_VERSION,
         "operation_id": uuid.uuid4().hex,
-        "operation": intent.operation,
-        "operation_type": operation_binding.operation_type,
-        "descriptor_schema_version": operation_binding.descriptor_schema_version,
-        "descriptor_hash": operation_binding.descriptor_hash,
-        "registry_generation": operation_binding.registry_generation,
-        "posture": operation_binding.effective_posture.value,
-        "resource_profile": operation_binding.resource_profile,
-        "daemon_was_running": daemon_was_running,
-        "intent_hash": intent.intent_hash,
-        "intent_correlation_id": intent.correlation_id,
-        "original_owner_pid": intent.owner_pid,
-        "original_owner_start_identity": intent.owner_start_identity,
-        "operation_journal_kind": operation_journal_kind,
-        "operation_journal_id": operation_journal_id,
-        "phase": MaintenancePhase.ENTERING.value,
-        "recovery_lineage": [],
         "frozen_identity": None,
         "selected_identity": None,
         "reopen_verification_sha256": None,
         "created_at": now,
         "updated_at": now,
-    }
-    record = manifest_with_hash(fields)
+    })
     _publish(record)
     return record
 
@@ -184,39 +167,30 @@ def adopt_maintenance_manifest(
     decision: Any,
 ) -> MaintenanceManifest:
     """Append a journal-authorized recovery owner without changing intent."""
-    owner_pid, owner_start = validate_maintenance_lease(lease)
-    intent = read_maintenance_intent()
-    if intent is None:
-        raise MaintenanceManifestConflictError("maintenance intent is missing")
-    manifest = read_maintenance_manifest()
-    if manifest is None:
-        raise MaintenanceManifestConflictError("maintenance manifest is missing")
-    if validate_adoption(manifest, intent, lease, decision, (owner_pid, owner_start)):
+    owner = _coordinator(lease)
+    intent = present(read_maintenance_intent(), "maintenance intent is missing")
+    manifest = present(read_maintenance_manifest(), "maintenance manifest is missing")
+    if validate_adoption(manifest, intent, owner, decision):
         return manifest
-    disposition = decision.disposition
-    resume_phase = decision.resume_phase
-    evidence_sha256 = decision.evidence_sha256
     now = next_change_time(manifest)
     entry = RecoveryAdoption(
         sequence=len(manifest.recovery_lineage) + 1,
         prior_phase=manifest.phase,
-        adopter_pid=owner_pid,
-        adopter_start_identity=owner_start,
-        correlation_id=lease.correlation_id,
-        disposition=disposition,
-        resume_phase=resume_phase,
-        evidence_sha256=evidence_sha256,
+        adopter_pid=owner.pid,
+        adopter_start_identity=owner.start,
+        correlation_id=owner.correlation_id,
+        disposition=decision.disposition,
+        resume_phase=decision.resume_phase,
+        evidence_sha256=decision.evidence_sha256,
         adopted_at=now,
     )
-    fields = replace(
+    adopted = rehash_manifest(replace(
         manifest,
         phase=MaintenancePhase.RECOVERY_REQUIRED,
         recovery_lineage=(*manifest.recovery_lineage, entry),
         updated_at=now,
         manifest_hash="",
-    ).as_dict()
-    fields.pop("manifest_hash")
-    adopted = manifest_with_hash(fields)
+    ))
     _publish(adopted)
     return adopted
 
@@ -226,16 +200,11 @@ def _authorized_manifest(
     lease: LifecycleLease,
     expected_manifest_hash: str,
 ) -> tuple[MaintenanceManifest, MaintenanceIntent]:
-    owner_pid, owner_start = validate_maintenance_lease(lease)
-    manifest = read_maintenance_manifest()
-    if manifest is None:
-        raise MaintenanceManifestConflictError("maintenance manifest is missing")
-    if manifest.manifest_hash != expected_manifest_hash:
-        raise MaintenanceManifestConflictError("maintenance manifest hash mismatch")
-    intent = read_maintenance_intent()
-    if intent is None:
-        raise MaintenanceManifestConflictError("maintenance intent is missing")
-    require_coordinator(manifest, intent, lease, (owner_pid, owner_start))
+    owner = _coordinator(lease)
+    manifest = present(read_maintenance_manifest(), "maintenance manifest is missing")
+    require(manifest.manifest_hash == expected_manifest_hash, "maintenance manifest hash mismatch")
+    intent = present(read_maintenance_intent(), "maintenance intent is missing")
+    require_coordinator(manifest, intent, owner)
     return manifest, intent
 
 
@@ -252,17 +221,7 @@ def transition_maintenance_manifest(
         lease=lease,
         expected_manifest_hash=expected_manifest_hash,
     )
-    if not isinstance(target_phase, MaintenancePhase):
-        raise MaintenanceManifestConflictError("maintenance target phase is invalid")
-    if target_phase not in PHASE_TRANSITIONS[manifest.phase]:
-        if manifest.phase is MaintenancePhase.RECOVERY_REQUIRED:
-            raise MaintenanceManifestConflictError(
-                "recovery-required maintenance must resume through its adoption"
-            )
-        raise MaintenanceManifestConflictError(
-            f"maintenance phase transition {manifest.phase.value} -> "
-            f"{target_phase.value} is not permitted"
-        )
+    require_transition(manifest.phase, target_phase)
     advanced = advance_manifest(
         manifest,
         target_phase=target_phase,
@@ -285,14 +244,11 @@ def resume_adopted_maintenance(
         lease=lease,
         expected_manifest_hash=expected_manifest_hash,
     )
-    if manifest.phase is not MaintenancePhase.RECOVERY_REQUIRED:
-        raise MaintenanceManifestConflictError("maintenance operation is not awaiting recovery")
-    if not manifest.recovery_lineage:
-        raise MaintenanceManifestConflictError("maintenance recovery has no adopted coordinator")
-    target_phase = manifest.recovery_lineage[-1].resume_phase
+    require(manifest.phase is MaintenancePhase.RECOVERY_REQUIRED, "maintenance operation is not awaiting recovery")
+    require(bool(manifest.recovery_lineage), "maintenance recovery has no adopted coordinator")
     resumed = advance_manifest(
         manifest,
-        target_phase=target_phase,
+        target_phase=manifest.recovery_lineage[-1].resume_phase,
         installation_identity=installation_identity,
         verification_sha256=verification_sha256,
     )
@@ -315,47 +271,17 @@ def complete_maintenance_reopen(
         lease=lease,
         expected_manifest_hash=expected_manifest_hash,
     )
-    if manifest.phase is not MaintenancePhase.REOPENING:
-        raise MaintenanceManifestConflictError("maintenance operation has not reached reopening")
-    if manifest.reopen_verification_sha256 is None:
-        raise MaintenanceManifestConflictError("maintenance reopening has no verification evidence")
-    if intent.intent_hash != expected_intent_hash:
-        raise MaintenanceManifestConflictError("maintenance intent hash mismatch")
-    return _retire_verified_records(completed_path)
-
-
-def _retire_verified_records(completed_path: Path | None) -> bool:
-    """Retain completion proof when requested, then remove the spawn barrier."""
-    manifest_path = maintenance_manifest_path()
-    intent_path = maintenance_intent_path()
-    try:
+    require(manifest.phase is MaintenancePhase.REOPENING, "maintenance operation has not reached reopening")
+    require(manifest.reopen_verification_sha256 is not None, "maintenance reopening has no verification evidence")
+    require(intent.intent_hash == expected_intent_hash, "maintenance intent hash mismatch")
+    manifest_path, intent_path = maintenance_manifest_path(), maintenance_intent_path()
+    with _removal_of("maintenance manifest", manifest_path, read_maintenance_manifest, after="reopening"):
         if completed_path is None:
             _unlink_record(manifest_path)
         else:
-            if file_probe.path_exists(completed_path, follow_symlinks=False):
-                raise MaintenanceManifestConflictError('completed maintenance record already exists')
-            try:
-                remove_file(_copy_path(manifest_path), timeout=0.5)
-            except FileNotFoundError:
-                pass
-            replace_file(manifest_path, completed_path)
-            sync_parent(completed_path)
-        sync_parent(manifest_path)
-    except OSError as exc:
-        raise MaintenanceManifestError(
-            f"cannot remove maintenance manifest: {exception_text.reason(exc)}"
-        ) from exc
-    if read_maintenance_manifest() is not None:
-        raise MaintenanceManifestIntegrityError("maintenance manifest remained after reopening")
-    try:
+            _move_to_proof(manifest_path, completed_path)
+    with _removal_of("maintenance intent", intent_path, read_maintenance_intent, after="reopening"):
         _unlink_record(intent_path)
-        sync_parent(intent_path)
-    except OSError as exc:
-        raise MaintenanceManifestError(
-            f"cannot remove maintenance intent: {exception_text.reason(exc)}"
-        ) from exc
-    if read_maintenance_intent() is not None:
-        raise MaintenanceManifestIntegrityError("maintenance intent remained after reopening")
     return True
 
 
@@ -370,22 +296,16 @@ def abort_maintenance_entry(
         lease=lease,
         expected_manifest_hash=expected_manifest_hash,
     )
-    if manifest.phase is not MaintenancePhase.ENTERING:
-        raise MaintenanceManifestConflictError(
-            "only an entering maintenance operation can abort cleanly"
-        )
-    if (
-        manifest.frozen_identity is not None
-        or manifest.selected_identity is not None
-        or manifest.recovery_lineage
-        or manifest.reopen_verification_sha256 is not None
-    ):
-        raise MaintenanceManifestConflictError(
-            "maintenance entry already contains operation or recovery evidence"
-        )
-    if intent.intent_hash != expected_intent_hash:
-        raise MaintenanceManifestConflictError("maintenance intent hash mismatch")
-    return _remove_provisional_records(outcome="abort")
+    require(
+        manifest.phase is MaintenancePhase.ENTERING,
+        "only an entering maintenance operation can abort cleanly",
+    )
+    require(
+        recovery_evidence.is_provisional(manifest),
+        "maintenance entry already contains operation or recovery evidence",
+    )
+    require(intent.intent_hash == expected_intent_hash, "maintenance intent hash mismatch")
+    return _remove_provisional_records(after="abort")
 
 
 def clear_intent_only_recovery(
@@ -395,34 +315,19 @@ def clear_intent_only_recovery(
 ) -> bool:
     """Clear a dead-owner intent only when no operation manifest exists."""
     validate_maintenance_lease(lease)
-    intent = read_maintenance_intent()
-    if intent is None:
-        raise MaintenanceManifestConflictError("maintenance intent is missing")
-    manifest = read_maintenance_manifest()
-    try:
-        validate_recovery_decision(decision, intent=intent, manifest=manifest)
-    except MaintenanceRecoveryAdjudicationError as exc:
-        raise MaintenanceManifestConflictError(str(exc)) from exc
-    if decision.kind is not RecoveryDecisionKind.CLEAR_INTENT_ONLY:
-        raise MaintenanceManifestConflictError(
-            "maintenance recovery decision does not authorize intent removal"
-        )
-    if lease.operation != intent.operation:
-        raise MaintenanceManifestConflictError(
-            "recovery lease operation does not match the maintenance intent"
-        )
+    intent = present(read_maintenance_intent(), "maintenance intent is missing")
+    validate_decision(decision, intent, read_maintenance_manifest())
+    require(
+        decision.kind is RecoveryDecisionKind.CLEAR_INTENT_ONLY,
+        "maintenance recovery decision does not authorize intent removal",
+    )
+    require(
+        lease.operation == intent.operation,
+        "recovery lease operation does not match the maintenance intent",
+    )
     path = maintenance_intent_path()
-    try:
+    with _removal_of("maintenance intent", path, read_maintenance_intent, after="recovery removal"):
         _unlink_record(path)
-    except OSError as exc:
-        raise MaintenanceManifestError(
-            f"cannot remove maintenance intent: {exception_text.reason(exc)}"
-        ) from exc
-    sync_parent(path)
-    if read_maintenance_intent() is not None:
-        raise MaintenanceManifestIntegrityError(
-            "maintenance intent remained after recovery removal"
-        )
     return True
 
 
@@ -433,54 +338,49 @@ def abort_provisional_maintenance_recovery(
 ) -> bool:
     """Remove a dead owner's exact pre-frozen manifest and intent."""
     validate_maintenance_lease(lease)
-    intent = read_maintenance_intent()
-    if intent is None:
-        raise MaintenanceManifestConflictError("maintenance intent is missing")
-    manifest = read_maintenance_manifest()
-    if manifest is None:
-        raise MaintenanceManifestConflictError("maintenance manifest is missing")
-    try:
-        validate_recovery_decision(decision, intent=intent, manifest=manifest)
-    except MaintenanceRecoveryAdjudicationError as exc:
-        raise MaintenanceManifestConflictError(str(exc)) from exc
-    if decision.kind is not RecoveryDecisionKind.ABORT_PROVISIONAL_ENTRY:
-        raise MaintenanceManifestConflictError(
-            "maintenance recovery decision does not authorize entry abort"
-        )
-    if lease.operation != manifest.operation:
-        raise MaintenanceManifestConflictError(
-            "recovery lease operation does not match the manifest"
-        )
-    return _remove_provisional_records(outcome="recovery")
+    intent = present(read_maintenance_intent(), "maintenance intent is missing")
+    manifest = present(read_maintenance_manifest(), "maintenance manifest is missing")
+    validate_decision(decision, intent, manifest)
+    require(
+        decision.kind is RecoveryDecisionKind.ABORT_PROVISIONAL_ENTRY,
+        "maintenance recovery decision does not authorize entry abort",
+    )
+    require(lease.operation == manifest.operation, "recovery lease operation does not match the manifest")
+    return _remove_provisional_records(after="recovery")
 
 
-def _remove_provisional_records(*, outcome: str) -> bool:
+def _remove_provisional_records(*, after: str) -> bool:
     """Retire the provisional manifest before lifting its intent barrier."""
-    manifest_path = maintenance_manifest_path()
-    intent_path = maintenance_intent_path()
-    try:
-        _unlink_record(manifest_path)
-        sync_parent(manifest_path)
-    except OSError as exc:
-        raise MaintenanceManifestError(
-            f"cannot remove provisional maintenance manifest: {exception_text.reason(exc)}"
-        ) from exc
-    if read_maintenance_manifest() is not None:
-        raise MaintenanceManifestIntegrityError(
-            f"provisional maintenance manifest remained after {outcome}"
-        )
-    try:
-        _unlink_record(intent_path)
-        sync_parent(intent_path)
-    except OSError as exc:
-        raise MaintenanceManifestError(
-            f"cannot remove provisional maintenance intent: {exception_text.reason(exc)}"
-        ) from exc
-    if read_maintenance_intent() is not None:
-        raise MaintenanceManifestIntegrityError(
-            f"provisional maintenance intent remained after {outcome}"
-        )
+    for label, path, read in (
+        ("provisional maintenance manifest", maintenance_manifest_path(), read_maintenance_manifest),
+        ("provisional maintenance intent", maintenance_intent_path(), read_maintenance_intent),
+    ):
+        with _removal_of(label, path, read, after=after):
+            _unlink_record(path)
     return True
+
+
+@contextmanager
+def _removal_of(label: str, path: Path, read: Callable[[], object], *, after: str) -> Iterator[None]:
+    """Inside, take one record away. Its folder is then flushed, and the record must read as gone."""
+    try:
+        yield
+        sync_parent(path)
+    except OSError as exc:
+        raise MaintenanceManifestError(f"cannot remove {label}: {exception_text.reason(exc)}") from exc
+    if read() is not None:
+        raise MaintenanceManifestIntegrityError(f"{label} remained after {after}")
+
+
+def _move_to_proof(path: Path, completed_path: Path) -> None:
+    require(
+        not file_probe.path_exists(completed_path, follow_symlinks=False),
+        "completed maintenance record already exists",
+    )
+    with suppress(FileNotFoundError):
+        remove_file(_copy_path(path), timeout=0.5)
+    replace_file(path, completed_path)
+    sync_parent(completed_path)
 
 
 __all__ = [
