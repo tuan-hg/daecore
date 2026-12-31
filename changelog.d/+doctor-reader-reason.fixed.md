@@ -1,0 +1,1 @@
+Fixed `daecore doctor` not saying why Daecore cannot read PDF, Word, PowerPoint and HTML files, although setup and update refer to it for the reason. It now names what stopped the setup of their sandbox, such as a folder to move away.

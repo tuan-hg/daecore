@@ -8,6 +8,7 @@ from pathlib import Path
 from daecore import runtime_use
 from daecore.document_extraction.binding import bind_decoder, installed_decoder
 from daecore.document_extraction.level import RuntimeLevel
+from daecore.exception_text import reason
 from daecore.paths import home
 from daecore.relay_support.runtime_selection import read_runtime_pointer
 
@@ -63,7 +64,7 @@ def activate_selected(*, daemon, runtime=None, first=False):
                 return store, _program(store, first=first, repair=daemon)
             except _FAILURES as error:
                 if store is not None and (first or daemon):
-                    store.check(None, force=True)
+                    store.setup_stopped(reason(error))
                 from daecore.file_replace import held_by_another_program
 
                 if isinstance(error, OSError) and held_by_another_program(error):

@@ -63,8 +63,8 @@ _REPORT_FIX = "Report this with the output of `daecore doctor`."
 _RETRY_OR_REPORT_FIX = "Run `daecore doctor` again; if this stays, report it with the output of `daecore doctor`."
 # Daecore checks the document reader's sandbox at every start until it holds.
 _SANDBOX_RECHECK_FIX = (
-    "Run `daecore restart`; Daecore checks the sandbox again when it starts. If this stays, report it with the "
-    "output of `daecore doctor`."
+    "If a detail says what stopped the setup, do what it says. Then run `daecore restart`, which sets the sandbox "
+    "up and checks it again. If this stays, report it with the output of `daecore doctor`."
 )
 # Every code reference problem's numbers show under whichever one Doctor names first.
 _CODE_REFERENCE_COUNTS = (

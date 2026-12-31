@@ -7,7 +7,7 @@ from threading import Event
 
 import pytest
 
-from daecore.document_extraction import binding, decode, extract_document, session
+from daecore.document_extraction import binding, decode, extract_document, level, session
 from daecore.file_hash import sha256_file
 from daecore.file_read import ReadFailed
 from daecore.reader_sandbox import activation
@@ -80,7 +80,8 @@ def test_failed_enrollment_pauses_prior_receipt_and_daemon_survey_can_repair(tmp
     supply_program(monkeypatch, prepare)
     with activation.activate_selected(daemon=False, first=True) as note:
         assert 'scratch reader tree unavailable' in note and binding.reading_paused()
-    assert binding.installation_observation(store.home, root).state == 'moment'
+    assert binding.installation_observation(store.home, root) == level.Observation(
+        'moment', stopped='scratch reader tree unavailable')
     with activation.activate_selected(daemon=True):
         assert binding.reading_paused()
         binding.check_daemon_sweep()

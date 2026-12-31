@@ -48,6 +48,24 @@ def test_inconclusive_checks_neither_erase_nor_confirm_a_failure(tmp_path):
     assert reopened.observed().state == 'held'
 
 
+def test_the_reason_a_setup_stopped_stays_until_a_later_one_gets_further(tmp_path):
+    store, _ = runtime(tmp_path / 'installation', 'a')
+    program = Program(store)
+    assert store.check(program.measure).state == 'held'
+    peer = level.RuntimeLevel(store.home, store.runtime)
+    store.setup_stopped('no room\x1b[0m\n' + 'x' * 9999)
+    assert peer.observed().stopped.startswith('no room [0m x')
+    said = store.setup_stopped('a folder is in the way').stopped
+    assert said == peer.observed().stopped == 'a folder is in the way'
+    # The next setup supplied a launcher, so the old reason is gone. What was measured before does not count again.
+    assert store.check(lambda _: {}) == level.Observation('moment')
+    assert store.check(program.measure).state == 'held'
+    # Version 0.3.17 stored only that there was no launcher.
+    old = json.loads(store.path.read_bytes()) | {'unavailable': True}
+    store.path.write_text(json.dumps(old))
+    assert peer.observed() == level.Observation('moment')
+
+
 def test_failed_publication_pauses_reads_and_next_check_confirms(tmp_path, monkeypatch):
     import subprocess
 

@@ -158,6 +158,8 @@ class RuntimeConfigurationProvider(Check):
         """A reader whose sandbox does not hold comes first; the programs' own problem joins its details."""
         stale = () if artifacts.unassessable else artifacts.stale
         details = []
+        if level.stopped:
+            details.append(f'Setting up the sandbox stopped: {level.stopped}')
         if level.allowed:
             details.append('The document reader can ' + ', '.join(_READER_CAN[key] for key in level.allowed) + '.')
         if level.unsupported:

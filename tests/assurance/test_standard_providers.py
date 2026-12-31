@@ -48,6 +48,14 @@ def test_doctor_reports_one_selected_installation_finding(tmp_path, monkeypatch)
     finding = doctor.observe(health)
     assert finding.reason_code == 'decoder_level_below'
     assert finding.details == ("This system could not apply the document reader's sandbox.",)
+    store.setup_stopped('move this folder away: C:\\somewhere')
+    assert doctor.observe(health).details == (
+        'Setting up the sandbox stopped: move this folder away: C:\\somewhere',
+        "This system could not apply the document reader's sandbox.",
+    )
+    evidence['process'] = 'denied'
+    store.check(lambda _: evidence)
+    assert doctor.observe(health).reason_code == 'runtime_verified'
 
 
 def _health(health_id: str):

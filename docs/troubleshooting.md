@@ -348,10 +348,12 @@ Daecore reads these files in a sandbox, and pauses them when it cannot confirm t
 the sandbox holds. Text from earlier reads stays searchable, and Markdown and plain
 text are still read.
 
-1. Run `daecore restart`, which checks the sandbox again.
+1. Run `daecore restart`, which sets the sandbox up and checks it again.
 2. Run `daecore doctor`. The finding should be gone, and Daecore then reads the files
    that waited.
-3. If it stays, [report it](#sharing-a-report) with Doctor's output.
+3. If it stays and says what stopped the setup, do what it says, such as moving a
+   folder away. Then start again with step 1.
+4. Otherwise, [report it](#sharing-a-report) with Doctor's output.
 
 [Document formats](reference/document-formats.md) lists the limits for each format.
 
