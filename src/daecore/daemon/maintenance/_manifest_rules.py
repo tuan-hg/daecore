@@ -6,7 +6,7 @@ from typing import Final
 
 from daecore.digests import is_sha256
 from daecore.operations.contract import OperationPolicyBinding, Posture
-from daecore.time_utils import format_time, utc_now
+from daecore.time_utils import format_time, parse_time, utc_now
 
 from ._manifest_errors import MaintenanceManifestConflictError
 from ._manifest_validation import identity_from_dict, rehash_manifest
@@ -259,6 +259,12 @@ PHASE_TRANSITIONS: Final[dict[MaintenancePhase, frozenset[MaintenancePhase]]] = 
 }
 
 
+def next_change_time(manifest: MaintenanceManifest) -> str:
+    """Now, or the time of the last change when the clock has been set back since. A record whose times are out of
+    order is refused."""
+    return format_time(max(parse_time(manifest.updated_at), utc_now()))
+
+
 def advance_manifest(
     manifest: MaintenanceManifest,
     *,
@@ -276,7 +282,7 @@ def advance_manifest(
         frozen_identity=frozen_identity,
         selected_identity=selected_identity,
         reopen_verification_sha256=reopen_verification,
-        updated_at=format_time(utc_now()),
+        updated_at=next_change_time(manifest),
         manifest_hash="",
     )
     return rehash_manifest(advanced)

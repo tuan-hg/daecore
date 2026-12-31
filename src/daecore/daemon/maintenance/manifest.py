@@ -49,6 +49,7 @@ from ._manifest_errors import (
 from ._manifest_rules import (
     PHASE_TRANSITIONS,
     advance_manifest,
+    next_change_time,
     require_coordinator,
     same_initial_manifest,
     validate_adoption,
@@ -78,11 +79,7 @@ def read_maintenance_manifest(path: Path | None = None) -> MaintenanceManifest |
 
 
 def restore_torn_records() -> None:
-    """Rewrite a torn intent or manifest from its second copy.
-
-    The recovery holding the maintenance lease calls this first, so the old daemon, older releases
-    and every removal see whole records again, not only the readers here that know the copy.
-    """
+    """Rewrite a torn intent or manifest from its second copy, before recovery or an older release reads it."""
     for path in (maintenance_intent_path(), maintenance_manifest_path()):
         _restore_from_copy(path, atomic_write_bytes)
 
@@ -199,7 +196,7 @@ def adopt_maintenance_manifest(
     disposition = decision.disposition
     resume_phase = decision.resume_phase
     evidence_sha256 = decision.evidence_sha256
-    now = format_time(utc_now())
+    now = next_change_time(manifest)
     entry = RecoveryAdoption(
         sequence=len(manifest.recovery_lineage) + 1,
         prior_phase=manifest.phase,
@@ -312,8 +309,7 @@ def complete_maintenance_reopen(
 ) -> bool:
     """Retire the verified manifest, then remove the spawn barrier.
 
-    An owner with unfinished cleanup retains the exact manifest at its supplied
-    same-volume work path. That record remains proof after the barrier is gone.
+    An owner with unfinished cleanup keeps the manifest as proof at ``completed_path``, on the same volume.
     """
     manifest, intent = _authorized_manifest(
         lease=lease,
