@@ -9,7 +9,8 @@ from types import SimpleNamespace
 import pytest
 from mcp.shared.exceptions import MCPError
 
-from daecore.server import content_access, lifecycle, model_residency, readiness
+from daecore.server import lifecycle, model_residency, readiness, tool_calls
+from daecore.server.tool_calls import content_access
 from tests._helpers.serving_index import config_for_index, publish_index
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
@@ -98,7 +99,7 @@ def test_initial_readiness_waits_for_publication_and_tools_report_building(monke
             assert entered.wait(5)
             assert serving.readiness.snapshot().phase == readiness.PHASE_WARMING
             with pytest.raises(MCPError) as caught:
-                content_access.check_content_access('recall', content_readiness=True)
+                tool_calls.check_content_access('recall', content_readiness=True)
             assert caught.value.data == {'index_building': True, 'retryable': True, 'retry_after_sec': 5}
             assert not base.exists()
         finally:
@@ -124,7 +125,7 @@ def test_external_refresh_recovers_initial_readiness_without_restarting(monkeypa
         publish_index(base)
         content_access.wait_content_path_ready(5)
         assert serving.readiness.wait(5).ready
-        content_access.check_content_access('recall', content_readiness=True)
+        tool_calls.check_content_access('recall', content_readiness=True)
         assert serving.searcher().generation == 1
 
 

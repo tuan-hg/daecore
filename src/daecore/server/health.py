@@ -449,7 +449,7 @@ def _in_flight() -> int:
 
 def _read_refusals() -> list[dict] | None:
     try:
-        from daecore.server.content_access import read_refusals
+        from daecore.server.tool_calls import read_refusals
 
         return [refusal.payload() for refusal in read_refusals()]
     except Exception:  # noqa: BLE001 - unknown, which is never an empty list

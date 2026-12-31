@@ -67,10 +67,10 @@ class GuardRateLimitEnforcementTests:
     """The cap is the guard's first act, ahead of every other gate."""
 
     def _run(self, monkeypatch, recorder):
-        from daecore.server import tool_runtime
+        from daecore.server.tool_calls import runtime
 
         monkeypatch.setattr(get_context().tool_limits, 'check', recorder)
-        return tool_runtime
+        return runtime
 
     def test_the_limiter_runs_once_with_the_tool_name_before_the_body(
         self, monkeypatch,
@@ -84,9 +84,9 @@ class GuardRateLimitEnforcementTests:
             events.append(('body',))
             return 'ok'
 
-        tool_runtime = self._run(monkeypatch, _recorder)
+        runtime = self._run(monkeypatch, _recorder)
 
-        assert tool_runtime.run_mcp_tool('health', None, _body) == 'ok'
+        assert runtime.run_mcp_tool('health', None, _body) == 'ok'
         assert events == [('limit', 'health', None), ('body',)]
 
     def test_the_cap_is_scoped_to_one_tool_at_a_time(self, monkeypatch, tmp_path):
@@ -109,7 +109,7 @@ class GuardRateLimitEnforcementTests:
         ran: list[int] = []
 
         def _denier(tool_name, _ctx):
-            from daecore.server.tool_runtime import MCPError
+            from mcp.shared.exceptions import MCPError
 
             raise MCPError(
                 code=RATE_LIMIT_ERROR_CODE,
@@ -117,10 +117,10 @@ class GuardRateLimitEnforcementTests:
                 data={'tool': tool_name},
             )
 
-        tool_runtime = self._run(monkeypatch, _denier)
+        runtime = self._run(monkeypatch, _denier)
 
-        with pytest.raises(tool_runtime.MCPError) as excinfo:
-            tool_runtime.run_mcp_tool('health', None, lambda: ran.append(1))
+        with pytest.raises(runtime.MCPError) as excinfo:
+            runtime.run_mcp_tool('health', None, lambda: ran.append(1))
 
         assert excinfo.value.code == RATE_LIMIT_ERROR_CODE
         assert ran == []

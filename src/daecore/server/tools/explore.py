@@ -24,7 +24,7 @@ from daecore.server.packets import (
 from daecore.server.reads.link_walks import Direction
 from daecore.server.refusals import DOCTOR, InvalidField
 from daecore.server.rendering import reply_view
-from daecore.server.tool_runtime import mcp_tool_guard
+from daecore.server.tool_calls import mcp_tool_guard
 from daecore.server.tools._arguments import Workspaces
 from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 

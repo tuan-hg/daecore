@@ -1,9 +1,7 @@
 """Concurrency guards on server-shared state.
 
-The MCP server runs tool calls on up to four concurrent worker threads
-(``tool_runtime``'s timed-worker slots), so the one-shot accelerator probe is
-genuinely shared state. This pins the guard contract deterministically — no
-timing races, only barrier/event-sequenced interleavings.
+The server runs up to eight tool calls at once, so the one-shot accelerator probe is
+shared state. Barriers and events order the threads here, never timing.
 """
 from __future__ import annotations
 

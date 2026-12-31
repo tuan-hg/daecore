@@ -4,9 +4,10 @@ import threading
 import pytest
 
 from daecore.relay_support import protocol
-from daecore.server import lifecycle, model_residency, tool_runtime
+from daecore.server import lifecycle, model_residency
 from daecore.server.reads.recall import search_channels
 from daecore.server.scoping import CorpusWorkspaceSelection
+from daecore.server.tool_calls import runtime
 from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index.generations import candidates, publication
 from tests._helpers.chunks import make_chunk, project_chunks
@@ -101,7 +102,7 @@ def test_generation_replacement_keeps_the_serving_reranker_warm(monkeypatch, tmp
         )
         return result
 
-    tool_runtime.run_mcp_tool('recall', None, query, content_readiness=True)
+    runtime.run_mcp_tool('recall', None, query, content_readiness=True)
     current = serving.searcher()
     assert current is not previous
     assert current.reranker is previous.reranker

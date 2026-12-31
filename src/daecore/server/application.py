@@ -9,8 +9,8 @@ from mcp.server.request_state import RequestStateBoundary
 from mcp.types import ToolAnnotations
 
 from daecore.server._utils import _resource_json
+from daecore.server.tool_calls import ToolRequestMiddleware, harden_registered_tool_arguments
 from daecore.server.tool_inventory import require_public_mcp_tool_inventory, write_audit_tools
-from daecore.server.tool_requests import ToolRequestMiddleware, harden_registered_tool_arguments
 from daecore.server.tools import (
     annotation,
     browse,

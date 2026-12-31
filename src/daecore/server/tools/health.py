@@ -18,7 +18,7 @@ from daecore.server.health_report.report import Report
 from daecore.server.health_report.service import read_service
 from daecore.server.packets import HealthPacket, PendingToolResult, envelope
 from daecore.server.reads.pagination import PageError, decode_cursor
-from daecore.server.tool_runtime import mcp_tool_guard
+from daecore.server.tool_calls import mcp_tool_guard
 
 # The blocks a request adds to the service diagnosis: the two review queues and the operator's figures.
 HealthBlock = Literal['citations', 'code_references', 'telemetry']
@@ -112,7 +112,7 @@ def _queue_listing(queue: ReviewQueue | None, cursor: str | None, include) -> Pe
 
 def _report(blocks: frozenset[str], *, offer_cleanup: bool = False, page: QueuePage | None = None) -> PendingToolResult:
     """The service diagnosis, with the requested blocks. A queue page never claims a cleanup offer."""
-    from daecore.server.content_access import read_refusals
+    from daecore.server.tool_calls import read_refusals
 
     telemetry = 'telemetry' in blocks
     report = Report({

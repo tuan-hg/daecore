@@ -18,7 +18,7 @@ from pydantic import ConfigDict, TypeAdapter, ValidationError, with_config
 
 from daecore import read_vocabulary as vocabulary
 from daecore.memory.records.citation_inputs import CITATION_INPUT_FIELDS
-from daecore.server import reply_contracts, tool_requests
+from daecore.server import reply_contracts, tool_calls
 from daecore.server.reads import exact
 from daecore.server.tools._arguments import Workspaces
 from tests._helpers.memory_revisions import ABSENT_REVISION
@@ -134,7 +134,7 @@ def test_hardening_inlines_each_type_and_keeps_a_property_called_title():
     def probe(title: str, part: Part | None = None) -> dict:
         return {'title': title, 'part': part}
 
-    tool_requests.harden_registered_tool_arguments(app)
+    tool_calls.harden_registered_tool_arguments(app)
     (tool,) = asyncio.run(app.list_tools())
     schema = tool.input_schema
     assert set(schema['properties']) == {'title', 'part'} and schema['required'] == ['title']
@@ -152,7 +152,7 @@ def test_a_self_referring_argument_type_fails_construction():
         return {'node': node}
 
     with pytest.raises(RuntimeError, match='cannot be inlined'):
-        tool_requests.harden_registered_tool_arguments(app)
+        tool_calls.harden_registered_tool_arguments(app)
 
 
 @pytest.mark.parametrize(('sent', 'read'), [('"all"', 'all'), ('"current"', 'current'), ('all', 'all')])
@@ -176,7 +176,7 @@ def test_a_tool_call_carrying_a_quoted_workspace_choice_reaches_the_tool(monkeyp
 
     ctx = SimpleNamespace(method='tools/call', params={
         'name': 'recall', 'arguments': {'query': 'A question.', 'workspaces': '"all"'}})
-    assert asyncio.run(tool_requests.ToolRequestMiddleware(app.tool_arguments)(ctx, call_next)) == 'dispatched'
+    assert asyncio.run(tool_calls.ToolRequestMiddleware(app.tool_arguments)(ctx, call_next)) == 'dispatched'
 
 
 @pytest.mark.parametrize(('tool', 'query'), [
@@ -194,7 +194,7 @@ def test_a_null_inside_a_query_reads_as_a_key_left_out(monkeypatch, tmp_path, to
         return 'dispatched'
 
     ctx = SimpleNamespace(method='tools/call', params={'name': tool, 'arguments': {'query': query}})
-    assert asyncio.run(tool_requests.ToolRequestMiddleware(app.tool_arguments)(ctx, call_next)) == 'dispatched'
+    assert asyncio.run(tool_calls.ToolRequestMiddleware(app.tool_arguments)(ctx, call_next)) == 'dispatched'
 
 
 @pytest.mark.parametrize(('tool', 'sent', 'message'), [
@@ -229,7 +229,7 @@ def test_a_closed_value_or_object_is_refused_at_the_boundary(monkeypatch, tmp_pa
         raise AssertionError('a refused call reached its tool')
 
     ctx = SimpleNamespace(method='tools/call', params={'name': tool, 'arguments': sent})
-    result = asyncio.run(tool_requests.ToolRequestMiddleware(app.tool_arguments)(ctx, call_next))
+    result = asyncio.run(tool_calls.ToolRequestMiddleware(app.tool_arguments)(ctx, call_next))
     error = json.loads(result.content[0].text)['error']
     # Named by field with the values that would work, never the value sent.
     assert error['code'] == 'invalid_arguments' and error['message'].startswith(message), error

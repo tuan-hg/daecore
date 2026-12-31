@@ -6,10 +6,10 @@ from types import SimpleNamespace
 def use_call_clock(monkeypatch, read):
     """Replace the clock of a whole tool call. Its guard, worker and deadline must read one time, or it ends for one of them alone."""
     from daecore import request_deadline
-    from daecore.server import tool_runtime, tool_worker
+    from daecore.server.tool_calls import runtime, worker
 
     clock = SimpleNamespace(perf_counter=read)
-    for module in (tool_runtime, tool_worker, request_deadline):
+    for module in (runtime, worker, request_deadline):
         monkeypatch.setattr(module, 'time', clock)
 
 

@@ -9,7 +9,8 @@ import pytest
 from mcp.shared.exceptions import MCPError
 
 from daecore.relay_support import protocol
-from daecore.server import content_access, lifecycle, model_residency, tool_runtime
+from daecore.server import lifecycle, model_residency
+from daecore.server.tool_calls import content_access, runtime
 from daecore.server.tool_codes import MCP_TOOL_WARMING_ERROR_CODE
 from tests._helpers.reranking import RerankerSession
 from tests._helpers.serving_index import create_index
@@ -74,7 +75,7 @@ def test_recall_admission_uses_completed_model_execution_and_health_stays_availa
     executions = []
 
     def recall():
-        return tool_runtime.run_mcp_tool(
+        return runtime.run_mcp_tool(
             'recall', None, lambda: executions.append(threading.current_thread().name),
             content_readiness=True,
         )
@@ -101,7 +102,7 @@ def test_recall_admission_uses_completed_model_execution_and_health_stays_availa
                 )
                 assert not executions
             health = clients.submit(
-                tool_runtime.run_mcp_tool, 'health', None, serving.snapshot,
+                runtime.run_mcp_tool, 'health', None, serving.snapshot,
             ).result(1)
             assert not health.stopping
             assert not serving.readiness.snapshot().terminal
@@ -122,7 +123,7 @@ def test_preparation_refusal_after_admission_keeps_its_structured_retry(monkeypa
         raise ModelStagingInProgress('model preparation is busy')
 
     with pytest.raises(MCPError) as caught:
-        tool_runtime.run_mcp_tool('recall', None, body, content_readiness=True)
+        runtime.run_mcp_tool('recall', None, body, content_readiness=True)
     error = caught.value
     assert error.code == MCP_TOOL_WARMING_ERROR_CODE
     assert error.data['models_staging'] is True

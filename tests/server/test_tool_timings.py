@@ -5,7 +5,7 @@ import pytest
 
 from daecore.observability import rolling
 from daecore.retrieval.searcher import query_variant_pairs
-from daecore.server.tool_runtime import mcp_tool_guard
+from daecore.server.tool_calls import mcp_tool_guard
 from daecore.storage.database import ReadPool
 
 

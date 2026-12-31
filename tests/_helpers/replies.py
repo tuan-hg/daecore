@@ -53,7 +53,7 @@ def rendered(result) -> dict:
 
 
 def run_tool_inline(_name, _ctx, fn, *, finalize=None, **_gates):
-    """Stands in for ``tool_runtime.run_mcp_tool`` without its worker, deadline or gates:
+    """Stands in for ``tool_calls.runtime.run_mcp_tool`` without its worker, deadline or gates:
     the body, then the reply the guard prepares from it, as the timed worker would."""
     result = fn()
     return result if finalize is None else finalize(result)

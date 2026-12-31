@@ -150,7 +150,7 @@ class ServerWrapperTests:
 
     def test_an_inspection_burst_passes_through_the_real_guard(self, monkeypatch, tmp_path):
         from daecore.server.lifecycle import close_serving
-        from daecore.server.tool_runtime import run_mcp_tool
+        from daecore.server.tool_calls.runtime import run_mcp_tool
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.setattr(server_rate_limit, 'CALLS_PER_MINUTE', 1)
@@ -178,7 +178,7 @@ class ServerWrapperTests:
 
     def test_the_guard_admits_the_first_call_then_refuses_and_logs(self, monkeypatch, tmp_path):
         from daecore.server.lifecycle import close_serving
-        from daecore.server.tool_runtime import run_mcp_tool
+        from daecore.server.tool_calls.runtime import run_mcp_tool
 
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.setattr(server_rate_limit, 'CALLS_PER_MINUTE', 1)
@@ -202,7 +202,7 @@ class ServerWrapperTests:
         """The rate policy is the first gate: a capped call never reaches a frozen view's admission."""
         from daecore import read_posture
         from daecore.server.lifecycle import close_serving, get_context
-        from daecore.server.tool_runtime import run_mcp_tool
+        from daecore.server.tool_calls.runtime import run_mcp_tool
 
         admitted = []
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))

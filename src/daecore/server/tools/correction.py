@@ -21,7 +21,7 @@ from daecore.server.lifecycle import get_context
 from daecore.server.mutations import mutation_author
 from daecore.server.packets import CorrectionPacket, PendingToolResult, correction_packet
 from daecore.server.refusals import InvalidField
-from daecore.server.tool_runtime import mcp_tool_guard
+from daecore.server.tool_calls import mcp_tool_guard
 from daecore.server.tools._arguments import (
     MEMORY_WRITING,
     REASON_LENGTH,

@@ -15,10 +15,12 @@ from mcp.shared.exceptions import MCPError
 from daecore import read_posture
 from daecore.operations.frozen_read import FrozenReadRefused
 from daecore.relay_support import protocol
-from daecore.server import content_access, tool_arguments, tool_audit, tool_runtime
 from daecore.server.lifecycle import get_context
-from daecore.server.tool_arguments import ToolArguments
 from daecore.server.tool_codes import MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE
+
+from . import content_access, runtime
+from .arguments import ToolArguments, serve
+from .audit import CallAudit, call_audit, emit_call_audit
 
 # What a host may still ask of an update's frozen view, beside its read tools.
 _FROZEN_METHODS = frozenset({'server/discover', 'tools/list', 'ping'})
@@ -31,7 +33,7 @@ class _Call:
     params: Mapping
     arguments: Any
     started: float
-    audit: tool_audit.CallAudit
+    audit: CallAudit
     frozen: Any
 
     @property
@@ -58,7 +60,7 @@ class ToolRequestMiddleware:
         arguments = params.get('arguments')
         started = time.perf_counter()
         result = failure = None
-        with tool_audit.call_audit(tool_name, arguments if isinstance(arguments, Mapping) else None) as audit:
+        with call_audit(tool_name, arguments if isinstance(arguments, Mapping) else None) as audit:
             audit.frozen = frozen is not None
             try:
                 result = await self._run(_Call(params, arguments, started, audit, frozen), ctx, call_next)
@@ -67,9 +69,9 @@ class ToolRequestMiddleware:
                 failure = exc
                 raise
             finally:
-                tool_audit.emit_call_audit(audit, ctx, result=result, failure=failure,
-                                           duration_ms=(time.perf_counter() - started) * 1000,
-                                           registered=self.arguments.registers(audit.tool))
+                emit_call_audit(audit, ctx, result=result, failure=failure,
+                                duration_ms=(time.perf_counter() - started) * 1000,
+                                registered=self.arguments.registers(audit.tool))
 
     async def _run(self, call: _Call, ctx: Any, call_next: Callable[[Any], Any]) -> Any:
         if call.frozen is not None:
@@ -84,7 +86,7 @@ class ToolRequestMiddleware:
             await content_access.wait_content_path_ready_async(
                 max(0.0, timeout_sec - (time.perf_counter() - call.started)),
             )
-        with tool_runtime.request_deadline(call.started, timeout_sec):
+        with runtime.request_deadline(call.started, timeout_sec):
             return await call_next(ctx)
 
     def _argument_refusal(self, call: _Call) -> Any | None:
@@ -141,7 +143,7 @@ def harden_registered_tool_arguments(fastmcp: Any) -> ToolArguments:
     tools = getattr(getattr(fastmcp, '_tool_manager', None), '_tools', None)
     if not isinstance(tools, dict):
         raise RuntimeError('MCPServer tool registry is unavailable')
-    contract = tool_arguments.serve(tools)
+    contract = serve(tools)
     fastmcp.tool_arguments = contract
     for layer in fastmcp.middleware:
         if isinstance(layer, ToolRequestMiddleware):
@@ -149,4 +151,4 @@ def harden_registered_tool_arguments(fastmcp: Any) -> ToolArguments:
     return contract
 
 
-__all__ = ['ToolArguments', 'ToolRequestMiddleware', 'harden_registered_tool_arguments']
+__all__ = ['ToolRequestMiddleware', 'harden_registered_tool_arguments']

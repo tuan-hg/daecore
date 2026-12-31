@@ -8,7 +8,7 @@ import pytest
 
 from daecore.server.lifecycle import get_context
 from daecore.server.reads.link_graph import IndexGraph
-from daecore.server.tool_runtime import request_deadline
+from daecore.server.tool_calls.runtime import request_deadline
 from tests._helpers.evidence_ids import shown
 from tests._helpers.replies import rendered
 from tests.server._link_fixture import _remember

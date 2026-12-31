@@ -14,7 +14,7 @@ from daecore.memory.records.citations import CitationError
 from daecore.server.lifecycle import get_context
 from daecore.server.mutations import mutation_author
 from daecore.server.packets import CitationsPacket, PendingToolResult, citations_packet
-from daecore.server.tool_runtime import mcp_tool_guard
+from daecore.server.tool_calls import mcp_tool_guard
 from daecore.server.tools._arguments import (
     CitationEdits,
     Citations,

@@ -30,7 +30,7 @@ from daecore.server.packets import (
 from daecore.server.reads import recall_log
 from daecore.server.reads.clamps import validate_query
 from daecore.server.rendering import reply_view
-from daecore.server.tool_runtime import mcp_tool_guard
+from daecore.server.tool_calls import mcp_tool_guard
 from daecore.server.tools._arguments import ActivityPrefix, IdPrefix, Workspaces
 from daecore.server.tools._descriptions import described_by
 

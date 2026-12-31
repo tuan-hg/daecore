@@ -63,16 +63,16 @@ def test_read_audit_event_has_a_sane_size_bound(tmp_path, monkeypatch):
 def test_a_call_audit_row_that_cannot_be_built_counts_as_a_fault(tmp_path, monkeypatch):
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     from daecore.observability import rolling
-    from daecore.server import tool_audit
+    from daecore.server.tool_calls import audit
 
     monkeypatch.setattr(rolling, "FAULTS", rolling.FaultWindow())
 
     def unreadable(_ctx):
         raise RuntimeError("attribution unavailable")
 
-    monkeypatch.setattr(tool_audit, "extract_agent_attribution", unreadable)
-    tool_audit.emit_call_audit(tool_audit.CallAudit("recall", {}), None, result=None, failure=None,
-                               duration_ms=1.0, registered=True)
+    monkeypatch.setattr(audit, "extract_agent_attribution", unreadable)
+    audit.emit_call_audit(audit.CallAudit("recall", {}), None, result=None, failure=None,
+                          duration_ms=1.0, registered=True)
 
     assert _read_mcp_events(tmp_path) == []
     assert rolling.FAULTS.snapshot()["by_kind"] == {"call_audit:failed": 1}
@@ -81,7 +81,7 @@ def test_a_call_audit_row_that_cannot_be_built_counts_as_a_fault(tmp_path, monke
 def test_a_lost_call_count_or_tool_event_counts_as_a_fault(tmp_path, monkeypatch):
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     from daecore.observability import event_log, rolling
-    from daecore.server import tool_audit
+    from daecore.server.tool_calls import audit
 
     monkeypatch.setattr(rolling, "FAULTS", rolling.FaultWindow())
 
@@ -90,8 +90,8 @@ def test_a_lost_call_count_or_tool_event_counts_as_a_fault(tmp_path, monkeypatch
 
     monkeypatch.setattr(rolling, "record_mcp_call", broken)
     monkeypatch.setattr(event_log, "append_mcp_event", broken)
-    tool_audit.record_call("recall", "completed", 1.0)
-    tool_audit.emit_late_finish("recall", "codex:session", 2.0)
+    audit.record_call("recall", "completed", 1.0)
+    audit.emit_late_finish("recall", "codex:session", 2.0)
 
     assert rolling.FAULTS.snapshot()["by_kind"] == {"call_count:failed": 1, "call_event:failed": 1}
 

@@ -192,7 +192,7 @@ def controlled_recall(ctx: Context) -> ToolPacket:
         request_id=ctx.request_context.request_id, requester='probe', retrieval_identity='test-ranking', eligible=True)
     return result.serialize(__import__('time').perf_counter())
 # Screen arguments against the replacement, as startup screens the registered tools.
-from daecore.server.tool_requests import harden_registered_tool_arguments
+from daecore.server.tool_calls import harden_registered_tool_arguments
 harden_registered_tool_arguments(app_server)
 app = app_server.streamable_http_app()
 """

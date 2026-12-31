@@ -15,10 +15,11 @@ from typing import Any, ClassVar
 
 from daecore import envconf, read_posture
 from daecore.request_deadline import RequestDeadline, RequestDeadlineExceeded, bind_deadline
-from daecore.server import tool_audit, tool_slots
 from daecore.server.tool_codes import MCP_TOOL_TIMEOUT_HARD_EXIT_CODE
 from daecore.server.tool_inventory import write_audit_tools
 from daecore.stage_timings import bind_timings, current_timings
+
+from . import audit, slots
 
 # How long a late worker may finish before the daemon exits. A late read changes nothing, and an exit drops every
 # session and its warm models, so only a write gets the short time.
@@ -42,13 +43,13 @@ class ToolCaller:
     transport: ClassVar[str] = 'mcp'
 
     def timed_out(self, error: RequestDeadlineExceeded, **facts: Any) -> None:
-        tool_audit.emit_timeout(self.name, self.client_id, error.timeout_sec, error.elapsed_ms, **facts)
+        audit.emit_timeout(self.name, self.client_id, error.timeout_sec, error.elapsed_ms, **facts)
 
     def late_finished(self, elapsed_ms: float) -> None:
-        tool_audit.emit_late_finish(self.name, self.client_id, elapsed_ms)
+        audit.emit_late_finish(self.name, self.client_id, elapsed_ms)
 
     def hard_exit(self, after_sec: float) -> None:
-        tool_audit.emit_timeout_hard_exit(self.name, self.client_id, after_sec)
+        audit.emit_timeout_hard_exit(self.name, self.client_id, after_sec)
 
 
 @dataclass(frozen=True)
@@ -113,13 +114,13 @@ class TimedExecution(RequestDeadline):
         reservation = None
         try:
             self.check()
-            reservation = tool_slots.reserve()
+            reservation = slots.reserve()
             yield reservation
             self.check()
         except BaseException as exc:
             self.execution_prevented = True
             if reservation is not None:
-                tool_slots.abandon(reservation)
+                slots.abandon(reservation)
             self._end_worker_wait()
             if isinstance(exc, RequestDeadlineExceeded):
                 self._observe_timeout(exc, None)
@@ -135,7 +136,7 @@ class TimedExecution(RequestDeadline):
         except BaseException:
             self._end_worker_wait()
             self._shutdown()
-            tool_slots.release()
+            slots.release()
             raise
 
     def _submit(self, fn) -> Future:
@@ -221,7 +222,7 @@ class TimedExecution(RequestDeadline):
         if not finished:
             raise self._expired()
         self._shutdown()
-        tool_slots.release()
+        slots.release()
         if self.search and self.answered:
             # A search whose body replied, finished in time, ends a run of search timeouts; a refusal does not.
             from daecore.observability.rolling import record_search_answered
@@ -231,10 +232,10 @@ class TimedExecution(RequestDeadline):
 
     def _failed(self, exc: BaseException) -> None:
         """End a wait that raised: release or contain first, then record a worker's own deadline failure."""
-        active = tool_slots.active()
+        active = slots.active()
         self._shutdown()
         if self.future.done() or self.future.cancel():
-            tool_slots.release()
+            slots.release()
         else:
             # A body still running keeps its deadline, then its grace.
             _Containment(self, self.remaining() + self.grace).start()
@@ -247,10 +248,10 @@ class TimedExecution(RequestDeadline):
             if not self.execution_started_at:
                 self.execution_prevented = True
         cancelled = self.future.cancel()
-        active = tool_slots.active()
+        active = slots.active()
         self._shutdown()
         if cancelled:
-            tool_slots.release()
+            slots.release()
             self._observe_timeout(error, None, active=active)
         else:
             # Contain before recording: a record that stalls must never leave a running body unbounded.
@@ -265,7 +266,7 @@ class TimedExecution(RequestDeadline):
     def _observe_timeout(self, error: RequestDeadlineExceeded, grace: float | None, *, active: int | None = None,
                          stuck_at: str | None = None) -> None:
         self.caller.timed_out(error, hard_exit_after_sec=grace,
-                              active_timed_workers=tool_slots.active() if active is None else active,
+                              active_timed_workers=slots.active() if active is None else active,
                               stuck_at=stuck_at)
         if not self.search:
             return
@@ -360,7 +361,7 @@ class _Containment:
             if self._settled:
                 return
             self._settled = True
-        tool_slots.release()
+        slots.release()
         # Read only after completion: the deadline can pass during admission, when the body has no start yet.
         started = self._call.execution_started_at
         elapsed_ms = (time.perf_counter() - started[0]) * 1000 if started else 0.0

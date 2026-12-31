@@ -114,7 +114,7 @@ def _service_answers_status(monkeypatch):
 
 
 def _refused_calls() -> set[str]:
-    from daecore.server.content_access import check_content_access
+    from daecore.server.tool_calls import check_content_access
 
     refused = set()
     for tool, gates in CALLS.items():
@@ -168,9 +168,9 @@ def test_every_report_names_a_refusal_exactly_when_the_gate_makes_it(measured, m
 
 
 def test_a_failed_index_that_a_newer_one_replaced_is_retried_not_reported(measured):  # noqa: F811
-    from daecore.server.content_access import check_content_access, read_refusals
     from daecore.server.lifecycle import get_context
     from daecore.server.readiness import FAILURE_INDEX_FAULT, PHASE_FAILED
+    from daecore.server.tool_calls import check_content_access, read_refusals
     from daecore.storage.index import pointer
 
     readiness = get_context().readiness

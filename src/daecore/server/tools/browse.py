@@ -25,7 +25,7 @@ from daecore.server.packets import (
 )
 from daecore.server.rendering import reply_view
 from daecore.server.scoping import resolve_workspace_selection
-from daecore.server.tool_runtime import mcp_tool_guard
+from daecore.server.tool_calls import mcp_tool_guard
 from daecore.server.tools._arguments import BrowseQuery, ReadWorkspaces, StatsQuery
 from daecore.server.tools._descriptions import described_by
 from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError

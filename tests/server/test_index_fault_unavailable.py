@@ -9,7 +9,8 @@ import pytest
 from mcp.shared.exceptions import MCPError
 
 from daecore.retrieval.searcher import SemanticSearcher
-from daecore.server import content_access, lifecycle, readiness
+from daecore.server import lifecycle, readiness, tool_calls
+from daecore.server.tool_calls import content_access
 from daecore.storage.index import connections, metadata, pointer
 from daecore.storage.index.errors import SchemaMismatchError
 from tests._helpers.serving_index import config_for_index, publish_index
@@ -30,7 +31,7 @@ def _publish_faulty(base, key, value):
 def _assert_every_content_call_refused():
     for tool, needs_query in _CONTENT_TOOLS:
         with pytest.raises(MCPError) as caught:
-            content_access.check_content_access(tool, content_readiness=needs_query)
+            tool_calls.check_content_access(tool, content_readiness=needs_query)
         data = caught.value.data
         assert (data['failure_class'], data['repair'], data['retryable']) == (
             'index-fault', 'daecore refresh --all', False,
@@ -60,7 +61,7 @@ def test_an_index_fault_at_startup_refuses_every_content_call_until_a_rebuild(mo
         content_access.wait_content_path_ready(5)  # re-arms readiness for the new generation
         assert serving.readiness.wait(5).ready
         for tool, needs_query in _CONTENT_TOOLS:
-            content_access.check_content_access(tool, content_readiness=needs_query)
+            tool_calls.check_content_access(tool, content_readiness=needs_query)
 
 
 def _overwrite(served):
@@ -115,7 +116,7 @@ def test_a_faulty_generation_published_while_serving_makes_daecore_unavailable(m
         _assert_every_content_call_refused()
         publish_index(base)
         content_access.wait_content_path_ready(5)
-        content_access.check_content_access('remember')
+        tool_calls.check_content_access('remember')
 
 
 def test_damage_a_read_finds_in_the_served_generation_makes_daecore_unavailable(monkeypatch, tmp_path):
@@ -139,9 +140,9 @@ def test_damage_a_read_finds_in_the_served_generation_makes_daecore_unavailable(
                                  reranker_model=config.reranker_model)
         try:
             # Damage a reader of no served generation finds refuses only its own call.
-            refusal = content_access.content_error('recall', 'test-client', found_by(other))
+            refusal = tool_calls.content_error('recall', 'test-client', found_by(other))
             assert refusal.data['failure_class'] == 'index-fault'
-            content_access.check_content_access('remember')
+            tool_calls.check_content_access('remember')
         finally:
             other.close()
         # The served generation's reader records it, however the caller handles the error.
@@ -150,7 +151,7 @@ def test_damage_a_read_finds_in_the_served_generation_makes_daecore_unavailable(
         assert serving.readiness.snapshot().detail == damage
         publish_index(base)
         content_access.wait_content_path_ready(5)
-        content_access.check_content_access('remember')
+        tool_calls.check_content_access('remember')
 
 
 def test_a_fault_recorded_before_warm_up_neither_settles_it_nor_outlives_a_repair(monkeypatch, tmp_path):

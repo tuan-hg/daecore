@@ -909,7 +909,7 @@ class ServingContext:
         """Name the cold component blocking sub-deadline recall serving, or None.
 
         The admission counterpart of :meth:`is_warm`, read by the MCP
-        content-access gate (``content_access.check_content_access``): while a component
+        content-access gate (``tool_calls.check_content_access``): while a component
         is cold, a recall admitted onto the request path pays that component's
         cold ONNX load inside the tool deadline. Under CPU contention the load can
         exceed the deadline, and the post-timeout watchdog then hard-exits the

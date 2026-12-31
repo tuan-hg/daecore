@@ -3,7 +3,7 @@ import pytest
 from mcp.shared.exceptions import MCPError
 
 from daecore.assurance.integrity.breach import BreachWatcher
-from daecore.server.tool_runtime import mcp_tool_guard
+from daecore.server.tool_calls import mcp_tool_guard
 
 
 @pytest.mark.parametrize('breach,tool,refused', [(True, 'recall', True), (False, 'recall', False), (True, 'health', False)])
@@ -77,7 +77,7 @@ def test_a_paused_call_is_refused_before_any_content_gate_runs(monkeypatch, tmp_
 
     from daecore.daemon import quiescence
     from daecore.relay_support import protocol
-    from daecore.server import content_access
+    from daecore.server.tool_calls import content_access
 
     check = content_access.check_content_access
     checked = []

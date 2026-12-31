@@ -12,7 +12,7 @@ if __name__ == '__main__':
 
     assert Path(daecore.__file__).is_relative_to(Path(sys.prefix))
     operation_hooks.install()
-    from daecore.server.tool_requests import ToolRequestMiddleware
+    from daecore.server.tool_calls import ToolRequestMiddleware
 
     original = ToolRequestMiddleware.__call__
     log = Path(os.environ['DAECORE_HOME']).parent / 'methods'

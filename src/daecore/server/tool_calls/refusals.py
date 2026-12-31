@@ -6,7 +6,6 @@ from mcp.shared.exceptions import MCPError
 from daecore import exception_text
 from daecore._exclusive_lock import LockFault, lock_fault
 from daecore.relay_support import protocol
-from daecore.server import tool_audit
 from daecore.server.lifecycle import ServingWarming
 from daecore.server.refusals import NextStep
 from daecore.server.tool_codes import (
@@ -19,6 +18,8 @@ from daecore.server.tool_codes import (
     MCP_TOOL_WARMING_ERROR_CODE,
 )
 from daecore.server.work import ServingClosed
+
+from . import audit
 
 # Far above the warm hint: a client that asks every few seconds during a download of minutes uses up its rate limit
 # and learns nothing new.
@@ -80,7 +81,7 @@ def _model_or_store_error(tool_name: str, client_id: str, exc: Exception) -> MCP
     if isinstance(exc, errors.SchemaMismatchError | errors.EmbedderMismatchError):
         # A fault found mid-call gets the same refusal as the gate gives later
         # calls; one serving found opening or reading its index is recorded.
-        tool_audit.emit_config_error(tool_name, client_id, exc)
+        audit.emit_config_error(tool_name, client_id, exc)
         return index_fault(tool_name, str(exc))
     return None
 

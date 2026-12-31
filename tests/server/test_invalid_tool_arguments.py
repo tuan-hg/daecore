@@ -25,7 +25,9 @@ from mcp.types import Implementation
 
 from daecore.relay_support import protocol
 from daecore.relay_support.protocol import EPISODE_META_KEY
-from daecore.server import content_access, tool_requests
+from daecore.server import tool_calls
+from daecore.server.tool_calls import content_access
+from daecore.server.tool_calls.arguments import ToolArguments
 from daecore.server.tool_codes import MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE
 from tests._helpers.memory_revisions import ABSENT_REVISION
 
@@ -62,7 +64,7 @@ def _ctx(tool: str, arguments: dict | None):
 def armed(monkeypatch):
     """Registry armed with one tool, and the request path otherwise inert."""
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
-    return tool_requests.ToolRequestMiddleware(tool_requests.ToolArguments(
+    return tool_calls.ToolRequestMiddleware(ToolArguments(
         schemas={'correct_memory': CORRECT_MEMORY_SCHEMA}, content_readiness=frozenset({'correct_memory'}),
     ))
 
@@ -202,7 +204,7 @@ def test_a_caller_with_an_older_description_can_rebuild_the_call_from_the_refusa
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     app = srv.create_application()
     served = {tool.name: tool.input_schema for tool in asyncio.run(app.list_tools())}
-    middleware = tool_requests.ToolRequestMiddleware(app.tool_arguments)
+    middleware = tool_calls.ToolRequestMiddleware(app.tool_arguments)
 
     async def call_next(_ctx):  # pragma: no cover - a refusal never dispatches
         raise AssertionError('a refused call reached its tool')
@@ -229,7 +231,7 @@ def test_argument_refusal_survives_sdk_transport_and_valid_retry(monkeypatch, tm
     refuses as the tool's own reply, naming the field and the rule but never the value sent.
     """
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    app = MCPServer('argument-refusal', middleware=[tool_requests.ToolRequestMiddleware()])
+    app = MCPServer('argument-refusal', middleware=[tool_calls.ToolRequestMiddleware()])
     reached = []
 
     @app.tool()
@@ -237,7 +239,7 @@ def test_argument_refusal_survives_sdk_transport_and_valid_retry(monkeypatch, tm
         reached.append(value)
         return {'value': value}
 
-    tool_requests.harden_registered_tool_arguments(app)
+    tool_calls.harden_registered_tool_arguments(app)
 
     async def run():
         async with Client(

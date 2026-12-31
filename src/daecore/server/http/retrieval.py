@@ -18,8 +18,8 @@ from daecore.server import attachments as server_attachments
 from daecore.server.auth_gate import SCOPE_CONTENT
 from daecore.server.reads.execution import InspectionUnavailable
 from daecore.server.scoping import WorkspaceRegistryUnavailable
+from daecore.server.tool_calls import run_http_tool
 from daecore.server.tool_codes import MCP_TOOL_LOCK_FAULT_ERROR_CODE
-from daecore.server.tool_runtime import run_http_tool
 
 
 async def retrieval(request):
@@ -95,8 +95,8 @@ async def retrieval(request):
         )
 
     def _execute_retrieval():
-        from daecore.server.content_access import check_content_access
         from daecore.server.reads.execution import execute_retrieval
+        from daecore.server.tool_calls import check_content_access
 
         check_content_access('retrieval', breach_check=True, content_readiness=parsed.mode == 'search')
         from daecore.memory.publication import preparation_scope
@@ -206,7 +206,7 @@ async def retrieval(request):
         ).to_payload()
         return JSONResponse(response_payload, status_code=503)
     except Exception as exc:  # noqa: BLE001 - closed daemon envelope
-        from daecore.server.content_access import content_error
+        from daecore.server.tool_calls import content_error
 
         refusal = content_error('retrieval', 'cli', exc)
         if refusal is not None:

@@ -147,7 +147,7 @@ def test_every_tool_call_leaves_one_closed_content_free_row(world):  # noqa: F81
     ('correct_memory', {}, 'invalid'),
 ])
 def test_a_write_row_names_the_operation_its_call_chose(tool, arguments, expected):
-    from daecore.server.tool_audit import CallAudit, emit_call_audit
+    from daecore.server.tool_calls.audit import CallAudit, emit_call_audit
 
     emit_call_audit(CallAudit(tool, arguments, ran=True, outcome='completed'), None, result=None, failure=None,
                     duration_ms=1.0, registered=True)

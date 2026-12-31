@@ -31,8 +31,10 @@ from mcp.shared.exceptions import MCPError
 from daecore.inference.profile import PROFILE_STATE_REPAIR
 from daecore.relay_support import protocol
 from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
-from daecore.server import content_access, readiness, tool_requests, tool_runtime, tool_worker
+from daecore.server import readiness, tool_calls
 from daecore.server.lifecycle import get_context as serving_context
+from daecore.server.tool_calls import content_access, runtime, worker
+from daecore.server.tool_calls.arguments import ToolArguments
 from daecore.server.tool_codes import MCP_TOOL_TIMEOUT_ERROR_CODE, MCP_TOOL_WARMING_ERROR_CODE
 from tests._helpers.reranking import RerankerSession
 from tests._helpers.search_membership import memory_store_stub
@@ -506,7 +508,7 @@ def test_readiness_middleware_is_registered_on_the_real_server():
     import daecore.server.application as server
 
     assert any(
-        isinstance(item, tool_requests.ToolRequestMiddleware)
+        isinstance(item, tool_calls.ToolRequestMiddleware)
         for item in server.create_application().middleware
     )
 
@@ -524,7 +526,7 @@ def test_async_readiness_wait_does_not_consume_the_sdk_thread_pool(monkeypatch):
         await release.wait()
 
     async def _scenario():
-        middleware = tool_requests.ToolRequestMiddleware(tool_requests.ToolArguments(content_readiness=frozenset({'recall'})))
+        middleware = tool_calls.ToolRequestMiddleware(ToolArguments(content_readiness=frozenset({'recall'})))
         ctx = types.SimpleNamespace(
             method='tools/call', params={'name': 'recall', 'arguments': {'query': 'q'}},
         )
@@ -556,14 +558,14 @@ def test_middleware_prewait_is_charged_once_and_skips_the_sync_wait(monkeypatch)
         return None
 
     async def _scenario():
-        middleware = tool_requests.ToolRequestMiddleware(tool_requests.ToolArguments(content_readiness=frozenset({'recall'})))
+        middleware = tool_calls.ToolRequestMiddleware(ToolArguments(content_readiness=frozenset({'recall'})))
         ctx = types.SimpleNamespace(
             method='tools/call', params={'name': 'recall', 'arguments': {'query': 'q'}},
         )
 
         async def _next(_ctx):
             return await anyio.to_thread.run_sync(
-                lambda: tool_runtime.run_mcp_tool(
+                lambda: runtime.run_mcp_tool(
                     'health',
                     None,
                     lambda: 'ok',
@@ -707,7 +709,7 @@ class ReadinessGateTests:
         self._begin_failed(monkeypatch)
 
         with pytest.raises(MCPError) as excinfo:
-            content_access.check_content_access('recall', content_readiness=True)
+            tool_calls.check_content_access('recall', content_readiness=True)
 
         error = excinfo.value
         assert error.code == MCP_TOOL_WARMING_ERROR_CODE
@@ -718,19 +720,19 @@ class ReadinessGateTests:
 
     def test_unbegun_readiness_does_not_park_direct_calls(self):
         assert not serving_context().readiness.begun
-        assert content_access.check_content_access('recall', content_readiness=True) is None
+        assert tool_calls.check_content_access('recall', content_readiness=True) is None
 
     def test_a_locked_failure_is_left_to_the_store_gate(self, monkeypatch, warm):
         serving_context().readiness.begin(locked_reason='master key unavailable')
 
-        assert content_access.check_content_access('recall', content_readiness=True) is None
+        assert tool_calls.check_content_access('recall', content_readiness=True) is None
 
     def test_invalid_profile_names_its_own_terminal_repair(self, monkeypatch, warm):
         _pin_profile(monkeypatch, 'corrupt')
         serving_context().readiness.begin()
 
         with pytest.raises(MCPError) as excinfo:
-            content_access.check_content_access('recall', content_readiness=True)
+            tool_calls.check_content_access('recall', content_readiness=True)
 
         error = excinfo.value
         assert error.data['readiness_failed'] is True
@@ -749,7 +751,7 @@ class ReadinessGateTests:
         _pin_profile(monkeypatch, 'unconfigured')
         serving_context().readiness.begin()
 
-        assert content_access.check_content_access('recall', content_readiness=True) is None
+        assert tool_calls.check_content_access('recall', content_readiness=True) is None
         assert probes == []
 
     def test_a_warm_up_that_completes_inside_the_budget_admits_the_recall(
@@ -766,7 +768,7 @@ class ReadinessGateTests:
 
         content_access.wait_content_path_ready(12.0)
         assert coordinator.snapshot().phase == readiness.PHASE_READY
-        assert content_access.check_content_access('recall', content_readiness=True) is None
+        assert tool_calls.check_content_access('recall', content_readiness=True) is None
 
     def test_a_warm_up_that_outlives_the_budget_hands_back_a_retryable_refusal(
         self, monkeypatch, warm,
@@ -783,7 +785,7 @@ class ReadinessGateTests:
         started = time.monotonic()
         content_access.wait_content_path_ready(10.1)
         with pytest.raises(MCPError) as excinfo:
-            content_access.check_content_access('recall', content_readiness=True)
+            tool_calls.check_content_access('recall', content_readiness=True)
         elapsed = time.monotonic() - started
 
         error = excinfo.value
@@ -802,7 +804,7 @@ class ReadinessGateTests:
         coordinator.note_waiting('not enough free memory: needs 1,186 MiB, 325 MiB free')
 
         with pytest.raises(MCPError) as excinfo:
-            content_access.check_content_access('recall', content_readiness=True)
+            tool_calls.check_content_access('recall', content_readiness=True)
 
         error = excinfo.value
         assert (error.data['retryable'], error.data['detail']) == (True, 'not enough free memory: needs 1,186 MiB, 325 MiB free')
@@ -830,11 +832,11 @@ def test_readiness_wait_and_tool_body_share_one_deadline(monkeypatch, tmp_path):
         clock[0] += 0.07
 
     monkeypatch.setattr(content_access, 'wait_content_path_ready', _wait)
-    monkeypatch.setattr(tool_runtime.time, 'perf_counter', lambda: clock[0])
-    monkeypatch.setattr(tool_worker, 'wait', observe_budget)
+    monkeypatch.setattr(runtime.time, 'perf_counter', lambda: clock[0])
+    monkeypatch.setattr(worker, 'wait', observe_budget)
     try:
         with pytest.raises(MCPError) as exc_info:
-            tool_runtime.run_mcp_tool('health', None, lambda: release.wait(timeout=2), content_readiness=True)
+            runtime.run_mcp_tool('health', None, lambda: release.wait(timeout=2), content_readiness=True)
     finally:
         release.set()
 
@@ -876,9 +878,9 @@ def test_late_finish_duration_starts_when_the_tool_body_starts(
             return future
 
     monkeypatch.setattr(operations_runtime, 'operation_scope', delayed_admission)
-    monkeypatch.setattr(tool_runtime.time, 'perf_counter', lambda: clock[0])
-    monkeypatch.setattr(tool_worker, 'ThreadPoolExecutor', StartedExecutor)
-    monkeypatch.setattr(tool_worker, 'wait', lambda futures, timeout:
+    monkeypatch.setattr(runtime.time, 'perf_counter', lambda: clock[0])
+    monkeypatch.setattr(worker, 'ThreadPoolExecutor', StartedExecutor)
+    monkeypatch.setattr(worker, 'wait', lambda futures, timeout:
                         wait_with_clock(futures, clock=clock, timeout=timeout))
 
     def _wait(_timeout_sec: float) -> None:
@@ -908,11 +910,11 @@ def test_late_finish_duration_starts_when_the_tool_body_starts(
 
     monkeypatch.setattr(content_access, 'wait_content_path_ready', _wait)
     monkeypatch.setattr(Future, 'add_done_callback', observe_completion)
-    monkeypatch.setattr('daecore.server.tool_audit.emit_late_finish', late_finish)
+    monkeypatch.setattr('daecore.server.tool_calls.audit.emit_late_finish', late_finish)
 
     try:
         with pytest.raises(MCPError) as exc_info:
-            tool_runtime.run_mcp_tool(
+            runtime.run_mcp_tool(
                 'health', None, _body, content_readiness=True,
             )
     finally:
@@ -940,7 +942,7 @@ def test_breach_protected_model_free_read_does_not_wait_for_readiness(
     monkeypatch.setattr(serving_context(), 'config', lambda: object())
     monkeypatch.setattr(serving_context(), 'memory_store', lambda **_kwargs: memory_store_stub())
 
-    assert tool_runtime.run_mcp_tool(
+    assert runtime.run_mcp_tool(
         'inspect', None, lambda: 'evidence', breach_check=True,
     ) == 'evidence'
 
@@ -959,11 +961,11 @@ def test_readiness_wait_precedes_worker_admission(monkeypatch):
     monkeypatch.setattr(content_access, 'wait_content_path_ready', wait)
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
     with ThreadPoolExecutor(4) as callers:
-        pending = [callers.submit(tool_runtime.run_mcp_tool, 'health', None, lambda: 'evidence',
+        pending = [callers.submit(runtime.run_mcp_tool, 'health', None, lambda: 'evidence',
                                   content_readiness=True) for _ in range(4)]
         try:
             parked.wait(5)
-            assert tool_runtime.run_mcp_tool('health', None, lambda: 'available') == 'available'
+            assert runtime.run_mcp_tool('health', None, lambda: 'available') == 'available'
         finally:
             release.set()
         assert [call.result(10) for call in pending] == ['evidence'] * 4
@@ -974,7 +976,7 @@ def test_settled_admission_never_waits_on_readiness(monkeypatch, warm):
     coordinator = serving_context().readiness
     coordinator.begin()
     monkeypatch.setattr(coordinator, 'wait', lambda _timeout: pytest.fail('settled admission waited'))
-    content_access.check_content_access('recall', content_readiness=True)
+    tool_calls.check_content_access('recall', content_readiness=True)
 
 
 def test_first_inference_still_pending_refuses_after_bounded_wait(monkeypatch, warm):
@@ -989,6 +991,6 @@ def test_first_inference_still_pending_refuses_after_bounded_wait(monkeypatch, w
     # pending. Real model construction and priming are covered by warm_admission.
     content_access.wait_content_path_ready(1.0)
     with pytest.raises(MCPError) as caught:
-        content_access.check_content_access('recall', content_readiness=True)
+        tool_calls.check_content_access('recall', content_readiness=True)
     assert caught.value.data['models_warming'] is True
     assert caught.value.data['retryable'] is True

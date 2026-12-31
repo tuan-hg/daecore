@@ -24,7 +24,7 @@ _MUTATION_UNITS = {
     "src/daecore/server/index_rebuilds.py": {
         "automatic-index-build",
     },
-    "src/daecore/server/tool_runtime.py": {
+    "src/daecore/server/tool_calls/runtime.py": {
         "mcp-tool-execution",
     },
     # The boot drift snapshot enters the package-convergence lane's unit: a
@@ -72,7 +72,7 @@ def test_every_autonomous_mutation_lane_has_one_named_quiescence_unit():
 def test_erasure_entrypoints_share_the_memory_owned_quiescence_unit():
     for relative_path in (
         'src/daecore/memory/store.py',
-        'src/daecore/server/content_access.py',
+        'src/daecore/server/tool_calls/content_access.py',
     ):
         source = (ROOT / relative_path).read_text(encoding='utf-8')
         assert 'due_forget_mutation_unit' in source

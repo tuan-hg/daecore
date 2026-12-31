@@ -9,7 +9,8 @@ from mcp.shared.exceptions import MCPError
 
 from daecore.relay_support import protocol
 from daecore.request_deadline import current_deadline
-from daecore.server import tool_requests, tool_runtime
+from daecore.server import tool_calls
+from daecore.server.tool_calls import runtime
 from daecore.server.tool_codes import (
     MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE,
     MCP_TOOL_TIMEOUT_ERROR_CODE,
@@ -29,9 +30,9 @@ def test_relay_budget_clamps_daemon_before_worker_execution(allowance):
         return 'ok'
 
     async def dispatch(_ctx):
-        return tool_runtime.run_mcp_tool('health', None, body)
+        return runtime.run_mcp_tool('health', None, body)
 
-    middleware = tool_requests.ToolRequestMiddleware()
+    middleware = tool_calls.ToolRequestMiddleware()
     if allowance == 0:
         with pytest.raises(MCPError) as caught:
             asyncio.run(middleware(context, dispatch))
@@ -51,5 +52,5 @@ def test_invalid_relay_allowance_refuses_without_dispatch(value):
         pytest.fail('invalid budget dispatched')
 
     with pytest.raises(MCPError) as caught:
-        asyncio.run(tool_requests.ToolRequestMiddleware()(context, forbidden))
+        asyncio.run(tool_calls.ToolRequestMiddleware()(context, forbidden))
     assert caught.value.code == MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE

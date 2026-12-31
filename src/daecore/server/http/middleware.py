@@ -171,7 +171,7 @@ def _window_refusal(exc):
         error, status = exc.error, 503
     else:
         # Daecore's own fault, never "updating": the view is closed and the agent learns why.
-        from daecore.server.content_access import lock_fault_refusal
+        from daecore.server.tool_calls import lock_fault_refusal
 
         error, status = lock_fault_refusal(None, exc), 500
     return JSONResponse({'jsonrpc': '2.0', 'id': None, 'error': error}, status_code=status)

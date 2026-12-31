@@ -190,7 +190,7 @@ def test_every_public_tool_has_one_internal_schema_and_no_structured_mirror(harn
 
 def test_guard_outcome_reads_the_packet(harness):
     from daecore.observability.rolling import MCP_CALLS
-    from daecore.server.tool_audit import result_outcome
+    from daecore.server.tool_calls.audit import result_outcome
 
     refused = harness['correct_memory'](model='claude-test', operation='retire', correction_reason='x', **correction_arguments(''))
     assert result_outcome(refused) == 'refused:invalid_request'
@@ -1302,12 +1302,13 @@ def test_health_locked_store_is_a_completed_diagnosis(monkeypatch):
 
 @pytest.mark.parametrize('damage', ['missing', 'wrong_type', 'extra'])
 def test_tool_guard_rejects_a_malformed_package_before_delivery(harness, monkeypatch, damage):
-    from daecore.server import tool_runtime
+    from daecore.server import tool_calls
     from daecore.server.packets import PendingToolResult, envelope
+    from daecore.server.tool_calls import runtime
 
-    monkeypatch.setattr(tool_runtime, 'run_mcp_tool', run_tool_inline)
+    monkeypatch.setattr(runtime, 'run_mcp_tool', run_tool_inline)
 
-    @tool_runtime.mcp_tool_guard('inspect')
+    @tool_calls.mcp_tool_guard('inspect')
     def broken() -> InspectionPacket:
         packet = envelope('inspect', outcome='served', duration_ms=0)
         if damage == 'missing':

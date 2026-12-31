@@ -17,11 +17,12 @@ from mcp.shared.exceptions import MCPError
 from daecore import exception_text, read_posture
 from daecore.relay_support import protocol
 from daecore.request_deadline import RequestDeadlineExceeded
-from daecore.server import content_access, tool_audit, tool_refusals
 from daecore.server.lifecycle import get_context
 from daecore.server.tool_inventory import write_audit_tools
-from daecore.server.tool_worker import RouteCaller, TimedExecution, ToolCaller
 from daecore.stage_timings import CallTimings, bind_timings, stage
+
+from . import audit, content_access, refusals
+from .worker import RouteCaller, TimedExecution, ToolCaller
 
 _T = TypeVar('_T')
 
@@ -85,7 +86,7 @@ class _GuardedCall:
     reply: Any = None
 
     def __post_init__(self) -> None:
-        self.audit = tool_audit.current_call_audit()
+        self.audit = audit.current_call_audit()
         if self.audit is not None:
             self.audit.ran = True
             self.audit.frozen = read_posture.active()
@@ -115,7 +116,7 @@ class _GuardedCall:
                 self.audit.failed(exc)
             raise
         finally:
-            tool_audit.record_call(self.tool_name, outcome, (time.perf_counter() - self.started) * 1000)
+            audit.record_call(self.tool_name, outcome, (time.perf_counter() - self.started) * 1000)
         if not isinstance(result, self.pending_type):
             return result
         if self.audit is not None:
@@ -157,7 +158,7 @@ class _GuardedCall:
 
 def _completed_outcome(result: Any) -> str:
     try:
-        return tool_audit.result_outcome(result)
+        return audit.result_outcome(result)
     except Exception:  # noqa: BLE001 - observability cannot alter a completed tool result
         return 'outcome_unavailable'
 
@@ -194,7 +195,7 @@ def run_mcp_tool[T](
     get_context().tool_limits.check(tool_name, ctx)
     # Resolved before any worker runs: a timed-out body may hold the import lock.
     writes = tool_name in write_audit_tools()
-    call_audit = tool_audit.current_call_audit()
+    call_audit = audit.current_call_audit()
     frozen = read_posture.current()
     if frozen is not None:
         frozen.admit(tool_name)
@@ -204,7 +205,7 @@ def run_mcp_tool[T](
         _wait_until_ready(content_readiness, timeout_sec)
 
     serving = get_context()
-    call = TimedExecution(ToolCaller(tool_name, tool_audit.client_id(ctx)), deadline_started, timeout_sec,
+    call = TimedExecution(ToolCaller(tool_name, audit.client_id(ctx)), deadline_started, timeout_sec,
                           check_wait=serving.check_wait, search=tool_name == 'recall')
     work = _ToolWork(call, fn, finalize, serving, call_audit, breach_check=breach_check,
                      content_readiness=content_readiness)
@@ -260,7 +261,7 @@ class _ToolWork:
         try:
             admission_timeout = max(0.0, self.call.deadline - time.perf_counter())
             with (self.serving.request(), operation_scope(operation_type, initiator=Initiator.MCP,
-                                                         timeout_sec=admission_timeout),
+                                                          timeout_sec=admission_timeout),
                   inference_request(deadline=self.call.deadline)):
                 if self.call_audit is not None and read_posture.active():
                     self.call_audit.frozen = True
@@ -273,14 +274,14 @@ class _ToolWork:
 
                 with background_mutation_unit("mcp-tool-execution") as admitted:
                     if not admitted:
-                        raise tool_refusals.admission_refused()
+                        raise refusals.admission_refused()
                     content_access.check_content_access(
                         tool_name, breach_check=self.breach_check, content_readiness=self.content_readiness,
                     )
                     return self.run()
         except OperationRefusedError as exc:
             self.call.check_admission_refusal(exc)
-            raise tool_refusals.operation_refused(exc) from exc
+            raise refusals.operation_refused(exc) from exc
 
 
 def _settled[T](call: TimedExecution, work: Callable[[], T], *, frozen: Any, writes: bool) -> T:
@@ -289,12 +290,12 @@ def _settled[T](call: TimedExecution, work: Callable[[], T], *, frozen: Any, wri
         call.start(work, frozen=frozen)
         return call.result()
     except RequestDeadlineExceeded as exc:
-        raise tool_refusals.timed_out(call.caller, exc, search=call.search,
-                                       writes=writes and not call.execution_prevented) from None
+        raise refusals.timed_out(call.caller, exc, search=call.search,
+                                 writes=writes and not call.execution_prevented) from None
     except MCPError:
         raise
     except Exception as exc:
-        known_error = tool_refusals.content_error(call.caller.name, call.caller.client_id, exc)
+        known_error = refusals.content_error(call.caller.name, call.caller.client_id, exc)
         if known_error is not None:
             raise known_error from exc
         raise

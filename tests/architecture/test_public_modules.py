@@ -376,6 +376,7 @@ PUBLIC_MODULES = {
     }),
     'daecore.storage.database': frozenset({'daecore.storage.database'}),
     'daecore.server.reads.exact': frozenset({'daecore.server.reads.exact'}),
+    'daecore.server.tool_calls': frozenset({'daecore.server.tool_calls'}),
 }
 # Package -> the internals its tests and the eval harness may also reach.
 TEST_INTERNALS = {
@@ -407,6 +408,14 @@ TEST_INTERNALS = {
         'daecore.retrieval.ingest_governor',
         'daecore.retrieval.resource_budget',
         'daecore.retrieval.watch_specs',
+    }),
+    'daecore.server.tool_calls': frozenset({
+        'daecore.server.tool_calls.arguments',
+        'daecore.server.tool_calls.audit',
+        'daecore.server.tool_calls.content_access',
+        'daecore.server.tool_calls.runtime',
+        'daecore.server.tool_calls.slots',
+        'daecore.server.tool_calls.worker',
     }),
 }
 TEST_IMPORTERS = ('tests/', 'eval/')

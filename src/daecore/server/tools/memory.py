@@ -18,7 +18,7 @@ from daecore.server.lifecycle import get_context
 from daecore.server.mutations import mutation_author
 from daecore.server.packets import PendingToolResult, RememberPacket, remember_packet
 from daecore.server.refusals import InvalidField
-from daecore.server.tool_runtime import mcp_tool_guard
+from daecore.server.tool_calls import mcp_tool_guard
 from daecore.server.tools._arguments import MEMORY_WRITING, CitationList, Model, Readopt
 from daecore.server.tools._evidence import corpus_citation_resolver
 from daecore.server.tools._mutation_replies import (

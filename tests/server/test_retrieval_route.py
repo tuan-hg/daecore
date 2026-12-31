@@ -408,7 +408,7 @@ def runtime_probe(monkeypatch):
     from daecore.observability import event_log
     from daecore.operations import runtime
     from daecore.relay_support import protocol
-    from daecore.server import content_access
+    from daecore.server import tool_calls
     from daecore.server.lifecycle import get_context
 
     probe = SimpleNamespace(scopes=[], events=[], settled=threading.Event())
@@ -440,7 +440,7 @@ def runtime_probe(monkeypatch):
 
     monkeypatch.setattr(serving, 'request', request)
     monkeypatch.setattr(runtime, 'operation_scope', admit)
-    monkeypatch.setattr(content_access, 'check_content_access', lambda *a, **kw: None)
+    monkeypatch.setattr(tool_calls, 'check_content_access', lambda *a, **kw: None)
     monkeypatch.setattr(event_log, 'append_daemon_event', event)
     monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '5')
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30)
@@ -460,8 +460,8 @@ def test_http_worker_keeps_the_original_deadline_after_scheduling_and_admission(
     from daecore.operations.contract import Initiator
     from daecore.operations.errors import OperationRefusal, OperationRefusedError
     from daecore.operations.registry import HTTP_ENTRYPOINT_OPERATION_TYPES
-    from daecore.server import tool_worker
     from daecore.server.reads import execution as read_execution
+    from daecore.server.tool_calls import worker
 
     clock = [1000.0]
     seen = []
@@ -495,7 +495,7 @@ def test_http_worker_keeps_the_original_deadline_after_scheduling_and_admission(
             parsed, mode=parsed.mode, error='executed', code='test_read',
         ))
 
-    monkeypatch.setattr(tool_worker, 'ThreadPoolExecutor', ScheduledExecutor)
+    monkeypatch.setattr(worker, 'ThreadPoolExecutor', ScheduledExecutor)
     monkeypatch.setattr(runtime, 'operation_scope', admit)
     monkeypatch.setattr(read_execution, 'execute_retrieval', execute)
     request = RetrievalRequest.search('query')
@@ -610,7 +610,7 @@ def test_a_failed_coordination_lock_is_the_daemons_fault_not_unavailability(monk
 def test_cancelled_http_wait_keeps_the_original_deadline_and_slot_until_completion(monkeypatch, runtime_probe):
     import threading
 
-    from daecore.server import tool_runtime
+    from daecore.server import tool_calls
 
     entered, release, watchdog_started, watchdog_done = (threading.Event() for _ in range(4))
     clock = [1000.0]
@@ -635,7 +635,7 @@ def test_cancelled_http_wait_keeps_the_original_deadline_and_slot_until_completi
         assert release.wait(3)
 
     async def run():
-        task = asyncio.create_task(tool_runtime.run_http_tool('/retrieval', execute))
+        task = asyncio.create_task(tool_calls.run_http_tool('/retrieval', execute))
         assert await asyncio.to_thread(entered.wait, 2)
         clock[0] += 8
         task.cancel()
@@ -659,7 +659,8 @@ def test_cancelled_queued_http_future_never_runs_or_arms_containment(monkeypatch
     import threading
     from concurrent.futures import Future
 
-    from daecore.server import tool_runtime, tool_worker
+    from daecore.server import tool_calls
+    from daecore.server.tool_calls import worker
 
     queued = Future()
     submitted = asyncio.Event()
@@ -681,11 +682,11 @@ def test_cancelled_queued_http_future_never_runs_or_arms_containment(monkeypatch
         assert not thread.name.startswith('daecore-timeout-hard-exit-')
         return real_start(thread)
 
-    monkeypatch.setattr(tool_worker, 'ThreadPoolExecutor', QueuedExecutor)
+    monkeypatch.setattr(worker, 'ThreadPoolExecutor', QueuedExecutor)
     monkeypatch.setattr(threading.Thread, 'start', start)
 
     async def run():
-        task = asyncio.create_task(tool_runtime.run_http_tool('/retrieval', lambda: pytest.fail('queued body ran')))
+        task = asyncio.create_task(tool_calls.run_http_tool('/retrieval', lambda: pytest.fail('queued body ran')))
         await submitted.wait()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -705,8 +706,9 @@ def test_mcp_and_http_share_capacity_until_the_actual_http_body_ends(
     from concurrent.futures import ThreadPoolExecutor
 
     from daecore.relay_support import protocol
-    from daecore.server import health, tool_runtime
+    from daecore.server import health
     from daecore.server.reads import execution as read_execution
+    from daecore.server.tool_calls import runtime
 
     release = threading.Event()
     entered = [threading.Event() for _ in range(4)]
@@ -719,8 +721,8 @@ def test_mcp_and_http_share_capacity_until_the_actual_http_body_ends(
         assert release.wait(4)
 
     def mcp(index):
-        with tool_runtime.request_deadline(time.perf_counter(), 5):
-            return tool_runtime.run_mcp_tool('health', None, lambda: hold(index))
+        with runtime.request_deadline(time.perf_counter(), 5):
+            return runtime.run_mcp_tool('health', None, lambda: hold(index))
 
     def execute(parsed):
         hold(3)
@@ -841,7 +843,7 @@ from daecore.daemon.attachments import AttachmentRegistry, install_registry
 from daecore.operations import runtime
 from daecore.relay_support import protocol
 from daecore.retrieval.contracts import RetrievalRequest
-from daecore.server import content_access, maintenance
+from daecore.server import maintenance, tool_calls
 from daecore.server.http.builder import wrap_http_app
 from daecore.server.reads import execution as read_execution
 from tests.server._auth_support import ticket_header_bytes
@@ -850,7 +852,7 @@ from tests.server._auth_support import ticket_header_bytes
 def admit(*args, **kwargs):
     yield
 runtime.operation_scope = admit
-content_access.check_content_access = lambda *a, **kw: None
+tool_calls.check_content_access = lambda *a, **kw: None
 maintenance.maintenance_admission_refusal = lambda: None
 protocol.TOOL_TIMEOUT_SEC = .5
 os.environ['DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC'] = '.1'

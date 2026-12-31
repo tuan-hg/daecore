@@ -11,7 +11,7 @@ import pytest
 
 from daecore.request_deadline import REPLY_RESERVE
 from daecore.server.lifecycle import get_context
-from daecore.server.tool_runtime import request_deadline
+from daecore.server.tool_calls.runtime import request_deadline
 from tests._helpers.replies import rendered
 from tests.server._link_fixture import GUIDE, _guide_passage, _remember
 from tests.server._link_fixture import served as served

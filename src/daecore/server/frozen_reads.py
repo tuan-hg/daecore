@@ -27,9 +27,9 @@ from daecore.memory.consent import consent_state
 from daecore.memory.forget import unresolved_forget_requests
 from daecore.operations.frozen_read import FrozenReadRefused
 from daecore.request_deadline import bind_deadline, current_deadline
-from daecore.server import content_access, tool_audit
 from daecore.server.reads.pagination import access_binding
 from daecore.server.scoping import load_registry_or_none
+from daecore.server.tool_calls import check_frozen_content_access, current_call_audit
 from daecore.server.tools import browse, health, inspect, recall
 from daecore.time_utils import utc_now
 
@@ -235,7 +235,7 @@ class FrozenReads:
             with read_posture.bind(None):
                 if sentinel_state(scope='user') != 'enabled':
                     raise FrozenReadRefused(self.capability.retry_after_sec)
-                content_access.check_frozen_content_access(tool, self._config)
+                check_frozen_content_access(tool, self._config)
                 requests = unresolved_forget_requests(self._config)
                 if any(row.status == 'executing' or row.execute_after <= now for row in requests):
                     raise FrozenReadRefused(self.capability.retry_after_sec)
@@ -283,7 +283,7 @@ class FrozenReads:
 
     def call(self, tool, **arguments):
         """Use the existing guarded handler; non-read tools are never queued."""
-        audit = tool_audit.current_call_audit()
+        audit = current_call_audit()
         if audit is not None:
             audit.frozen = True
         try:

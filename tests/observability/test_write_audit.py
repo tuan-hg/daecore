@@ -49,24 +49,25 @@ def test_write_audit_tools_are_the_six_public_write_tools() -> None:
 
 def _through_middleware(tool_name: str, call):
     """Run ``call`` as the SDK would, inside the request middleware."""
-    from daecore.server import tool_requests
+    from daecore.server import tool_calls
 
     async def call_next(_ctx):
         return call()
 
     ctx = SimpleNamespace(method='tools/call', params={'name': tool_name, 'arguments': {}})
-    return asyncio.run(tool_requests.ToolRequestMiddleware()(ctx, call_next))
+    return asyncio.run(tool_calls.ToolRequestMiddleware()(ctx, call_next))
 
 
 def test_guarded_write_tool_leaves_one_completed_row(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    from daecore.server import tool_runtime
+    from daecore.server import tool_calls
+    from daecore.server.tool_calls import runtime
 
     monkeypatch.setattr(
-        tool_runtime, 'run_mcp_tool', run_tool_inline,
+        runtime, 'run_mcp_tool', run_tool_inline,
     )
 
-    @tool_runtime.mcp_tool_guard('remember')
+    @tool_calls.mcp_tool_guard('remember')
     def remember(content: str, ctx=None) -> str:
         return f'stored {content}'
 
@@ -88,13 +89,14 @@ def test_guarded_write_tool_records_the_error_outcome_and_reraises(
     tmp_path, monkeypatch,
 ) -> None:
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    from daecore.server import tool_runtime
+    from daecore.server import tool_calls
+    from daecore.server.tool_calls import runtime
 
     monkeypatch.setattr(
-        tool_runtime, 'run_mcp_tool', run_tool_inline,
+        runtime, 'run_mcp_tool', run_tool_inline,
     )
 
-    @tool_runtime.mcp_tool_guard('correct_memory')
+    @tool_calls.mcp_tool_guard('correct_memory')
     def correct_memory(target: str, ctx=None) -> str:
         raise ValueError('target is not current')
 
@@ -119,11 +121,12 @@ def _as_sdk(call):
 
 def test_an_exception_answered_as_an_error_reply_keeps_its_class(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    from daecore.server import tool_runtime
+    from daecore.server import tool_calls
+    from daecore.server.tool_calls import runtime
 
-    monkeypatch.setattr(tool_runtime, 'run_mcp_tool', run_tool_inline)
+    monkeypatch.setattr(runtime, 'run_mcp_tool', run_tool_inline)
 
-    @tool_runtime.mcp_tool_guard('recall')
+    @tool_calls.mcp_tool_guard('recall')
     def recall(query: str, ctx=None) -> str:
         raise LookupError('index unreadable')
 
@@ -135,12 +138,13 @@ def test_an_exception_answered_as_an_error_reply_keeps_its_class(tmp_path, monke
 
 def test_a_reply_that_fails_to_serialize_is_not_recorded_as_served(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    from daecore.server import tool_runtime
+    from daecore.server import tool_calls
     from daecore.server.packets import PendingToolResult
+    from daecore.server.tool_calls import runtime
 
-    monkeypatch.setattr(tool_runtime, 'run_mcp_tool', run_tool_inline)
+    monkeypatch.setattr(runtime, 'run_mcp_tool', run_tool_inline)
 
-    @tool_runtime.mcp_tool_guard('recall')
+    @tool_calls.mcp_tool_guard('recall')
     def recall(query: str, ctx=None) -> dict:
         return PendingToolResult({'tool': 'recall', 'ok': True, 'outcome': 'served',
                                   'items': [{'id': 'mem_0123', 'content': object()}]},
@@ -156,7 +160,8 @@ def test_a_runtime_refusal_records_its_error_code(tmp_path, monkeypatch) -> None
     """Every refusal the runtime raises is an ``MCPError``; the code is what
     separates a throttled or fenced call from a failure in the audit."""
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    from daecore.server import tool_runtime
+    from daecore.server import tool_calls
+    from daecore.server.tool_calls import runtime
 
     def refuse(name, ctx, fn, **kw):
         raise MCPError(
@@ -164,9 +169,9 @@ def test_a_runtime_refusal_records_its_error_code(tmp_path, monkeypatch) -> None
             message='operation refused',
         )
 
-    monkeypatch.setattr(tool_runtime, 'run_mcp_tool', refuse)
+    monkeypatch.setattr(runtime, 'run_mcp_tool', refuse)
 
-    @tool_runtime.mcp_tool_guard('correct_memory')
+    @tool_calls.mcp_tool_guard('correct_memory')
     def correct_memory(ctx=None) -> str:
         return 'never reached'
 
@@ -178,13 +183,14 @@ def test_a_runtime_refusal_records_its_error_code(tmp_path, monkeypatch) -> None
 
 def test_read_tools_write_a_read_audit_row(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    from daecore.server import tool_runtime
+    from daecore.server import tool_calls
+    from daecore.server.tool_calls import runtime
 
     monkeypatch.setattr(
-        tool_runtime, 'run_mcp_tool', run_tool_inline,
+        runtime, 'run_mcp_tool', run_tool_inline,
     )
 
-    @tool_runtime.mcp_tool_guard('recall')
+    @tool_calls.mcp_tool_guard('recall')
     def recall(query: str, ctx=None) -> str:
         return 'evidence'
 

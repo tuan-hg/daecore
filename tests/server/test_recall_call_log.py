@@ -1,9 +1,9 @@
 """Recall's call-log row says how its search went, without any content."""
 from __future__ import annotations
 
-from daecore.server import tool_audit
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.reads import execution as read_execution
+from daecore.server.tool_calls.audit import call_audit
 from tests._helpers.evidence_ids import corp_ref
 from tests._helpers.recall_packet import with_recording_date
 from tests.server.test_recall_embedder_degradation import _break_embedder
@@ -12,7 +12,7 @@ from tests.server.test_recall_embedder_degradation import recall_boundary as rec
 
 def _facts(tool, *args, **kwargs) -> dict:
     """The facts one recall adds to its call-log row."""
-    with tool_audit.call_audit('recall', {}) as audit:
+    with call_audit('recall', {}) as audit:
         tool(*args, ctx=None, **kwargs)
     return audit.facts
 

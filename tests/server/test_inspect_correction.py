@@ -284,7 +284,7 @@ def test_an_undo_that_cannot_check_the_files_in_time_changes_nothing(served, mon
     import time
 
     from daecore.request_deadline import REPLY_RESERVE
-    from daecore.server.tool_runtime import request_deadline
+    from daecore.server.tool_calls.runtime import request_deadline
     from daecore.storage.index import document_reads
 
     def endless(conn):

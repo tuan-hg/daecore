@@ -10,9 +10,9 @@ from dataclasses import dataclass
 
 from mcp.shared.exceptions import MCPError
 
-from daecore.server import tool_refusals
 from daecore.server.lifecycle import get_context
-from daecore.server.tool_refusals import content_error, lock_fault_refusal
+
+from . import refusals
 
 # The part of the tool deadline kept for the recall itself. The other 20 of 30 seconds cover an ordinary warm-up from
 # models already on disk.
@@ -107,7 +107,7 @@ def _assert_tool_store_unlocked(tool_name: str, *, allow_locked_health: bool = T
     try:
         assert_unlocked()
     except StoreLockedError as exc:
-        raise tool_refusals.store_locked(exc) from exc
+        raise refusals.store_locked(exc) from exc
 
 
 def _assert_recall_breach_gate(tool_name: str) -> None:
@@ -125,8 +125,8 @@ def _assert_recall_breach_gate(tool_name: str) -> None:
         watcher.assert_recall_allowed()
     except Exception as exc:  # Fail closed even if the integrity module cannot load.
         if breach_error_type is not None and isinstance(exc, breach_error_type):
-            raise tool_refusals.breach_active(tool_name, exc.state) from exc
-        raise tool_refusals.breach_undecidable(tool_name, exc) from exc
+            raise refusals.breach_active(tool_name, exc.state) from exc
+        raise refusals.breach_undecidable(tool_name, exc) from exc
 
 
 def _assert_no_index_fault(tool_name: str, coordinator) -> None:
@@ -136,7 +136,7 @@ def _assert_no_index_fault(tool_name: str, coordinator) -> None:
     """
     snap = coordinator.snapshot()
     if snap.index_faulted:
-        raise tool_refusals.index_fault(tool_name, snap.detail or '')
+        raise refusals.index_fault(tool_name, snap.detail or '')
 
 
 def _assert_content_path_warm(tool_name: str) -> None:
@@ -166,12 +166,12 @@ def _failed_readiness_error(tool_name: str, snap) -> MCPError | None:
     if snap.phase != PHASE_FAILED:
         return None
     if snap.failure_class == FAILURE_MODELS_MISSING:
-        return tool_refusals.models_missing(tool_name, detail=snap.detail, repair=snap.repair)
+        return refusals.models_missing(tool_name, detail=snap.detail, repair=snap.repair)
     if snap.failure_class == FAILURE_LOCKED:
         # Locked-store failures are refused by the store gate before this
         # one, whose error vocabulary is more specific.
         return None
-    return tool_refusals.readiness_failed(
+    return refusals.readiness_failed(
         tool_name, failure_class=snap.failure_class, detail=snap.detail, repair=snap.repair,
     )
 
@@ -195,7 +195,7 @@ def _cold_path_error(tool_name: str, serving, snap) -> MCPError | None:
     if ready:
         _start_warm(serving)
     # Warm-up names why it has not finished, such as a model waiting for free memory.
-    return tool_refusals.warming(tool_name, cold_component, detail=None if ready else snap.detail)
+    return refusals.warming(tool_name, cold_component, detail=None if ready else snap.detail)
 
 
 def _start_warm(serving) -> None:
@@ -309,8 +309,6 @@ __all__ = [
     'RefusalCause',
     'check_content_access',
     'check_frozen_content_access',
-    'content_error',
-    'lock_fault_refusal',
     'read_refusals',
     'wait_content_path_ready',
     'wait_content_path_ready_async',
