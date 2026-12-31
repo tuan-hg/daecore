@@ -1891,7 +1891,7 @@ The first memory warns against the rollback. The second looks like permission, b
       "type": "array"
     },
     "query": {
-      "description": "One short natural-language evidence question of at most about 80 words, such as \"Why was this retry limit chosen?\"; a longer one is refused. Include a known condition when it changes the answer; avoid speculative alternatives or long lists of terms.",
+      "description": "One short natural-language question of at most about 80 words; a longer one is refused. Search sees only this text, so name what you mean. Include a known condition when it changes the answer; avoid speculative alternatives or long lists of terms.",
       "type": "string"
     },
     "recorded_from": {

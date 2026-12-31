@@ -144,8 +144,8 @@ claim in its source document.
 @described_by(_RECALL_DESCRIPTION)
 def recall(
     query: Annotated[str, Field(description=(
-        'One short natural-language evidence question of at most about 80 words, such as "Why was this retry '
-        'limit chosen?"; a longer one is refused. Include a known condition when it changes the answer; avoid '
+        'One short natural-language question of at most about 80 words; a longer one is refused. Search sees only '
+        'this text, so name what you mean. Include a known condition when it changes the answer; avoid '
         'speculative alternatives or long lists of terms.'
     ))],
     workspaces: Workspaces = 'current',
