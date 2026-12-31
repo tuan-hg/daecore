@@ -1,9 +1,4 @@
-"""Content-free JSON Schemas for the replies actually delivered in MCP text.
-
-Packet return annotations and final-view declarations remain their owners.
-This compiler applies the shared disclosure rules to those definitions; it
-does not advertise internal packets as public results or add a result channel.
-"""
+"""The JSON Schemas of the replies that MCP delivers, built from the packet and view types that own the fields."""
 from __future__ import annotations
 
 import hashlib
@@ -41,12 +36,18 @@ _READ_REQUIREMENTS = {
                ('full_text', '[]'): ('id', 'content'), ('record_facts', '[]'): ('id',)},
     'explore_link': {(): ('root', 'levels', 'counts', 'complete')},
 }
+_VIEW_REQUIREMENTS = {MemoryInspectionView: {(): ('memory_revision', 'current', 'created_at')}}
+# The id's lane distinguishes otherwise overlapping inspection shapes.
+# Tokens and reference suffixes remain opaque to this result schema.
+_ID_PATTERNS = {MemoryInspectionView: '^(mem|imp)_', PassageInspectionView: '^corp_', DocumentPageView: '^doc_'}
+_FAILURE_FIELDS = ('code', 'error', 'retryable', 'by', 'action', 'field')
+_DEFINITIONS = '#/$defs/'
 
 
 def _nodes(root, node, path=()):
     """Walk declared structural fields only, resolving local schema references."""
     if '$ref' in node:
-        yield from _nodes(root, root['$defs'][node['$ref'].removeprefix('#/$defs/')], path)
+        yield from _nodes(root, root['$defs'][node['$ref'].removeprefix(_DEFINITIONS)], path)
     elif 'anyOf' in node:
         for branch in node['anyOf']:
             yield from _nodes(root, branch, path)
@@ -85,84 +86,101 @@ def _require(root, requirements):
             raise ValueError(f'no declared shape at {path} carries {", ".join(fields)}')
 
 
+def _references(value):
+    """The definitions that a schema uses, leaving out its literal values and the definitions themselves."""
+    if isinstance(value, dict):
+        reference = value.get('$ref')
+        if isinstance(reference, str) and reference.startswith(_DEFINITIONS):
+            yield reference.removeprefix(_DEFINITIONS)
+        value = [item for key, item in value.items() if key not in {'$defs', 'const', 'enum', 'default', 'examples'}]
+    if isinstance(value, list):
+        for item in value:
+            yield from _references(item)
+
+
 def _prune_definitions(schema):
     """Omitted packet fields must not leave their unused definitions published."""
-    def references(value):
-        if isinstance(value, list):
-            for item in value:
-                yield from references(item)
-        elif isinstance(value, dict):
-            for key, item in value.items():
-                if key == '$ref' and isinstance(item, str) and item.startswith('#/$defs/'):
-                    yield item.removeprefix('#/$defs/')
-                elif key not in {'$defs', 'const', 'enum', 'default', 'examples'}:
-                    yield from references(item)
-
     definitions = schema.pop('$defs', {})
-    used, pending = set(), set(references(schema))
+    used, pending = set(), set(_references(schema))
     while pending:
         name = pending.pop()
-        if name not in used:
-            used.add(name)
-            pending.update(references(definitions[name]))
+        used.add(name)
+        pending.update(set(_references(definitions[name])) - used)
     if used:
         schema['$defs'] = {key: value for key, value in definitions.items() if key in used}
     return schema
 
 
-def _success(tool, packet_type, view_type=None, *, reference=None):
-    schema = result_schema(view_type or packet_type)
+def _add_envelope(schema):
+    """The fields of every successful reply, whichever view it shows."""
     envelope = result_schema(packets.ToolPacket)
     properties = schema.setdefault('properties', {})
-    properties.update({key: envelope['properties'][key] for key in ('duration_ms', 'outcome')})
+    properties['duration_ms'] = envelope['properties']['duration_ms']
     properties['outcome'] = {'type': 'string', 'not': {'enum': list(packets.FAILURE_OUTCOMES)}}
     required = schema.setdefault('required', [])
     required.extend(key for key in ('duration_ms', 'outcome') if key not in required)
-    # Notices are produced by every read family, independently of its view.
     if 'notices' not in properties:
-        notice = result_schema(packets.Notice)
-        properties['notices'] = {'type': 'array', 'items': notice}
-    _remove(schema, [(key,) for key in (*INTERNAL_FIELDS, 'code', 'error', 'retryable', 'by', 'action', 'field')])
+        properties['notices'] = {'type': 'array', 'items': result_schema(packets.Notice)}
+
+
+def _name_workspace(node):
+    """Publish a workspace by name, beside the id that is removed afterwards."""
+    fields = node.get('properties', {})
+    if 'workspace_id' in fields:
+        fields['workspace'] = deepcopy(fields['workspace_id'])
+    return fields
+
+
+def _name_workspaces(schema, field):
+    """Give each item of an evidence list, and each other location of its text, its workspace by name."""
+    for item in _nodes(schema, schema, (field, '[]')):
+        fields = _name_workspace(item)
+        if 'origin_workspace_ids' in fields:
+            origin = result_schema(MemoryInspectionView)['properties']
+            fields.update({key: deepcopy(origin[key]) for key in ('origin_workspaces', 'origin_workspaces_total')})
+    _remove(schema, [(field, '[]', name) for name in ('details', 'workspace_id', 'origin_workspace_ids')])
+    files = (field, '[]', 'also_in', 'files', '[]')
+    for location in _nodes(schema, schema, files):
+        _name_workspace(location)
+        if 'workspace_id' in location.get('required', ()):
+            location['required'].append('workspace')
+    _remove(schema, [(*files, 'workspace_id')])
+
+
+def _add_read_fields(schema, tool):
     for field in EMPTY_READ_LISTS.get(tool, ()):
         if field in schema['required']:
             schema['required'].remove(field)
-    properties['workspace'] = {'type': 'string'}
+    schema['properties']['workspace'] = {'type': 'string'}
     if tool in EVIDENCE_FIELDS or tool == 'inspect':
-        properties['evidence_policy'] = {'type': 'string'}
+        schema['properties']['evidence_policy'] = {'type': 'string'}
     for field in EVIDENCE_FIELDS.get(tool, ()):
-        for item in _nodes(schema, schema, (field, '[]')):
-            fields = item.get('properties', {})
-            if 'workspace_id' in fields:
-                fields['workspace'] = deepcopy(fields['workspace_id'])
-            if 'origin_workspace_ids' in fields:
-                origin = result_schema(MemoryInspectionView)['properties']
-                fields.update({key: deepcopy(origin[key]) for key in
-                               ('origin_workspaces', 'origin_workspaces_total')})
-        _remove(schema, [(field, '[]', name) for name in ('details', 'workspace_id', 'origin_workspace_ids')])
-        # Other locations of a passage's text name their workspaces the same way.
-        for location in _nodes(schema, schema, (field, '[]', 'also_in', 'files', '[]')):
-            fields = location.get('properties', {})
-            if 'workspace_id' in fields:
-                fields['workspace'] = deepcopy(fields['workspace_id'])
-                if 'workspace_id' in location.get('required', ()):
-                    location['required'].append('workspace')
-        _remove(schema, [(field, '[]', 'also_in', 'files', '[]', 'workspace_id')])
-    _require(schema, _READ_REQUIREMENTS.get(tool, {}))
-    if view_type is MemoryInspectionView:
-        _require(schema, {(): ('memory_revision', 'current', 'created_at')})
-    if view_type in (MemoryInspectionView, PassageInspectionView, DocumentPageView):
-        # The id's lane distinguishes otherwise overlapping inspection shapes.
-        # Tokens and reference suffixes remain opaque to this result schema.
-        properties['id']['pattern'] = ('^(mem|imp)_' if view_type is MemoryInspectionView else
-                                        '^corp_' if view_type is PassageInspectionView else '^doc_')
+        _name_workspaces(schema, field)
+
+
+def _identify_view(schema, view_type):
+    """What tells one inspection shape from the others."""
+    _require(schema, _VIEW_REQUIREMENTS.get(view_type, {}))
+    if view_type in _ID_PATTERNS:
+        schema['properties']['id']['pattern'] = _ID_PATTERNS[view_type]
     if view_type is LinkInspectionView:
         # Every root names what it is and when it was recorded.
-        properties['of'] = {'type': 'object', 'required': ['id', 'kind', 'recorded_at', 'time_basis'],
-                            'properties': {'id': {'type': 'string'}, 'kind': {'type': 'string'},
-                                           **result_schema(ContentDate)['properties']}}
-    if 'more' in properties:
+        schema['properties']['of'] = {
+            'type': 'object', 'required': ['id', 'kind', 'recorded_at', 'time_basis'],
+            'properties': {'id': {'type': 'string'}, 'kind': {'type': 'string'},
+                           **result_schema(ContentDate)['properties']}}
+
+
+def _success(tool, packet_type, view_type=None, *, reference=None):
+    schema = result_schema(view_type or packet_type)
+    _add_envelope(schema)
+    _remove(schema, [(key,) for key in (*INTERNAL_FIELDS, *_FAILURE_FIELDS)])
+    _add_read_fields(schema, tool)
+    _require(schema, _READ_REQUIREMENTS.get(tool, {}))
+    _identify_view(schema, view_type)
+    if 'more' in schema['properties']:
         sections = include_sections(tool, reference)
-        properties['more'] = {'type': 'array', 'items': {'enum': list(sections)}, 'minItems': 1, 'uniqueItems': True}
+        schema['properties']['more'] = {'type': 'array', 'items': {'enum': list(sections)}, 'minItems': 1, 'uniqueItems': True}
     if tool == 'fetch_stats':
         schema['oneOf'] = [
             {'required': ['totals'], 'not': {'required': ['complete']}},
