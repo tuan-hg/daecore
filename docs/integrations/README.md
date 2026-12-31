@@ -108,12 +108,14 @@ The instructions and [MCP tool descriptions](#capability-discovery) help the
 agent decide when to act.
 
 - **Recall** prior evidence when it could inform a new question, also late in
-  long work, and before asking you about something already settled.
+  long work, and before asking you about something already settled. When nothing
+  fits, agents are told to say what is missing, and not to answer with something
+  similar.
 - **Remember** what should outlast the conversation: decisions with their
-  reasons, findings, your corrections, and lasting facts you mention in passing,
-  such as a preference or a deadline. A small request can hold one even when it
-  needs no search. Agents are told never to save passwords, API keys or other
-  secret values.
+  reasons, findings (also that something doesn't exist), your corrections, and
+  lasting facts you mention in passing, such as a preference or a deadline. A
+  small request can hold one even when it needs no search. Agents are told never
+  to save passwords, API keys or other secret values.
 - **Correct** a memory when you, checked evidence or the agent's own work shows
   that it is wrong or out of date.
 

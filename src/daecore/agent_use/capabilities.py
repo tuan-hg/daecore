@@ -632,7 +632,7 @@ COMMON_ROUTES = (
     'Every record holding given words or an identifier: `browse` with query {"where": {"contains": "..."}, '
     '"include": ["totals"]}; past about 60, narrow by date or workspace; follow `cursor` until none returns.',
     'What another host or model recorded: `browse` with query {"where": {"created_by": {"client": "..."}}}, or '
-    '"model" in its place, newest first.',
+    '"model" in its place.',
     'How a decision changed: `browse` with query {"where": {"contains": "...", "state": "all"}, "order": '
     '"oldest_first"}, or `inspect` a corrected memory with include ["lineage", "bodies"].',
     'Exact counts: `fetch_stats` with the same "where", and a "group" of up to two dimensions.',
@@ -652,7 +652,7 @@ COMMON_ROUTES = (
 
 def render_common_routes() -> str:
     """The instruction block's routes; each tool's own description stays its full contract."""
-    lines = ["COMMON ROUTES (each tool's own description is its full contract):"]
+    lines = ["COMMON ROUTES (each tool's description is its full contract):"]
     lines.extend(f"- {route}" for route in COMMON_ROUTES)
     return "\n".join(lines) + "\n"
 

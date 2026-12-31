@@ -198,9 +198,10 @@ MEMORY_WRITING = (
     'among others. Open with the fact or decision itself, in the words someone would search for. Then say who it '
     'concerns, why, how you know (reported or checked), and when it applies or stops applying. Keep exact names, '
     'numbers and dates, including dates for future plans; Daecore records the write time. A restriction needs its '
-    'reason and scope, or later agents will apply it too widely. Three to five sentences usually do; if it needs '
-    'headings or a list, it is probably several memories. New text must fit one search passage (about 4,000 '
-    'characters of prose). Leave out progress such as built, installed or pushed, which changes within hours. '
+    'reason and scope, or later agents will apply it too widely. If it says that something does not exist, name '
+    'where you looked. Three to five sentences usually do; if it needs headings or a list, it is probably several '
+    'memories. New text must fit one search passage (about 4,000 characters of prose). Leave out progress such as '
+    'built, installed or pushed, which changes within hours. '
     + WORK_NAMING
 )
 

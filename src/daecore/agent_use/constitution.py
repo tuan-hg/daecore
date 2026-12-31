@@ -20,9 +20,9 @@ PROCEDURE_SENTENCES: tuple[str, ...] = (
     "Save what should outlast this conversation as soon as it settles, in "
     "Daecore and with its tools.",
     "That means a decision and its reason, a finding that would change later "
-    "work, a correction from the user, an open question the next session "
-    "needs, and any lasting fact the user mentions in passing, such as a "
-    "preference, a deadline or someone's role.",
+    "work (even that something doesn't exist), a correction from the user, an "
+    "open question the next session needs, and any lasting fact the user "
+    "mentions in passing, such as a preference, a deadline or someone's role.",
     "A trivial request needs no recall, but it can still hold one of these.",
     "Never save secret values such as passwords or API keys.",
     "When a memory turns out to be wrong, outdated or duplicated, or your own "
@@ -48,16 +48,18 @@ was settled. Keep doing this in long work and after your context is
 compacted. Reuse evidence you already have, and don't search at session
 start or just in case. Search shows the best matches, not all of them, so
 list or count exactly when you need every one. If nothing fits, try one
-clearer and one related question, then say what is missing.
+clearer and one related question, then say what is missing; don't answer
+with something similar.
 
 **Save what should outlast this conversation** as soon as it settles, in
 Daecore and with its tools. That means a decision and its reason, a finding
-that would change later work, a correction from the user, an open question
-the next session needs, and any lasting fact the user mentions in passing,
-such as a preference, a deadline or someone's role. A trivial request needs
-no recall, but it can still hold one of these. Leave out guesses and work in
-progress. If nothing lasting came up, save nothing. Never save secret values
-such as passwords or API keys.
+that would change later work (even that something doesn't exist), a
+correction from the user, an open question the next session needs, and any
+lasting fact the user mentions in passing, such as a preference, a deadline
+or someone's role. A trivial request needs no recall, but it can still hold
+one of these. Leave out guesses and work in progress. If nothing lasting
+came up, save nothing. Never save secret values such as passwords or API
+keys.
 
 **Keep memory true.** When a memory turns out to be wrong, outdated or
 duplicated, or your own work makes it so, correct it in the same turn; don't

@@ -25,6 +25,7 @@ only its opening sentence in a list. A good memory:
   without retiring unrelated information;
 - says who it concerns, why, and when it applies or stops applying;
 - keeps what someone reported apart from what was checked;
+- names where its author looked, if it says that something doesn't exist;
 - gives a restriction its reason and scope, so later agents don't apply it too widely.
 
 For example: **"Keep the last successful site build until a replacement passes its
