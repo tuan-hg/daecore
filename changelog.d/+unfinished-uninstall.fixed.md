@@ -1,1 +1,0 @@
-Fixed interrupted uninstalls that could never be finished: the suggested `--dry-run` always failed, and a damaged record or a half-deleted memory folder blocked every command. Stopping before anything is removed now leaves Daecore usable.

@@ -6,6 +6,31 @@ first under Improved.
 
 <!-- towncrier release notes start -->
 
+## 0.3.17 · December 31, 2026
+
+### New
+
+- Added `daecore sources --ignore` and `--declare`, which save an ignore pattern or a declared file or folder in the settings of a workspace and show which files that changes, so you no longer edit its section of `daecore.toml` by hand.
+
+### Improved
+
+- Improved how soon Daecore answers after you restart the computer or sign out. It now closes saved memory when your session ends, so the next start need not check all of it before the first answer.
+- Improved the comment above a workspace in `daecore.toml`, which now names the new folder after the workspace moves.
+- Improved the speed of every tool call in installations where memories have been [erased](https://github.com/tuan-hg/daecore/blob/main/docs/erasure.md), most of all when several calls run at once.
+
+### Fixed
+
+- Fixed Daecore calling the right encryption key wrong while another program, such as a backup tool, held one of its files. When it starts, it now waits a few seconds for the file. Commands name the file and say to try again.
+- Fixed Daecore locking everything and blaming your encryption key when it started with a damaged search index. It now starts, and every tool names the repair, `daecore refresh --all`. Tools work again after that without a restart.
+- Fixed `daecore add` refusing a whole project because of one folder it could not open or one file name it could not use. It now indexes the rest and names what it left out before it asks. With `--json` the list is under `not_read`.
+- Fixed `daecore setup` stopping with "Workspace repair could not be planned" while any added workspace held a folder it could not open. Setup now updates everything it can read and keeps earlier search results from that folder.
+- Fixed an agent's call, such as a save, looking refused when Daecore was turned off before the reply arrived. The call may have worked, so the agent now hears that no answer came and that it should retry.
+- Fixed interrupted uninstalls that could never be finished: the suggested `--dry-run` always failed, and a damaged record or a half-deleted memory folder blocked every command. Stopping before anything is removed now leaves Daecore usable.
+- Fixed plain `daecore uninstall` deleting your memory after an interrupted `daecore uninstall --purge`. It now keeps memory that is still complete, and always shows what it will remove and asks before it deletes anything.
+- Fixed saved settings and other small files that Daecore had just changed possibly going back to their previous version on Windows after a power loss.
+- Fixed updates, imports, restores and moves of Daecore's folder stopping with an error when the computer's clock was set back while they ran.
+- Fixed your agent app's log not saying why Daecore is missing when another program uses its port, or when Daecore first finishes an interrupted update or restore. It now names the reason and the command to run.
+
 ## 0.3.16 · December 29, 2026
 
 ### Improved

@@ -1,1 +1,0 @@
-Fixed Daecore locking everything and blaming your encryption key when it started with a damaged search index. It now starts, and every tool names the repair, `daecore refresh --all`. Tools work again after that without a restart.

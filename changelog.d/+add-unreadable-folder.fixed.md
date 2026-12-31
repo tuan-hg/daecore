@@ -1,1 +1,0 @@
-Fixed `daecore add` refusing a whole project because of one folder it could not open or one file name it could not use. It now indexes the rest and names what it left out before it asks. With `--json` the list is under `not_read`.

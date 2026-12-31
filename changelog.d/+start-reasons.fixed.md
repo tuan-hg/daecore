@@ -1,1 +1,0 @@
-Fixed your agent app's log not saying why Daecore is missing when another program uses its port, or when Daecore first finishes an interrupted update or restore. It now names the reason and the command to run.

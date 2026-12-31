@@ -1,1 +1,0 @@
-Fixed plain `daecore uninstall` deleting your memory after an interrupted `daecore uninstall --purge`. It now keeps memory that is still complete, and always shows what it will remove and asks before it deletes anything.

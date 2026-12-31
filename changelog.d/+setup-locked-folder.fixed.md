@@ -1,1 +1,0 @@
-Fixed `daecore setup` stopping with "Workspace repair could not be planned" while any added workspace held a folder it could not open. Setup now updates everything it can read and keeps earlier search results from that folder.
