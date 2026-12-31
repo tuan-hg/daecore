@@ -131,7 +131,7 @@ class CorpusMutation:
         that found nothing owed, what that look found. ``roots`` limits the pass to the workspaces there."""
         from functools import cache
 
-        from daecore.document_extraction.level import check_daemon_sweep
+        from daecore.document_extraction.binding import check_daemon_sweep
         from daecore.workspace.identity import root_key
 
         after_survey = cache(check_daemon_sweep)  # All surveyed workspaces share this one check.
@@ -180,7 +180,7 @@ class CorpusMutation:
         ``busy`` at once, its request already owed: a new watch owes one here, so a walk begun after it looks."""
         from functools import cache
 
-        from daecore.document_extraction.level import check_daemon_sweep
+        from daecore.document_extraction.binding import check_daemon_sweep
         from daecore.retrieval.file_ingest import FileRun
 
         check_level = cache(after_survey or check_daemon_sweep)

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.document_extraction import level, level_probe, session
+from daecore.document_extraction import binding, level, level_probe, session
 from daecore.file_hash import sha256_file
 from tests._helpers.decoder_program import runtime as enrolled_runtime
 from tests.indexing.test_windows_decoder_launcher import documents as documents
@@ -45,7 +45,7 @@ def test_real_level_with_paired_controls(tmp_path, request):
     assert store.check(lambda _: evidence).state == 'held'
     document = tmp_path / 'read.html'
     document.write_bytes(b'<p>Measured reader</p>')
-    with store.activate(program, daemon=True), session.ExtractionSession() as decoder:
+    with binding.bind_decoder(store, program, daemon=True), session.ExtractionSession() as decoder:
         assert decoder.extract(document, suffix='.html', sha256=sha256_file(document)).disposition == 'parsed'
 
 

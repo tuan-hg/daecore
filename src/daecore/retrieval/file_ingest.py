@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 from daecore import file_probe
-from daecore.document_extraction.level import reading_paused
+from daecore.document_extraction.binding import reading_paused
 from daecore.document_extraction.result import DecoderCrashed
 from daecore.document_formats import DOCUMENT_EXTRACTION_SUFFIXES
 from daecore.exception_text import type_name

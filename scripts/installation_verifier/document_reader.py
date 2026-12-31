@@ -18,7 +18,8 @@ PROTECTIONS = ('read', 'write', 'network', 'process') + (
 
 def probe(runtime, fixtures):
     """Read the existing receipt first. A normal command can retry a missing measurement."""
-    from daecore.document_extraction.level import RuntimeLevel, installed_decoder, reading_paused
+    from daecore.document_extraction.binding import installed_decoder, reading_paused
+    from daecore.document_extraction.level import RuntimeLevel
     from daecore.paths import home
     from daecore.reader_sandbox.activation import activate_selected
 

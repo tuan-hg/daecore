@@ -15,7 +15,7 @@ from functools import partial
 from pathlib import Path
 
 from daecore import file_probe
-from daecore.document_extraction.level import reading_paused
+from daecore.document_extraction.binding import reading_paused
 from daecore.retrieval import applied_rules, due_files, file_ingest, sweep
 from daecore.retrieval.build import ledger_rows
 from daecore.retrieval.build.workspaces import CandidateWorkspace

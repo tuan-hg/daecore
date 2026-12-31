@@ -7,7 +7,7 @@ from threading import Event
 
 import pytest
 
-from daecore.document_extraction import decode, extract_document, level, session
+from daecore.document_extraction import binding, decode, extract_document, session
 from daecore.file_hash import sha256_file
 from daecore.file_read import ReadFailed
 from daecore.reader_sandbox import activation
@@ -79,13 +79,13 @@ def test_failed_enrollment_pauses_prior_receipt_and_daemon_survey_can_repair(tmp
 
     supply_program(monkeypatch, prepare)
     with activation.activate_selected(daemon=False, first=True) as note:
-        assert 'scratch reader tree unavailable' in note and level.reading_paused()
-    assert level.installation_observation(store.home, root).state == 'moment'
+        assert 'scratch reader tree unavailable' in note and binding.reading_paused()
+    assert binding.installation_observation(store.home, root).state == 'moment'
     with activation.activate_selected(daemon=True):
-        assert level.reading_paused()
-        level.check_daemon_sweep()
-        assert not level.reading_paused()
-        level.check_daemon_sweep()
+        assert binding.reading_paused()
+        binding.check_daemon_sweep()
+        assert not binding.reading_paused()
+        binding.check_daemon_sweep()
     assert len(calls) == 3
     if sys.platform == 'win32':
         assert calls == [(True, False), (True, True), (True, True)]
@@ -98,10 +98,10 @@ def test_daemon_retries_a_missing_runtime_selection(tmp_path, monkeypatch):
     program = Program(store)
     supply_program(monkeypatch, lambda *_: program)
     with activation.activate_selected(daemon=True):
-        assert level.reading_paused()
+        assert binding.reading_paused()
         (root.parent / 'current').write_text(str(root))
-        level.check_daemon_sweep()
-        assert not level.reading_paused()
+        binding.check_daemon_sweep()
+        assert not binding.reading_paused()
         assert program.checks == 1
 
 
@@ -148,9 +148,9 @@ def test_a_pause_published_after_admission_stops_the_read(tmp_path, monkeypatch,
     path = tmp_path / 'guide.html'
     path.write_bytes(b'<p>Paused text</p>')
     with open_session(tmp_path, launch) as decoder:
-        program = level.installed_decoder().program
+        program = binding.installed_decoder().program
         answers = iter([False] * admitted)
-        monkeypatch.setattr(level, 'reading_paused', lambda: next(answers, True))
+        monkeypatch.setattr(binding, 'reading_paused', lambda: next(answers, True))
         with pytest.raises(ReadFailed, match='decoder_level'):
             decoder.extract(path, suffix='.html', sha256=sha256_file(path))
         assert program.starts == admitted - 1

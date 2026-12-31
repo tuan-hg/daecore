@@ -459,7 +459,7 @@ def test_replaced_payload_cannot_supply_another_capture(tmp_path, isolated_daeco
 
 
 def test_a_paused_decoder_releases_its_capture_and_does_not_replay_a_reply(tmp_path, monkeypatch, isolated_daecore_home):
-    from daecore.document_extraction import level
+    from daecore.document_extraction import binding
     from daecore.file_read import ReadFailed
 
     path = fixtures.html(tmp_path / 'guide.html')
@@ -467,7 +467,7 @@ def test_a_paused_decoder_releases_its_capture_and_does_not_replay_a_reply(tmp_p
         with decoder_copy(session) as copy:
             copy.write_bytes(path.read_bytes())
             session.extract(copy, suffix='.html', sha256=sha256_file(path), reader_identity='test', validate=str)
-        monkeypatch.setattr(level, 'reading_paused', lambda: True)
+        monkeypatch.setattr(binding, 'reading_paused', lambda: True)
         with pytest.raises(ReadFailed, match='decoder_level'), decoder_copy(session) as next_copy:
             next_copy.write_bytes(path.read_bytes())
             session.extract(next_copy, suffix='.html', sha256=sha256_file(path), reader_identity='test', validate=str)

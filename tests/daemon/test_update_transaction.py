@@ -221,7 +221,7 @@ def test_empty_installation_update_checkpoints_before_selecting_and_reopens(inst
 def test_update_reader_failure_keeps_the_data_decision_and_checks_the_restored_runtime(
     installation, monkeypatch, capsys, roll_back,
 ):
-    from daecore.document_extraction import level
+    from daecore.document_extraction import binding, level
     from tests._helpers.decoder_program import Program, supply_program
 
     item = installation
@@ -244,10 +244,10 @@ def test_update_reader_failure_keeps_the_data_decision_and_checks_the_restored_r
     assert result['status'] == ('failed-restored' if roll_back else 'committed')
     assert selected == [(item.candidate, item.old)] + ([(item.old, item.old)] if roll_back else [])
     if roll_back:
-        assert level.installation_observation(item.home, item.old).state == 'held'
+        assert binding.installation_observation(item.home, item.old).state == 'held'
     else:
         assert runtime.current_target() == item.candidate
-        assert level.installation_observation(item.home, item.candidate).state == 'moment'
+        assert binding.installation_observation(item.home, item.candidate).state == 'moment'
 
 
 def test_update_without_initialized_key_refuses_before_cutover(installation, monkeypatch):

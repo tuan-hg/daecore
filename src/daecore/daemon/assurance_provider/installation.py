@@ -133,7 +133,7 @@ class RuntimeConfigurationProvider(Check):
             # A direct package has no enrolled reader and cannot establish a sandbox receipt.
             return self._result(ObservationVerdict.WARN, "decoder_level_unmanaged", present)
         from daecore.daemon.runtime import artifact_currency, is_managed_runtime, pointer_target
-        from daecore.document_extraction.level import installation_observation
+        from daecore.document_extraction.binding import installation_observation
 
         target = pointer_target(pointer.parent)
         if target is None or not is_managed_runtime(target, runtime_root=pointer.parent):

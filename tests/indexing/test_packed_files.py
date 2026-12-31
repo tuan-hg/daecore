@@ -247,7 +247,7 @@ def test_a_heading_past_the_sixth_level_keeps_its_level(tmp_path):
 
 @pytest.mark.usefixtures('held_decoder')
 def test_a_native_document_names_its_reader_and_its_decoder(tmp_path):
-    from daecore.document_extraction.level import decoder_identity
+    from daecore.document_extraction.identity import decoder_identity
 
     page = b'<html><body><h1>Guide</h1><p>A page the document reader reads.</p></body></html>'
     root = _workspaces(tmp_path, **{'ws-a': {'guide.html': page}})['ws-a']

@@ -339,7 +339,7 @@ def stored_file(config, source, read: PackedRead, *, corpus: CorpusPass, workspa
 def _extraction(result: ReaderResult, source_path: str) -> dict | None:
     """A native document's decoder, the place in the file of each of its headings, and what it left out: each reason,
     and each note with its measure, extent and place. None for a file no decoder reads."""
-    from daecore.document_extraction.level import decoder_identity
+    from daecore.document_extraction.identity import decoder_identity
 
     suffix = PurePosixPath(source_path).suffix.lower()
     if suffix not in DOCUMENT_EXTRACTION_SUFFIXES:

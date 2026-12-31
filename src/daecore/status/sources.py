@@ -115,7 +115,7 @@ def _decisions(rows, *, source_path, include_all, review, daemon_alive):
         deadline = time.monotonic() + 2.0
         conn = connections.open_db_readonly(snapshot.path, allow_wal=True, require_current_schema=True, metadata_only=True, deadline=deadline)
         conn.execute('BEGIN')
-        from daecore.document_extraction.level import paused_reader_suffixes
+        from daecore.document_extraction.binding import paused_reader_suffixes
 
         warnings = warning_parameters(utc_now(), paused_suffixes=paused_reader_suffixes())
         for row in corpus:

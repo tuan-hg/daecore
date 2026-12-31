@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from daecore import runtime_use
-from daecore.document_extraction import level, session
+from daecore.document_extraction import binding, level, session
 from daecore.runtime_enrollment import enroll_runtime
 from daecore.security.key_material import home_identity
 from daecore.subprocesses import no_window_kwargs
@@ -55,7 +55,7 @@ class Program:
 def held_program(tmp_path, spawn=launch):
     store, _ = runtime(tmp_path / 'reader-installation', 'test')
     program = Program(store, spawn)
-    with store.activate(program, daemon=False):
+    with binding.bind_decoder(store, program, daemon=False):
         yield program
 
 

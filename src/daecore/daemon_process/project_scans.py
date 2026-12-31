@@ -11,7 +11,7 @@ from typing import Any
 
 from daecore import exception_text
 from daecore.config import load_authority, resolve_workspace_policy
-from daecore.document_extraction.level import check_daemon_sweep
+from daecore.document_extraction.binding import check_daemon_sweep
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.retrieval.name_scan import (

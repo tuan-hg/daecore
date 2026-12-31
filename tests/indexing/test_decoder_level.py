@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.document_extraction import level
+from daecore.document_extraction import binding, identity, level
 from tests._helpers.decoder_program import Program, runtime
 from tests.indexing.test_sweep import _NOTE, _T0, _Workspace
 
@@ -53,14 +53,14 @@ def test_failed_publication_pauses_reads_and_next_check_confirms(tmp_path, monke
 
     store, _ = runtime(tmp_path / 'installation', 'a')
     program = Program(store)
-    with store.activate(program, daemon=False):
+    with binding.bind_decoder(store, program, daemon=False):
         program.evidence['read'] = 'allowed'
         with monkeypatch.context() as fault:
             def refuse(*args):
                 raise OSError('receipt is unwritable')
             fault.setattr(level, 'publish_bytes', refuse)
             assert store.check(program.measure, force=True).state == 'moment'
-            assert level.reading_paused()
+            assert binding.reading_paused()
             peer = subprocess.run(
                 [sys.executable, '-B', '-c', 'import sys; from daecore.document_extraction.level import RuntimeLevel; '
                  'print(RuntimeLevel(*sys.argv[1:]).observed().state)', store.home, store.runtime],
@@ -98,17 +98,17 @@ def test_daemon_retries_its_first_measurement_after_lock_contention(tmp_path):
     store, _ = runtime(tmp_path / 'installation', 'a')
     program = Program(store)
     store.check(program.measure)
-    with store.activate(program, daemon=True):
+    with binding.bind_decoder(store, program, daemon=True):
         with acquire_held_lock(store.path.with_suffix('.lock'), purpose='decoder-level'):
-            level.check_daemon_sweep()
+            binding.check_daemon_sweep()
         assert program.checks == 1
         good = program.evidence
         program.evidence = {}
-        level.check_daemon_sweep()
+        binding.check_daemon_sweep()
         assert store.observed().state == 'held' and program.checks == 2
         program.evidence = good
-        level.check_daemon_sweep()
-        level.check_daemon_sweep()
+        binding.check_daemon_sweep()
+        binding.check_daemon_sweep()
         assert program.checks == 3
 
 
@@ -122,16 +122,16 @@ def test_cli_checks_once_and_a_session_sees_other_threads_and_process_publicatio
     store, path = runtime(tmp_path / 'installation', 'a')
     program = Program(store)
     other, _ = runtime(store.home, 'b')
-    with pytest.raises(ValueError, match='enrollment'), other.activate(program, daemon=True):
+    with pytest.raises(ValueError, match='enrollment'), binding.bind_decoder(other, program, daemon=True):
         pass
     document = tmp_path / 'test.html'
     document.write_bytes(b'<p>Verified content</p>')
     def read(session):
         return session.extract(document, suffix='.html', sha256=sha256_file(document)).disposition
-    with store.activate(program, daemon=False), ExtractionSession() as decoder, ThreadPoolExecutor(1) as threads:
+    with binding.bind_decoder(store, program, daemon=False), ExtractionSession() as decoder, ThreadPoolExecutor(1) as threads:
         assert threads.submit(read, decoder).result() == 'parsed'
         assert program.starts == program.checks == 1
-        facts = level.decoder_identity('html')
+        facts = identity.decoder_identity('html')
         assert facts['level'] == {'win32': 'windows-appcontainer-job', 'linux': 'linux-seccomp',
                                   'darwin': 'macos-sandbox'}[sys.platform]
         assert facts['policy_revision'] == 1
@@ -141,12 +141,12 @@ def test_cli_checks_once_and_a_session_sees_other_threads_and_process_publicatio
         assert peer.check(lambda _: missing).state == 'below'
         with pytest.raises(ReadFailed, match='decoder_level'):
             threads.submit(read, decoder).result()
-        assert level.decoder_identity('html') == facts
-        level.check_daemon_sweep()  # A CLI's sweeps and builds do not remeasure.
+        assert identity.decoder_identity('html') == facts
+        binding.check_daemon_sweep()  # A CLI's sweeps and builds do not remeasure.
         assert program.checks == 1
-    with store.activate(program, daemon=False):
+    with binding.bind_decoder(store, program, daemon=False):
         assert store.observed().state == 'held' and program.checks == 2
-    with store.activate(program, daemon=False):
+    with binding.bind_decoder(store, program, daemon=False):
         assert program.checks == 2
 
 
@@ -161,7 +161,7 @@ def test_daemon_checks_first_survey_then_only_due_unheld_sweeps(tmp_path):
     store, _ = runtime(tmp_path / 'installation', 'a')
     program = Program(store)
     store.check(program.measure)  # Existing held installation.
-    with store.activate(program, daemon=True), ServingContext(config) as serving:
+    with binding.bind_decoder(store, program, daemon=True), ServingContext(config) as serving:
         assert program.checks == 1  # Binding never blocks readiness.
         watchers = serving.watchers
         program.evidence['read'] = 'allowed'
@@ -196,14 +196,14 @@ def test_earlier_passages_wait_and_recover_with_both_proofs(tmp_path):
     program = Program(store)
     first, second = 'docs/old.html', 'docs/new.html'
     work.write(first, b'<p>Previously verified passages</p>')
-    with store.activate(program, daemon=False):
+    with binding.bind_decoder(store, program, daemon=False):
         assert work.settle(_T0)[first] == 'indexed'
     old = work.row(first)
     assert json.loads(old.verdict_reader)['decoder']['policy_revision'] == level.POLICY_REVISION
     now = _T0 + timedelta(days=1)
     work.write(first, b'<p>A different document</p>')
     work.write(second, b'<p>A newly arrived document</p>')
-    with store.activate(program, daemon=True):
+    with binding.bind_decoder(store, program, daemon=True):
         missing = {**program.evidence, 'network': 'allowed'}
         store.check(lambda _: missing, force=True)
         assert store.check(lambda _: missing).state == 'below'
@@ -231,7 +231,7 @@ def test_earlier_passages_wait_and_recover_with_both_proofs(tmp_path):
         workspace = CandidateWorkspace.from_policy(work.config, load_registry().get('ws-a'), work.policy())
         with pytest.raises(ProofIncomplete, match='no current decoder read'):
             list(LiveSources((workspace,)).dependency_texts())
-    with store.activate(program, daemon=False):
+    with binding.bind_decoder(store, program, daemon=False):
         assert work.settle(now + timedelta(days=1)) == {second: 'indexed', first: 'indexed'}
         assert work.row(first).stored_fingerprint != old.stored_fingerprint
         assert work.row(second).verdict_reader == old.verdict_reader
@@ -250,7 +250,7 @@ def test_watched_native_changes_decided_without_decoding_while_below(tmp_path, m
     store, _ = runtime(tmp_path / 'installation', 'a')
     program = Program(store)
     keys = ['docs/' + kind + '.html' for kind in ('delete', 'cloud', 'reuse', 'folder', 'oversized', 'locked')]
-    with store.activate(program, daemon=False):
+    with binding.bind_decoder(store, program, daemon=False):
         for key in keys:
             work.write(key, b'<p>Kept contents</p>')
         work.settle(_T0)

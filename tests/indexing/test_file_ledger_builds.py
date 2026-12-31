@@ -178,7 +178,7 @@ def test_a_native_documents_reader_names_its_decoder_whether_or_not_the_read_suc
     """A refused read names the reader a successful one does, so a new decoder reads both again."""
     import json
 
-    from daecore.document_extraction.level import decoder_identity
+    from daecore.document_extraction.identity import decoder_identity
 
     root = tmp_path / 'repo-a'
     (root / 'docs').mkdir(parents=True)

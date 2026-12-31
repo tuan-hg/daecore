@@ -6,7 +6,8 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from daecore import runtime_use
-from daecore.document_extraction.level import RuntimeLevel, bind_decoder, installed_decoder
+from daecore.document_extraction.binding import bind_decoder, installed_decoder
+from daecore.document_extraction.level import RuntimeLevel
 from daecore.paths import home
 from daecore.relay_support.runtime_selection import read_runtime_pointer
 

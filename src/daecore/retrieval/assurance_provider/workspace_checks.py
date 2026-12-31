@@ -78,7 +78,7 @@ class WorkspaceLedgerProvider:
 
 
 def _judge_files(conn: Any, at) -> _Judgment:
-    from daecore.document_extraction.level import paused_reader_suffixes
+    from daecore.document_extraction.binding import paused_reader_suffixes
     from daecore.storage.index import file_ledger
 
     counts = file_ledger.file_warning_counts(

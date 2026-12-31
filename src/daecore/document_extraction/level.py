@@ -1,12 +1,11 @@
-"""The installation's measured sandbox level, shared by every decoder thread in this process."""
+"""The measured level of a runtime's reader sandbox: whether checks on this device saw every protection hold."""
 from __future__ import annotations
 
 import json
 import logging
 import sys
-import threading
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from daecore._atomic_file import publish_bytes
@@ -14,10 +13,8 @@ from daecore.held_lock import acquire_held_lock
 from daecore.private_files import control_directory, read_control_bytes
 
 POLICY_REVISION = 1
-_LEVELS = {'win32': 'windows-appcontainer-job', 'linux': 'linux-seccomp', 'darwin': 'macos-sandbox'}
-_active = None
-_binding = threading.Lock()
-# Only failed publications live here. Another activation in this process can reopen the same stale receipt.
+_FAILURES = {'allowed', 'unsupported'}
+# Only receipts that could not be stored live here. Another store of this process can open the same stale file.
 _unpublished = {}
 
 
@@ -28,107 +25,89 @@ def protections(platform):
 
 @dataclass(frozen=True)
 class Observation:
+    """Documents are read only while the state is ``held``."""
+
     state: str
     allowed: tuple[str, ...] = ()
     unsupported: tuple[str, ...] = ()
 
 
-def installed_decoder():
-    return _active
+@dataclass(frozen=True)
+class Receipt:
+    """What the checks of one runtime found: each protection that one check saw fail, and each that a second confirmed
+    to be missing."""
+
+    last: str | None = None
+    failed: dict[str, str] = field(default_factory=dict)
+    missing: dict[str, str] = field(default_factory=dict)
+    # Setup could not supply a launcher for this runtime.
+    unavailable: bool = False
+
+    @classmethod
+    def parse(cls, data, known):
+        last, failed, missing = data['last'], data['failed'], data['missing']
+        if (last not in (None, 'held', 'below') or bool(missing) != (last == 'below')
+                or not all(_outcomes(part, known) for part in (failed, missing))):
+            raise ValueError('invalid decoder level observation')
+        return cls(last, failed, missing, bool(data.get('unavailable')))
+
+    def payload(self, key):
+        data = {'key': list(key), 'last': self.last, 'failed': self.failed, 'missing': self.missing}
+        if self.unavailable:
+            data['unavailable'] = True
+        return json.dumps(data, sort_keys=True).encode()
+
+    def observation(self):
+        if self.missing:
+            return Observation('below', *(tuple(sorted(name for name, seen in self.missing.items() if seen == outcome))
+                                          for outcome in ('allowed', 'unsupported')))
+        return Observation('held' if self.last == 'held' and not self.failed and not self.unavailable else 'moment')
+
+    def joined(self, other):
+        """The findings of both. Another process may have stored a failure since ``other`` could not be."""
+        missing = {**self.missing, **other.missing}
+        return Receipt('below' if missing else self.last, {**self.failed, **other.failed}, missing,
+                       self.unavailable or other.unavailable)
+
+    def after(self, evidence, required, *, unavailable):
+        """The receipt once another check was made. A failure stays until a check shows that protection denied, and
+        ``below`` until one check shows them all denied. An inconclusive check changes nothing."""
+        if _all_denied(evidence, required):
+            return Receipt('held')
+        failed = _failures(evidence, required)
+        missing = {**self.missing, **{name: outcome for name, outcome in failed.items() if name in self.failed}}
+        earlier = {name: outcome for name, outcome in self.failed.items() if evidence.get(name) != 'denied'}
+        return Receipt('below' if missing else self.last, {**earlier, **failed}, missing, self.unavailable or unavailable)
 
 
-def reading_paused():
-    decoder = installed_decoder()
-    return decoder is None or decoder.program is None or decoder.store.observed().state != 'held'
+def _outcomes(value, known):
+    return isinstance(value, dict) and value.keys() <= set(known) and set(value.values()) <= _FAILURES
 
 
-def decoder_identity(format):
-    from daecore.document_extraction.identity import package_identity
-
-    facts = package_identity(format)
-    return {**facts, 'level': _LEVELS.get(sys.platform, 'unavailable'), 'policy_revision': POLICY_REVISION}
+def _all_denied(evidence, required):
+    return all(evidence.get(name) == 'denied' for name in required)
 
 
-def installation_observation(home, runtime):
-    """A selected runtime without a usable observation is unverified, including after a failed install."""
-    decoder = installed_decoder()
-    if decoder is not None and decoder.store is None:
-        return Observation('moment')
-    if decoder is not None and (Path(home), Path(runtime)) == (decoder.store.home, decoder.store.runtime):
-        observation = decoder.store.observed()
-        return Observation('moment') if decoder.program is None and observation.state == 'held' else observation
+def _failures(evidence, required):
+    return {name: evidence[name] for name in required if evidence.get(name) in _FAILURES}
+
+
+def _conclusive(evidence, required):
+    return _all_denied(evidence, required) or bool(_failures(evidence, required))
+
+
+def _evidence(measure, outside):
+    """What a check saw, or nothing when it could not run."""
+    if measure is None:
+        return {}
     try:
-        return RuntimeLevel(home, runtime).observed()
-    except (OSError, RuntimeError):
-        return Observation('moment')
-
-
-def paused_reader_suffixes():
-    from daecore.document_formats import DOCUMENT_EXTRACTION_SUFFIXES
-    from daecore.paths import home
-    from daecore.relay_support.runtime_selection import read_runtime_pointer
-
-    installation = home()
-    runtime = read_runtime_pointer(installation / 'runtime' / 'current')
-    observation = installation_observation(installation, runtime) if runtime else Observation('moment')
-    return sorted(DOCUMENT_EXTRACTION_SUFFIXES) if observation.state != 'held' else []
-
-
-class _ProcessDecoder:
-    def __init__(self, store, program, daemon, prepare):
-        self.store = store
-        self.program = program
-        self.daemon = daemon
-        self.prepare = prepare
-        self.first_survey = True
-        self.lock = threading.Lock()
-
-    def survey(self):
-        # A concurrently running check already serves both callers. Never queue a second check behind it.
-        if not self.lock.acquire(blocking=False):
-            return
-        try:
-            if self.program is None and self.prepare is not None:
-                self.store, self.program = self.prepare()
-            if self.program is not None:
-                def conclusive():
-                    self.first_survey = False
-                self.store.check(self.program.measure, force=self.first_survey, on_conclusive=conclusive)
-        finally:
-            self.lock.release()
-
-
-def check_daemon_sweep():
-    decoder = installed_decoder()
-    if decoder is not None and decoder.daemon:
-        decoder.survey()
-
-
-@contextmanager
-def bind_decoder(store, program, *, daemon, prepare=None, force=False):
-    """A daemon may own a paused selection while its runtime pin or installation is temporarily unavailable."""
-    global _active
-    if (program is None and prepare is None) or (program is not None and (
-            store is None or program.enrollment != store.key[1] or not callable(program))):
-        raise ValueError('decoder program must belong to the selected enrollment')
-    decoder = _ProcessDecoder(store, program, daemon, prepare)
-    with _binding:
-        if _active is not None:
-            raise RuntimeError('this process already owns a decoder installation')
-        if not daemon and program is not None:
-            store.check(program.measure, force=force)
-        _active = decoder
-    try:
-        yield
-    finally:
-        with _binding, decoder.lock:
-            decoder.prepare = None
-            decoder.program = None
-            _active = None
+        return measure(outside)
+    except (OSError, RuntimeError, ImportError, AttributeError):
+        return {}
 
 
 class RuntimeLevel:
-    """The parent's private receipt goes with its runtime, outside the private program and base grants."""
+    """One runtime's receipt. It stays beside the runtime, outside everything the reader may open."""
 
     def __init__(self, home, runtime):
         from daecore import runtime_use
@@ -137,78 +116,60 @@ class RuntimeLevel:
         self.home = Path(home)
         self.runtime = Path(runtime)
         self.pool = runtime_use.runtime_control_directory(self.home)
-        record = runtime_use.runtime_use_record(runtime)
-        installation = home_identity(home=self.home)
-        if (not installation or not record or self.runtime.parent != self.home / 'runtime'
-                or Path(record['control']) != self.pool):
+        enrollment, installation = self._enrollment(), home_identity(home=self.home)
+        if not (enrollment and installation) or self.runtime.parent != self.home / 'runtime':
             raise OSError('decoder level requires an enrolled runtime of this installation')
-        self.key = (installation, record['id'], sys.platform, POLICY_REVISION)
+        self.key = (installation, enrollment, sys.platform, POLICY_REVISION)
         self.path = self.runtime / 'decoder-control' / 'level.json'
+        self._required = protections(sys.platform)
         self._cache = None
 
-    def activate(self, program, *, daemon, force=False):
-        """One enrolled launcher per daemon lifetime or CLI invocation, visible to all its threads."""
-        return bind_decoder(self, program, daemon=daemon, force=force)
+    def _enrollment(self):
+        """The runtime's own id, if this installation set it up."""
+        from daecore import runtime_use
+
+        record = runtime_use.runtime_use_record(self.runtime)
+        return record['id'] if record and Path(record['control']) == self.pool else None
 
     @contextmanager
     def _control(self, *, create=False):
-        from daecore import runtime_use
-
         with control_directory(self.runtime):
-            record = runtime_use.runtime_use_record(self.runtime)
-            if not record or record['id'] != self.key[1] or Path(record['control']) != self.pool:
+            if self._enrollment() != self.key[1]:
                 raise OSError('decoder runtime enrollment changed')
             with control_directory(self.path.parent, private=True, create=create):
                 yield
 
     def discard(self):
-        """Relocation retires this measurement under its offline fence before copying the runtime."""
+        """Forget what was measured, as before a move, or once the sandbox was set up again."""
         try:
             with self._control():
                 self.path.unlink(missing_ok=True)
         except FileNotFoundError:
             pass
 
-    def _read(self):
+    def _stored(self):
+        """The stored receipt, or None when there is none for this key."""
         try:
             data = json.loads(read_control_bytes(self.path, max_bytes=8192))
         except FileNotFoundError:
-            return {}
-        if data['key'] != list(self.key):
-            return {}
-        allowed = set(protections(self.key[2]))
-        if (data['last'] not in (None, 'held', 'below')
-                or any(not isinstance(data[name], dict) or not data[name].keys() <= allowed
-                       or not set(data[name].values()) <= {'allowed', 'unsupported'} for name in ('failed', 'missing'))
-                or bool(data['missing']) != (data['last'] == 'below')):
-            raise ValueError('invalid decoder level observation')
-        return data
-
-    @staticmethod
-    def _observation(data):
-        missing = data.get('missing', {})
-        if missing:
-            return Observation('below', tuple(sorted(op for op, outcome in missing.items() if outcome == 'allowed')),
-                               tuple(sorted(op for op, outcome in missing.items() if outcome == 'unsupported')))
-        return Observation('held' if data.get('last') == 'held' and not data.get('failed')
-                           and not data.get('unavailable') else 'moment')
+            return None
+        return Receipt.parse(data, self._required) if data['key'] == list(self.key) else None
 
     def observed(self):
         # Only the parent publishes, by atomic replacement. Avoid reopening a private directory chain
         # per native file, while seeing a new observation even if a different process published it.
         pending = _unpublished.get(self.key)
         if pending is not None:
-            return self._observation(pending)
+            return pending.observation()
         try:
             info = self.path.stat()
             stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
             cached = self._cache
-            if cached is not None and cached[0] == stamp:
-                return cached[1]
-            with self._control():
-                observation = self._observation(self._read())
-            self._cache = stamp, observation
-            return observation
+            if cached is None or cached[0] != stamp:
+                with self._control():
+                    cached = stamp, (self._stored() or Receipt()).observation()
+                self._cache = cached
+            return cached[1]
         except (OSError, ValueError, KeyError, TypeError):
             return Observation('moment')
 
@@ -222,60 +183,46 @@ class RuntimeLevel:
                 if lock is None:
                     return self.observed()
                 with lock:
-                    try:
-                        old = self._read()
-                    except (ValueError, KeyError, TypeError):
-                        old = {}
-                    durable = old
-                    pending = _unpublished.get(self.key)
-                    if pending is not None:
-                        # A separate process may also have found a failure since our publication failed.
-                        old = {**old, 'failed': {**old.get('failed', {}), **pending['failed']},
-                               'missing': {**old.get('missing', {}), **pending['missing']}}
-                        if old['missing']:
-                            old['last'] = 'below'
-                        if pending.get('unavailable'):
-                            old['unavailable'] = True
-                    previous = self._observation(old)
-                    if not force and previous.state == 'held':
-                        return previous
-                    try:
-                        evidence = measure(self.pool) if measure is not None else {}
-                    except (OSError, RuntimeError, ImportError, AttributeError):
-                        evidence = {}
-                    required = protections(self.key[2])
-                    failed = {k: evidence[k] for k in required if evidence.get(k) in {'allowed', 'unsupported'}}
-                    last, missing = old.get('last'), old.get('missing', {}).copy()
-                    held = all(evidence.get(k) == 'denied' for k in required)
-                    if on_conclusive is not None and (held or failed):
-                        on_conclusive()
-                    if held:
-                        last, missing = 'held', {}
-                    else:
-                        earlier = old.get('failed', {})
-                        for k in failed:
-                            if k in earlier:
-                                missing[k] = failed[k]
-                        # A failure seen beside a working control stays until a check shows that protection denied.
-                        failed = {**{k: v for k, v in earlier.items() if evidence.get(k) != 'denied'}, **failed}
-                        if missing:
-                            last = 'below'
-                    data = dict(key=list(self.key), last=last, failed=failed, missing=missing)
-                    if measure is None or (old.get('unavailable') and not held):
-                        data['unavailable'] = True  # Provisioning could not supply a launcher for this runtime.
-                    if data != durable:
-                        try:
-                            publish_bytes(self.path, json.dumps(data, sort_keys=True).encode())
-                        except OSError:
-                            if self._observation(data).state != 'held':
-                                _unpublished[self.key] = data
-                                if self._observation(durable).state == 'held':
-                                    try:
-                                        self.path.unlink(missing_ok=True)
-                                    except OSError:
-                                        logging.getLogger(__name__).exception('Could not invalidate the held decoder receipt')
-                            raise
-                    _unpublished.pop(self.key, None)
-                    return self._observation(data)
+                    return self._checked(measure, force, on_conclusive)
         except (OSError, ValueError, KeyError, TypeError):
             return self.observed()
+
+    def _known(self):
+        """The stored receipt, and the same with a finding that could not be stored."""
+        try:
+            stored = self._stored()
+        except (ValueError, KeyError, TypeError):
+            stored = None
+        known, pending = stored or Receipt(), _unpublished.get(self.key)
+        return stored, known if pending is None else known.joined(pending)
+
+    def _checked(self, measure, force, on_conclusive):
+        stored, known = self._known()
+        previous = known.observation()
+        if not force and previous.state == 'held':
+            return previous
+        evidence = _evidence(measure, self.pool)
+        if on_conclusive is not None and _conclusive(evidence, self._required):
+            on_conclusive()
+        receipt = known.after(evidence, self._required, unavailable=measure is None)
+        if receipt != stored:
+            self._publish(receipt, stored)
+        _unpublished.pop(self.key, None)
+        return receipt.observation()
+
+    def _publish(self, receipt, stored):
+        """Store a receipt. When that fails, a level that no longer holds still pauses this process and the others."""
+        try:
+            publish_bytes(self.path, receipt.payload(self.key))
+        except OSError:
+            if receipt.observation().state != 'held':
+                _unpublished[self.key] = receipt
+                if stored is not None and stored.observation().state == 'held':
+                    self._invalidate()
+            raise
+
+    def _invalidate(self):
+        try:
+            self.path.unlink(missing_ok=True)
+        except OSError:
+            logging.getLogger(__name__).exception('Could not invalidate the held decoder receipt')

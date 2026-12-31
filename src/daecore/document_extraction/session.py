@@ -226,7 +226,7 @@ class ExtractionSession:
     """One decoder at a time. Only a fresh heap's crash, limit or damaged-document verdict counts."""
 
     def __init__(self, *, on_close=None):
-        from daecore.document_extraction.level import installed_decoder
+        from daecore.document_extraction.binding import installed_decoder
 
         self.installation = installed_decoder()
         self._resources = _Resources(on_close)
@@ -264,7 +264,7 @@ class ExtractionSession:
 
     def _admit(self):
         """Check for a pause published by another process before each start and send."""
-        from daecore.document_extraction.level import installed_decoder, reading_paused
+        from daecore.document_extraction.binding import installed_decoder, reading_paused
 
         if self.installation is not installed_decoder() or reading_paused():
             raise ReadFailed('decoder_level')

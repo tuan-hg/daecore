@@ -85,7 +85,7 @@ def test_preparation_resolves_one_profile_without_applying_it(
 
 
 def test_install_finishes_and_explains_a_failed_reader_enrollment(apply_install_plan, monkeypatch, capsys):
-    from daecore.document_extraction import level
+    from daecore.document_extraction import binding, level
     from daecore.relay_support.spawn_broker import relay_artifact_path
     from daecore.security.key_material import home_identity
     from tests._helpers.decoder_program import supply_program
@@ -115,7 +115,7 @@ def test_install_finishes_and_explains_a_failed_reader_enrollment(apply_install_
     _, result = apply_install_plan()
     assert result.exit_code == 0
     assert 'decoder enrollment interrupted' in capsys.readouterr().err
-    assert level.installation_observation(store.home, target).state == 'moment'
+    assert binding.installation_observation(store.home, target).state == 'moment'
 
 
 def test_available_cpu_profile_is_recorded_when_the_approved_plan_is_applied(
