@@ -106,7 +106,7 @@ class RemovalWrites(StoreWrites):
             counts.events_deleted += remaining.events_deleted
             writer.set_changes([record for identity, record in records.items() if identity not in all_removals],
                                [event for event in events if event.record_id not in all_removals], authored_here=False)
-            from daecore.memory.canonical.retry_outcomes import recover_cancellation_outcome
+            from daecore.memory.canonical._interrupted_undo import recover_cancellation_outcome
 
             for decision, added in recovered:
                 recover_cancellation_outcome(self, conn, decision, events=added)
