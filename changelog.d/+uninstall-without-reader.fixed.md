@@ -1,1 +1,1 @@
-Fixed `daecore uninstall` and `daecore relocate` stopping every time on Windows after the folder of an old version was deleted by hand, for example to free disk space. They now go on when something they would remove is already gone.
+Fixed `daecore uninstall` and `daecore relocate` stopping every time on Windows after Daecore's folder was deleted by hand and set up again, or a version in it was deleted. They now go on when something they would remove is already gone.
