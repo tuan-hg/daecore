@@ -47,6 +47,7 @@
   "tests/packaging/test_relay_matrix.py": 307,
   "tests/packaging/test_verifier_tooling_custody.py": 56,
   "tests/reader_sandbox/test_installation.py": 78,
+  "tests/reader_sandbox/test_recovery.py": 60,
   "tests/relay/contract/test_clients.py": 123,
   "tests/relay/contract/test_delivery.py": 80,
   "tests/relay/contract/test_recovery.py": 88,
