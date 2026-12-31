@@ -119,15 +119,20 @@ every read is ready.
 The service stays up while an authenticated connection is open or accepted work
 is running. Once the last connection ends and its work finishes, an idle grace
 period lets it stop; `[daemon] keep_running` keeps a service started on demand
-running instead. On shutdown it stops the watchers and new work, waits for
-accepted work to finish, then stops the publication worker and closes what it
-owns. A failure while closing is reported and kept for another attempt, never
-treated as a completed shutdown.
+running instead. On a normal stop it ends the watchers, refuses new work, waits
+for accepted work to finish, then stops the publication worker and closes what
+it owns. A failure while closing is reported and kept for another attempt,
+never treated as a completed shutdown.
 
-A start checks every row of saved memory. After a normal stop, if neither the
-file nor Daecore's version has changed since, reads begin at once and the check
-runs beside them. Saves wait for it to finish. After a crash or any change to
-the file, the check comes first.
+When you sign out or restart the computer, the system may allow only a few
+seconds. The service then closes saved memory and exits without waiting for the
+rest.
+
+A start checks every row of saved memory. If the last stop closed it, and
+neither the file nor Daecore's version has changed since, reads begin at once
+and the check runs beside them. Saves wait for the check to finish. After a
+crash, a stop that ran out of time or any change to the file, the check comes
+first.
 
 ## An update never pulls a runtime from under a process
 

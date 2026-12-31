@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from daecore.relay_support.diagnostics import stderr_note
@@ -17,18 +18,8 @@ from daecore.server.lifecycle import serving_lifetime
 def run_stdio() -> None:
     """Serve MCP over stdio in this process, for the launcher's daemon-free `off` mode.
 
-    The MCP `initialize` handshake must complete within the client's
-    `startup_timeout_sec` (Codex: 60s). Warmup loads ONNX models and may
-    rebuild the index — easily >60s on Windows cold start. Runs it in a
-    daemon thread so the handshake is unblocked; tool calls that land
-    during warmup wait on `_singleton_lock` instead of on stdio.
-
-    Durable lifecycle gate: if `daecore disable` has been called,
-    exit 0 silently with one stderr line. The MCP client surfaces the
-    clean disconnect rather than blocking on a half-warm server. An
-    UNREADABLE sentinel refuses the same way (fail closed): this server
-    admits mutation traffic, so a fence that cannot be ruled out must not
-    be served through.
+    Warm-up runs on its own thread, because a client waits only so long for the `initialize` handshake
+    (Codex: 60 s). While Daecore is disabled this prints one line and returns.
     """
     from daecore.daemon.spawn_guard import (
         maintenance_artifact_spawn_refusal,
@@ -45,10 +36,7 @@ def run_stdio() -> None:
         project_root = Path(os.environ.get('CLAUDE_PROJECT_DIR') or os.getcwd())
         state = sentinel_state_any(project_root=project_root)
     except Exception as exc:  # noqa: BLE001 - a gate that cannot run fails closed
-        # A gate that cannot run is the same ambiguity as an unreadable
-        # sentinel: fail CLOSED. This server admits remember/supersede
-        # traffic and entry-path forget sweeps, so it must not start against
-        # a workspace whose fence cannot be ruled out.
+        # This server accepts writes, so a switch that cannot be read counts as off.
         stderr_note(f'daecore: {STAYS_OFF_NOTICE} ({exc}).', bounded=True)
         return
     if state != 'enabled':
@@ -64,12 +52,29 @@ def run_stdio() -> None:
         anyio.run(serve_stdio, create_application())
 
 
+def _server(config, session_end):
+    """uvicorn's server, which enters ``session_end`` inside its own signal handling.
+
+    On macOS and Linux that takes the stop signals over. uvicorn would wait for every open stream and then end the
+    process, before memory is closed.
+    """
+    import uvicorn
+
+    class Server(uvicorn.Server):
+        @contextmanager
+        def capture_signals(self):
+            with super().capture_signals(), session_end or nullcontext():
+                yield
+
+    return Server(config)
+
+
 async def serve_http(mcp, host: str, port: int, listener_failed: threading.Event,
-                     certificate: str, private_key: bytes, sockets=None) -> None:
+                     certificate: str, private_key: bytes, sockets=None, session_end=None) -> None:
     """Report a lost listener to its lifetime owner without hiding the error.
 
     ``sockets`` holds listeners already bound, which spares a caller that needs its port in advance
-    from racing for one.
+    from racing for one. ``session_end`` is a context that hears the end of the user's session while this serves.
     """
     loop = asyncio.get_running_loop()
     previous = loop.get_exception_handler()
@@ -92,7 +97,6 @@ async def serve_http(mcp, host: str, port: int, listener_failed: threading.Event
 
     loop.set_exception_handler(report_failure)
     try:
-        import uvicorn
         from mcp.server.transport_security import TransportSecuritySettings
 
         from daecore.daemon.tls import server_config
@@ -108,23 +112,18 @@ async def serve_http(mcp, host: str, port: int, listener_failed: threading.Event
             mcp.streamable_http_app(host=host, transport_security=security), host=host, port=port,
             certificate=certificate, private_key=private_key, log_level=mcp.settings.log_level.lower(),
         )
-        await uvicorn.Server(config).serve(sockets=sockets)
+        await _server(config, session_end).serve(sockets=sockets)
     finally:
         loop.set_exception_handler(previous)
 
 
 def run_http(
     host: str = '127.0.0.1', port: int = 7424, *, listener_failed: threading.Event,
-    certificate: str, private_key: bytes,
+    certificate: str, private_key: bytes, session_end=None,
 ) -> None:
-    """Daemon entry: serve MCP over `streamable-http` on `host:port`.
+    """Daemon entry: boot, then serve MCP over `streamable-http` on `host:port`.
 
-    Pairs with `cmd_serve` (CLI) and the auto-spawn launcher. Localhost
-    bind is enforced by the CLI; this function passes the endpoint to
-    MCPServer and starts the transport. Lifetime is owned by the daemon's
-    attachment registry: public requests and attachment leases hold the
-    process open, and the final detach drives shutdown through the drain
-    machinery.
+    The CLI refuses a remote bind, and the attachment registry decides how long the daemon lives.
     """
     with serving_lifetime():
         failure = None
@@ -134,7 +133,7 @@ def run_http(
 
             with boot_profile.timed('application_build'):
                 application = create_application()
-            anyio.run(serve_http, application, host, port, listener_failed, certificate, private_key)
+            anyio.run(serve_http, application, host, port, listener_failed, certificate, private_key, None, session_end)
         except BaseException as exc:
             failure = exc
             raise

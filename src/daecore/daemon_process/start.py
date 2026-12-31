@@ -13,7 +13,7 @@ import daecore
 from daecore import config as configuration
 from daecore import exit_codes
 from daecore.daemon.identity import runtime_fingerprint
-from daecore.daemon_process import services, stop, watch
+from daecore.daemon_process import services, session_end, stop, watch
 from daecore.daemon_process.notes import daemon_note
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.relay_support.spawn_tracking import relinquish_spawn_outcome
@@ -362,7 +362,8 @@ class DaemonStartup:
             from daecore.server.transport import run_http
 
             run_http(host=self.host, port=self.port, listener_failed=self.listener_failed,
-                     certificate=self.certificate, private_key=self.private_key)
+                     certificate=self.certificate, private_key=self.private_key,
+                     session_end=session_end.heard(lambda: stop.end_with_session(self.pidfile)))
         finally:
             self._stop_publication_workers()
 

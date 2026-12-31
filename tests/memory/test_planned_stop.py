@@ -441,6 +441,21 @@ def test_no_record_is_left_while_a_write_log_holds_changes(stopped):
     assert not record.exists()
 
 
+def test_the_write_log_is_emptied_beside_an_open_connection_but_not_beside_a_read(tmp_path):
+    config = store_config(tmp_path)
+    with closing(MemoryStore(config)) as store, closing(MemoryStore(config)) as other:
+        store.remember('The parser owns escapes.')
+        with other.database.query_snapshot() as reader:
+            assert reader.has_records() and not store.empty_write_log()
+        rows = store.database._connection().execute('SELECT id FROM records UNION ALL SELECT id FROM records')
+        assert rows.fetchone() and not store.empty_write_log()  # A read of its own that has not finished.
+        rows.close()
+        assert store.empty_write_log()
+        store.close()
+        store.record_planned_stop()
+        assert _record_path(store).exists()
+
+
 def test_another_version_of_daecore_checks_first(stopped, monkeypatch):
     """Its own open may owe upkeep, such as a newer reference index, that has to come before any read."""
     monkeypatch.setattr(record_holds, 'runtime_identity', lambda: 'another version')

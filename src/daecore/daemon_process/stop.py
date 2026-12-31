@@ -1,5 +1,5 @@
-"""Stopping the daemon process: the one shutdown routine every planned stop goes through, and the record
-it leaves."""
+"""Stopping the daemon process: the routine every planned stop goes through, the short one for the end of the
+user's session, and the record both leave."""
 from __future__ import annotations
 
 import daecore
@@ -7,13 +7,12 @@ from daecore import term
 from daecore.daemon.identity import runtime_fingerprint
 from daecore.daemon_process.notes import daemon_note
 
+# The longest an ending session waits for the service. Windows allows 5 seconds and the macOS kernel 3.
+SESSION_END_SECONDS = 2.5
+
 
 class _ShutdownAdmission:
-    """One shutdown attempt owns its provisional drain and quiescence fences.
-
-    An adopted drain belongs to its caller. Both deferral paths restore only
-    this attempt's admission, in quiescence-before-drain order.
-    """
+    """One attempt's drain and quiescence. Putting the stop off restores only these: an adopted drain is its caller's."""
 
     def __init__(self, controller):
         self.controller = controller
@@ -53,8 +52,7 @@ class _ShutdownAdmission:
         return active or self.quiescence_error or 'unknown work'
 
     def defer(self, detail):
-        # Demand shutdown is not an emergency kill. Leave a retryable process
-        # after admitted work misses its budget, without taking another owner's drain.
+        # A planned stop never kills admitted work. The process serves on and tries again later.
         self._restore_admission()
         daemon_note('warn', 'daemon shutdown deferred', detail=detail)
         return False
@@ -82,24 +80,11 @@ class _ShutdownAdmission:
 
 
 def drain_and_exit(pidfile, *, reason: str, exit_process=None, adopt: bool = False) -> bool:
-    """One shutdown routine: drain, stop watchers, unpublish, exit.
+    """Stop as planned: let admitted requests and background work finish, close what serves them, and exit.
 
-    Every planned self-stop — the final-detach expiry, the lifecycle fence
-    and an authenticated stop request — routes here so shutdown always passes
-    through the ordinary drain/quiescence machinery. In-flight tool requests
-    drain first (the drain gate refuses new public work with a structured
-    retryable result, which a client resolves by demand-starting a
-    successor), then the file watchers and their change queues stop so no
-    queue worker dies mid-delta, then the pidfile is unpublished.
-    ``os._exit`` is last because resident non-daemon threads (the uvicorn
-    loop included) cannot be joined from a watcher thread; every side effect
-    that matters happens before it.
-
-    ``adopt`` completes a drain the authenticated caller already holds. Such
-    an attempt restores only what it started; the caller owns the rest.
+    False when that work took too long. The process then serves on, and a later attempt can stop it.
+    ``adopt`` completes a drain that the authenticated caller already holds and restores itself.
     """
-    import os as _os
-
     from daecore.daemon.drain import get_controller
 
     successor = (
@@ -127,6 +112,66 @@ def drain_and_exit(pidfile, *, reason: str, exit_process=None, adopt: bool = Fal
         close_serving()
     except Exception as exc:  # noqa: BLE001 - quiescence already protected writes; report cleanup and finish exit
         daemon_note('warn', 'daemon resource cleanup incomplete', detail=str(exc))
+    _leave(pidfile, reason, started_mono=started_mono, exit_process=exit_process)
+    return True
+
+
+def end_with_session(pidfile, *, exit_process=None) -> None:
+    """Close memory and exit before the system ends this process together with the user's session.
+
+    A planned stop waits for other work, or gives up and tries again later. Here there is no later. So this closes only
+    memory, which spares the next start a check of every row, and leaves the rest as a crash would. When the time runs
+    out the process ends without a record, and the next start checks memory first.
+    """
+    import os as _os
+    import threading as _threading
+
+    from daecore.server.lifecycle import existing_context
+
+    limit = _threading.Timer(SESSION_END_SECONDS, exit_process or _os._exit, (0,))
+    limit.daemon = True
+    limit.start()
+    daemon_note('info', 'daemon shutting down', detail='session end')
+    serving, started_mono = existing_context(), None
+    if serving is not None:
+        started_mono = serving.snapshot().started_mono
+        try:
+            _close_memory(serving)
+        except Exception as exc:  # noqa: BLE001 - without the record the next start checks memory first
+            daemon_note('warn', 'memory was not closed', detail=term.reason(exc))
+    _leave(pidfile, 'session end', started_mono=started_mono, exit_process=exit_process)
+    limit.cancel()
+
+
+def _close_memory(serving) -> None:
+    """Close a store this service has checked, and leave the next start its record."""
+    import time as _time
+
+    from daecore.daemon.drain import get_controller
+    from daecore.daemon.quiescence import get_quiescence_controller
+    from daecore.server.lifecycle import close_serving
+    from daecore.server.work import ServingClosed
+
+    get_controller().request_drain()
+    get_quiescence_controller().request_quiescence('daemon shutdown: session end')
+    try:
+        with serving.inspection_store() as store:
+            if store is None or not store.database.checked:
+                return
+            while not store.empty_write_log():
+                _time.sleep(.02)
+    except ServingClosed:
+        close_serving(timeout=SESSION_END_SECONDS)  # A planned stop is closing memory. Wait for it.
+        return
+    serving.discard_store(store)
+    store.close()  # A planned stop may have taken the store by now. The record is only for a closed one.
+    store.record_planned_stop()
+
+
+def _leave(pidfile, reason: str, *, started_mono, exit_process) -> None:
+    """Unpublish the daemon, record the stop and exit. ``os._exit``, as nothing here can join the web server's threads."""
+    import os as _os
+
     try:
         from daecore.daemon.pidfile import remove_pidfile
 
@@ -135,20 +180,12 @@ def drain_and_exit(pidfile, *, reason: str, exit_process=None, adopt: bool = Fal
         pass
     _record_daemon_stopped(reason, started_mono=started_mono)
     (exit_process or _os._exit)(0)
-    return True
 
 
 def _record_daemon_stopped(reason: str, *, started_mono: float | None = None) -> None:
-    """One content-free ``lifecycle.stopped`` record before the process exits.
-
-    Carries the stop reason, how long demand had been at zero when the stop
-    fired (the detached duration the final-detach grace measures), the
-    process uptime, and the runtime identity. Telemetry only; every failure
-    here is swallowed so shutdown always reaches the exit.
-    """
+    """Record why the daemon stopped, how long it ran and how long nobody was attached. No failure here stops the exit."""
     import os as _os
     import time as _time
-
 
     try:
         from daecore.observability.event_log import append_daemon_event
@@ -178,21 +215,10 @@ _lifecycle_indeterminate_warned = False
 
 
 def shutdown_daemon_if_lifecycle_fenced(pidfile, *, exit_process=None) -> bool:
-    """Drain and exit a running singleton when the user kill switch appears.
+    """Drain and exit once the user has disabled Daecore; False while the daemon should go on serving.
 
-    Returns ``False`` while the daemon should keep serving. Only a positively
-    observed ``disabled`` sentinel terminates: in-flight tool operations are
-    drained, the file watchers and their change queues are stopped (their
-    drain runs the queue callbacks, which DROP under the disabled sentinel —
-    the documented dropped-admission behavior), the diagnostic pidfile is
-    removed, and the whole process exits so resident watcher threads cannot
-    survive as an untracked headless process.
-
-    ``indeterminate`` (a transient sentinel read failure — an antivirus file
-    lock, a briefly unavailable network home) keeps the daemon up in a
-    degraded posture: every background mutation unit already refuses admission
-    while the state is unreadable, so the fence holds without an ``os._exit``
-    that would discard buffered watcher work over a one-poll blip.
+    A switch that cannot be read, behind an antivirus lock for example, keeps it up. Background work is refused
+    meanwhile, and an exit would lose buffered watcher work over one failed read.
     """
     from daecore.enablement import sentinel_state
 
@@ -212,7 +238,6 @@ def shutdown_daemon_if_lifecycle_fenced(pidfile, *, exit_process=None) -> bool:
         else:
             _lifecycle_indeterminate_warned = False
         return False
-
 
     return drain_and_exit(
         pidfile, reason='user disable sentinel', exit_process=exit_process,

@@ -227,6 +227,22 @@ class MemoryStore:
         except TimeoutError as exc:
             raise MemoryStoreLockTimeout('the memory store is still being checked after this start') from exc
 
+    def empty_write_log(self) -> bool:
+        """Move every saved change into the store file; False while a read still uses the log.
+
+        SQLite does this by itself only when the last connection closes.
+        """
+        from daecore.sqlite_space import clear_wal
+        from daecore.storage.database import DB_ERRORS, is_database_interruption
+
+        with self._locked_store():
+            try:
+                return clear_wal(self._database._connection())
+            except DB_ERRORS as exc:
+                if not is_database_interruption(exc):
+                    raise
+                return False
+
     def record_planned_stop(self) -> None:
         """Leave the next start what :mod:`daecore.memory.canonical.planned_stop` describes; the store is closed."""
         from daecore.memory.canonical import planned_stop

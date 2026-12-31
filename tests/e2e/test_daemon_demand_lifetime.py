@@ -15,16 +15,14 @@ from pathlib import Path
 import pytest
 
 from daecore.relay_support.protocol import PIDFILE_SCHEMA
-from tests.e2e._drill_harness import describe, run_driver
+from tests.e2e._drill_harness import SERVICE_CALLS, describe, run_driver
 
 pytestmark = pytest.mark.e2e
 
 
-_DRIVER = r'''
-import json, os, socket, subprocess, sys, time, urllib.error, urllib.request
+_DRIVER = SERVICE_CALLS + r'''
+import os, subprocess, sys
 from pathlib import Path
-from daecore.daemon.pidfile import read_pidfile
-from daecore.relay_support.identity import urlopen
 
 home = Path(sys.argv[1])
 scenario = sys.argv[2]
@@ -40,97 +38,6 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
     port = probe.getsockname()[1]
 pidfile = home / "daemon.pid"
 out = {"scenario": scenario, "port": port}
-
-
-def tcp_alive(timeout=0.4):
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
-            return True
-    except OSError:
-        return False
-
-
-def wait_until(predicate, budget, interval=0.1):
-    deadline = time.monotonic() + budget
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(interval)
-    return False
-
-
-def read_record():
-    # A read can collide with a publish on Windows; the product's reader calls that no record.
-    reads = []
-    assert wait_until(lambda: reads.append(read_pidfile(pidfile)) or reads[-1], 60), "pidfile never published"
-    return reads[-1].fields
-
-
-def http(path, payload=None, headers=None, method="POST", timeout=65.0):
-    body = None if payload is None else json.dumps(payload).encode("utf-8")
-    request = urllib.request.Request(
-        f"https://127.0.0.1:{port}{path}", data=body,
-        headers={"Content-Type": "application/json", **(headers or {})},
-        method=method,
-    )
-    try:
-        with urlopen(request, timeout=timeout) as response:
-            return response.status, json.loads(response.read() or b"{}"), dict(response.headers)
-    except urllib.error.HTTPError as exc:
-        from http.client import IncompleteRead
-        try:
-            raw = exc.read()
-        except IncompleteRead as cut:
-            raise AssertionError(f"{path} answered {exc.code}, then its body ended early "
-                                 f"({cut!r}); headers={dict(exc.headers)}") from cut
-        try:
-            parsed = json.loads(raw or b"{}")
-        except ValueError:
-            parsed = {"raw": raw.decode("utf-8", "replace")[:200]}
-        return exc.code, parsed, dict(exc.headers)
-
-
-def sse_frames(raw):
-    frames, data = [], []
-    for line in raw.splitlines():
-        line = line.rstrip("\r")
-        if line == "":
-            if data:
-                try:
-                    frames.append(json.loads("\n".join(data)))
-                except ValueError:
-                    pass
-                data = []
-            continue
-        if line.startswith("data:"):
-            data.append(line[5:].lstrip(" "))
-    if data:
-        try:
-            frames.append(json.loads("\n".join(data)))
-        except ValueError:
-            pass
-    return frames
-
-
-def mcp_post(frame, session_id=None, timeout=60.0):
-    headers = {
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-    }
-    if session_id:
-        headers["Mcp-Session-Id"] = session_id
-    headers.update(auth())
-    request = urllib.request.Request(
-        f"https://127.0.0.1:{port}/mcp", data=json.dumps(frame).encode("utf-8"),
-        headers=headers, method="POST",
-    )
-    with urlopen(request, timeout=timeout) as response:
-        session = response.headers.get("Mcp-Session-Id") or session_id
-        body = response.read().decode("utf-8", "replace")
-        ctype = response.headers.get("Content-Type", "")
-    if "text/event-stream" in ctype:
-        return sse_frames(body), session
-    return ([json.loads(body)] if body.strip() else []), session
 
 
 t_spawn = time.monotonic()

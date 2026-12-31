@@ -133,6 +133,7 @@ PUBLIC_MODULES = {
         'daecore.daemon_process.resource_observation',
         'daecore.daemon_process.serve',
         'daecore.daemon_process.services',
+        'daecore.daemon_process.session_end',
         'daecore.daemon_process.start',
         'daecore.daemon_process.stop',
         'daecore.daemon_process.watch',

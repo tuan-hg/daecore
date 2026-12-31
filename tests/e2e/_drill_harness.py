@@ -1,18 +1,7 @@
-"""Shared plumbing for the crash and fault drills.
+"""Shared plumbing for the drills: run a driver in a child without the operator's settings and read what it left.
 
-Every drill suite works the same way: build a DAECORE-free environment, run a
-driver script in a child interpreter, and read the wreckage back from a fresh
-process. Three suites had three copies of the reporting helpers, and two of
-them expressed the control-root redirect differently — a difference with no
-meaning that a reader had to check anyway.
-
-`describe` and `assert_crashed` are shared by all three. `drill_env` and
-`run_driver` are used by the two suites whose children are configured alike;
-the index-generation suite keeps its own builder because its children need a
-session-shared model root and the at-rest key opt-in, which these do not.
-
-Nothing here knows what any drill asserts. It only launches children and turns
-their exits into readable failures.
+The index-generation suite builds its own environment, because its children need a session-shared model root and
+the at-rest key opt-in. Nothing here knows what a drill asserts.
 """
 from __future__ import annotations
 
@@ -26,6 +15,104 @@ from pathlib import Path
 from tests._helpers.processes import PROCESS_START
 
 SRC = str(Path(__file__).resolve().parents[2] / 'src')
+
+SERVICE_CALLS = r'''
+import json, socket, time, urllib.error, urllib.request
+from daecore.daemon.pidfile import read_pidfile
+from daecore.relay_support.identity import urlopen
+
+
+def tcp_alive(timeout=0.4):
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def wait_until(predicate, budget, interval=0.1):
+    deadline = time.monotonic() + budget
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(interval)
+    return False
+
+
+def read_record():
+    # A read can collide with a publish on Windows; the product's reader calls that no record.
+    reads = []
+    assert wait_until(lambda: reads.append(read_pidfile(pidfile)) or reads[-1], 60), "pidfile never published"
+    return reads[-1].fields
+
+
+def http(path, payload=None, headers=None, method="POST", timeout=65.0):
+    body = None if payload is None else json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(
+        f"https://127.0.0.1:{port}{path}", data=body,
+        headers={"Content-Type": "application/json", **(headers or {})},
+        method=method,
+    )
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            return response.status, json.loads(response.read() or b"{}"), dict(response.headers)
+    except urllib.error.HTTPError as exc:
+        from http.client import IncompleteRead
+        try:
+            raw = exc.read()
+        except IncompleteRead as cut:
+            raise AssertionError(f"{path} answered {exc.code}, then its body ended early "
+                                 f"({cut!r}); headers={dict(exc.headers)}") from cut
+        try:
+            parsed = json.loads(raw or b"{}")
+        except ValueError:
+            parsed = {"raw": raw.decode("utf-8", "replace")[:200]}
+        return exc.code, parsed, dict(exc.headers)
+
+
+def sse_frames(raw):
+    frames, data = [], []
+    for line in raw.splitlines():
+        line = line.rstrip("\r")
+        if line == "":
+            if data:
+                try:
+                    frames.append(json.loads("\n".join(data)))
+                except ValueError:
+                    pass
+                data = []
+            continue
+        if line.startswith("data:"):
+            data.append(line[5:].lstrip(" "))
+    if data:
+        try:
+            frames.append(json.loads("\n".join(data)))
+        except ValueError:
+            pass
+    return frames
+
+
+def mcp_post(frame, session_id=None, timeout=60.0):
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    }
+    if session_id:
+        headers["Mcp-Session-Id"] = session_id
+    headers.update(auth())
+    request = urllib.request.Request(
+        f"https://127.0.0.1:{port}/mcp", data=json.dumps(frame).encode("utf-8"),
+        headers=headers, method="POST",
+    )
+    with urlopen(request, timeout=timeout) as response:
+        session = response.headers.get("Mcp-Session-Id") or session_id
+        body = response.read().decode("utf-8", "replace")
+        ctype = response.headers.get("Content-Type", "")
+    if "text/event-stream" in ctype:
+        return sse_frames(body), session
+    return ([json.loads(body)] if body.strip() else []), session
+'''
+"""Driver text that calls a real service. The driver itself sets ``port`` and ``pidfile`` and defines ``auth()``."""
 
 
 def control_root(home: Path) -> Path:

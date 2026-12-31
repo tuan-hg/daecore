@@ -1,15 +1,23 @@
-"""A service started after a planned stop answers reads at once and lets saves in once memory is checked."""
+"""A service started after a planned stop answers reads at once and lets saves in once memory is checked.
+
+The end of the user's session leaves the same record, in the short time the system gives.
+"""
 from __future__ import annotations
 
 import json
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
 import pytest
 
-from daecore import sqlite_identity
+from daecore import paths, sqlite_identity
 from daecore._exclusive_lock import acquire_exclusive
+from daecore.daemon import drain, quiescence
+from daecore.daemon_process import stop
+from daecore.memory.canonical.database import CanonicalDatabase
+from daecore.memory.store import MemoryStore
 from daecore.relay_support import protocol
 from daecore.request_deadline import REPLY_RESERVE
 from daecore.server import boot as server_boot
@@ -43,6 +51,24 @@ class Service:
 
     def stop(self):
         lifecycle.close_serving()
+
+    def end_session(self, *, seconds=30, on_exit=lambda: None):
+        """End the user's session; for each exit the service asks for, its code and whether its record was there.
+
+        A real exit ends the process. Here the routine returns, and the next start gets the state of a new process.
+        """
+        exits = []
+
+        def leave(code):
+            exits.append((code, self.record.exists()))
+            on_exit()
+
+        self._patch.setattr(stop, 'SESSION_END_SECONDS', seconds)
+        stop.end_with_session(paths.home() / 'daemon.pid', exit_process=leave)
+        lifecycle.close_serving()
+        drain.reset_controller_for_tests()
+        quiescence.reset_quiescence_controller_for_tests()
+        return exits
 
     def call(self, name, **arguments):
         packet = shown_packet(self.tools.get_tool(name).fn(**arguments))
@@ -168,6 +194,93 @@ def test_the_next_stop_vouches_for_the_store_again(service):
         assert service.record.exists()
 
 
+def test_the_end_of_the_session_vouches_for_memory_another_connection_still_has_open(service, check):
+    """The hourly check of file names keeps its own connection for minutes, and the session cannot wait for it."""
+    check.release.set()
+    serving = service.start()
+    serving.memory_store().finish_check()
+    assert service.save('Saved before the session ended.')['ok']
+    with closing(MemoryStore(serving.config(), create=False)) as scan:
+        assert len(scan.list_records()) == 2
+        assert service.end_session() == [(0, True)]
+
+    for event in (check.began, check.release, check.runs):
+        event.clear()
+    service.start()
+    assert check.began.wait(10)
+    assert service.saved() == ['Saved before the session ended.', SAVED]
+    assert check.runs == ['daecore-store-check']
+
+
+def test_a_session_that_ends_during_the_check_leaves_no_record(service, check):
+    service.start()
+    assert check.began.wait(10)
+    assert service.end_session(on_exit=check.release.set) == [(0, False)]
+
+
+def test_the_end_of_the_session_keeps_a_save_that_is_running(service, monkeypatch):
+    began, release, commit = threading.Event(), threading.Event(), CanonicalDatabase.commit_remember
+
+    def slow(self, *args, **options):
+        began.set()
+        assert release.wait(10)
+        return commit(self, *args, **options)
+
+    service.start().memory_store().finish_check()
+    monkeypatch.setattr(CanonicalDatabase, 'commit_remember', slow)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        saving = pool.submit(service.save, 'Saved while the session ended.')
+        assert began.wait(10)
+        ending = pool.submit(service.end_session)
+        time.sleep(.2)
+        assert not ending.done()
+        release.set()
+        assert ending.result(20) == [(0, True)]
+        saving.exception(20)  # Its reply may be lost with the process. What it saved may not.
+    service.start()
+    assert service.saved() == ['Saved while the session ended.', SAVED]
+
+
+def test_a_reader_that_keeps_the_write_log_busy_costs_the_record_but_no_time(service):
+    reading, done = threading.Event(), threading.Event()
+    store = service.start().memory_store()
+    store.finish_check()
+    assert service.save('Saved before the session ended.')['ok']
+
+    def read():
+        with store.database.query_snapshot() as reader:
+            assert reader.has_records()
+            reading.set()
+            assert done.wait(20)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(read)
+        assert reading.wait(10)
+        # Only this test goes on after the exit, so it lets the reader go then.
+        assert service.end_session(seconds=.3, on_exit=done.set)[0] == (0, False)
+
+
+def test_the_end_of_the_session_lets_a_stop_that_is_closing_memory_finish(service, monkeypatch):
+    began, release, close = threading.Event(), threading.Event(), MemoryStore.close
+
+    def slow(self):
+        began.set()
+        assert release.wait(10)
+        close(self)
+
+    service.start().memory_store().finish_check()
+    monkeypatch.setattr(MemoryStore, 'close', slow)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        stopping = pool.submit(service.stop)
+        assert began.wait(10)
+        ending = pool.submit(service.end_session)
+        time.sleep(.2)
+        assert not ending.done()
+        release.set()
+        assert ending.result(20) == [(0, True)]
+        stopping.result(20)
+
+
 def test_startup_times_the_check_beside_the_first_reads(service):
     before = len(boot_stages())
     serving = service.start()
@@ -224,8 +337,6 @@ def test_damage_found_after_the_start_is_reported_as_if_found_before_it(service,
 
 def test_only_a_failed_check_gives_up_the_store(service, monkeypatch):
     """The pass that decodes every memory may fail and the checked store goes on serving, as at any other start."""
-    from daecore.memory.store import MemoryStore
-
     tried, listed = threading.Event(), MemoryStore.list_records
 
     def failing(self, **options):

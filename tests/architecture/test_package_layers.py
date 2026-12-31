@@ -95,6 +95,7 @@ LAYERS = {
     },
     'daecore.daemon_process': {
         'notes': ('daecore.daemon_process.notes',),
+        'session_end': ('daecore.daemon_process.session_end',),
         'observations': (
             'daecore.daemon_process.convergence',
             'daecore.daemon_process.database_observation',
