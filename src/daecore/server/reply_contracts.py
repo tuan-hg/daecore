@@ -1,14 +1,11 @@
-"""Declared reply shapes and detail selection, separate from tool execution.
-
-Internal packets and public views keep their own types. One validator and schema
-generator enforce those declarations; rendering never reads storage to choose detail.
-"""
+"""The declared shape of each reply, and the choice of its optional details, which never reads storage."""
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import groupby, zip_longest
 from typing import Any, Literal, NotRequired, TypedDict, get_args
 
 from daecore.evidence_dates import ContentDate
@@ -28,17 +25,14 @@ FAILURE_DETAIL_FIELDS = ('notices', 'notes', 'references', 'retirement', 'blocke
 # Stored-text lanes receive the evidence boundary and public workspace names.
 EVIDENCE_FIELDS = {'recall': ('items',), 'recent_context': ('items',), 'browse': ('items',),
                    'explore_link': ('items',), 'remember': ('neighbors',)}  # internal names
-# Only lists whose absence means empty are omitted. Write-list omission remains
-# derived from the operation registry, including saved outcomes from older calls.
-# A read's main list stays even when empty; an empty notice list says nothing.
+# Lists that a read leaves out when empty; its main list stays even then. For writes
+# the operation registry decides, also for the saved outcomes of older calls.
 EMPTY_READ_LISTS = {tool: ('notices',) for tool in ('recall', 'recent_context', 'explore_link', 'browse')}
 # Retained data, including arbitrary user metadata. Its keys and values stay
 # exact even when they reuse a navigation field's name or a renamed key.
 RETAINED_FIELDS = frozenset({'metadata', 'provenance', 'target_binding', 'revision_identity'})
-# Public names that differ from internal packet keys. Agents read Daecore as a
-# shared memory, so replies name memory concepts rather than storage internals.
-# Packets, saved retry results and the memory layer keep the internal names;
-# final rendering and the generated result schemas apply these tables once.
+# Replies name memory concepts, not storage internals. Packets, saved retry results and the
+# memory layer keep the internal names; rendering and the generated schemas apply these tables once.
 PUBLIC_FIELD_NAMES = {
     'neighbors': 'related_memories', 'closeness': 'similarity', 'outgoing': 'outgoing_links',
     'continuation': 'cursor', 'invalid_at': 'retired_at', 'by': 'action_by',
@@ -52,79 +46,86 @@ PUBLIC_ORIGIN_DETAIL = {'authored': 'client', 'imported': 'source_provider',
 # Server-built top-level sections that share a retained field's name; only the
 # stored data nested inside them stays exact.
 _BUILT_SECTIONS = {'inspect': frozenset({'provenance'})}
+# Internal flags that a reply states as one `state`.
+_STATE_FLAGS = ('current', 'retired')
+# A suggested call's arguments are written as its tool takes them: browse's order `by` stays `by`.
+_EXACT_FIELDS = RETAINED_FIELDS | {'arguments'}
 
 
 def public_names(value, tool: str | None = None):
     """Rename internal keys in a server-built reply to their public names."""
-    sections = _BUILT_SECTIONS.get(tool, frozenset())
+    if isinstance(value, dict):
+        return _public_fields(value, _EXACT_FIELDS - _BUILT_SECTIONS.get(tool, frozenset()))
+    return _public_value(value)
 
-    def rename(node, depth):
-        if isinstance(node, list):
-            return [rename(item, depth + 1) for item in node]
-        if not isinstance(node, dict):
-            return node
-        renamed = {}
-        for key, item in node.items():
-            if key in ('current', 'retired') and type(item) is bool:
-                current = item if key == 'current' else not item
-                renamed['state'] = 'current' if current else 'retired'
-                continue
-            if key == 'origin_subtype':
-                key = PUBLIC_ORIGIN_DETAIL.get(node.get('origin'), key)
-            else:
-                key = PUBLIC_FIELD_NAMES.get(key, key)
-            retained = key in RETAINED_FIELDS and not (depth == 0 and key in sections)
-            # A suggested call's arguments are written as its tool takes them: browse's order `by` stays `by`.
-            renamed[key] = item if retained or key == 'arguments' else rename(item, depth + 1)
-        return renamed
 
-    return rename(value, 0)
+def _public_value(value):
+    if isinstance(value, dict):
+        return _public_fields(value)
+    return [_public_value(item) for item in value] if isinstance(value, list) else value
+
+
+def _public_fields(node, exact=_EXACT_FIELDS):
+    """The fields of ``node`` by public name. What a field in ``exact`` holds stays as it is."""
+    renamed = {}
+    for key, item in node.items():
+        if key in _STATE_FLAGS and type(item) is bool:
+            renamed['state'] = 'current' if item == (key == 'current') else 'retired'
+            continue
+        name = PUBLIC_FIELD_NAMES.get(key, key)
+        if key == 'origin_subtype':
+            name = PUBLIC_ORIGIN_DETAIL.get(node.get('origin'), key)
+        renamed[name] = item if name in exact else _public_value(item)
+    return renamed
 
 
 def public_schema_names(schema: dict) -> dict:
     """Apply :func:`public_names` to a generated result schema, in place.
 
-    Each object schema's properties and required names are renamed. An
-    origin detail depends on the record's origin, so it is published as one
-    optional field per public name. Inspect's provenance section is an open
-    object here, so it has no property names to rename."""
-
-    def rename_object(node):
-        properties = node.get('properties')
-        if isinstance(properties, dict):
-            renamed = {}
-            for key, item in properties.items():
-                if key in ('current', 'retired') and item.get('type') == 'boolean':
-                    renamed['state'] = {'type': 'string', 'enum': ['current', 'retired']}
-                    continue
-                if key == 'origin_subtype':
-                    for name in dict.fromkeys(PUBLIC_ORIGIN_DETAIL.values()):
-                        renamed[name] = item
-                    continue
-                renamed[PUBLIC_FIELD_NAMES.get(key, key)] = item
-            node['properties'] = renamed
-            if 'required' in node:
-                node['required'] = [('state' if key in ('current', 'retired')
-                                     and properties[key].get('type') == 'boolean' else PUBLIC_FIELD_NAMES.get(key, key))
-                                    for key in node['required']
-                                    if key != 'origin_subtype']
-
-    def walk(node):
-        if isinstance(node, list):
-            for item in node:
-                walk(item)
-        elif isinstance(node, dict):
-            rename_object(node)
-            for key, item in node.items():
-                if key == 'properties' and isinstance(item, dict):
-                    for name, child in item.items():
-                        if name not in RETAINED_FIELDS:
-                            walk(child)
-                elif key not in {'const', 'enum', 'default', 'examples'}:
-                    walk(item)
-
-    walk(schema)
+    An origin detail depends on the record's origin, so it becomes one optional field per public name.
+    Inspect's provenance section is an open object here, so it has no property names to rename."""
+    _rename_schemas(schema)
     return schema
+
+
+def _rename_schemas(node):
+    parts = node if isinstance(node, list) else ()
+    if isinstance(node, dict):
+        _rename_object(node)
+        parts = _inner_schemas(node)
+    for part in parts:
+        _rename_schemas(part)
+
+
+def _rename_object(node):
+    properties = node.get('properties')
+    if not isinstance(properties, dict):
+        return
+    renamed = {}
+    for key, item in properties.items():
+        if _is_state_flag(key, properties):
+            renamed['state'] = {'type': 'string', 'enum': ['current', 'retired']}
+        elif key == 'origin_subtype':
+            renamed.update(dict.fromkeys(PUBLIC_ORIGIN_DETAIL.values(), item))
+        else:
+            renamed[PUBLIC_FIELD_NAMES.get(key, key)] = item
+    node['properties'] = renamed
+    if 'required' in node:
+        node['required'] = ['state' if _is_state_flag(key, properties) else PUBLIC_FIELD_NAMES.get(key, key)
+                            for key in node['required'] if key != 'origin_subtype']
+
+
+def _is_state_flag(key, properties) -> bool:
+    return key in _STATE_FLAGS and properties[key].get('type') == 'boolean'
+
+
+def _inner_schemas(node):
+    """The schemas inside ``node``, without its literal values and the fields that hold retained data."""
+    for key, item in node.items():
+        if key == 'properties' and isinstance(item, dict):
+            yield from (child for name, child in item.items() if name not in RETAINED_FIELDS)
+        elif key not in {'const', 'enum', 'default', 'examples'}:
+            yield item
 
 
 MemorySection = Literal['events', 'delivered_queries', 'lineage', 'hashes', 'bodies', 'provenance', 'code_references']
@@ -180,13 +181,17 @@ def validate_include(tool: str, include, reference: str | None = None, *, key: s
     allowed = include_sections(tool, reference)
     if include is None:
         return frozenset()
-    valid = (isinstance(include, list) and all(isinstance(name, str) for name in include)
-             and len(set(include)) == len(include) and all(name in allowed for name in include))
-    if not valid:
+    if not _distinct_names(include) or not set(include) <= set(allowed):
         lane = f' ({reference.split("_", 1)[0]} reference)' if tool == 'inspect' and isinstance(reference, str) else ''
         raise IncludeError(f'{tool}{lane} {key} must be a list of distinct section names; '
                            f'accepted: {", ".join(allowed) or "none for this reference"}')
     return frozenset(include)
+
+
+def _distinct_names(value) -> bool:
+    if not isinstance(value, list) or not all(isinstance(name, str) for name in value):
+        return False
+    return len(set(value)) == len(value)
 
 
 def select_details(policy: DetailPolicy, view: dict, sections: dict, include: frozenset[str],
@@ -213,41 +218,42 @@ def admit_details(required: dict, units: Sequence[DetailUnit], *, fits: Callable
                   in_order: Collection[int] = ()) -> dict:
     """Try whole units in stable rounds without displacing any required evidence.
 
-    Each item's units form a prefix within a priority: an oversized earlier
-    unit cannot make a later one look as though nothing preceded it. A
-    priority named in ``in_order`` is admitted strictly in the order of its
-    units: the first that does not fit ends it, so no later item gains what
-    an earlier one was refused.
+    A unit that does not fit ends its item's units in that priority, so a later one never looks as though
+    nothing preceded it. In a priority named in ``in_order`` it ends the priority, so no later item gains
+    what an earlier one was refused.
     """
     selected = required
     if not units or not fits(required):
         return selected
-    for priority in sorted({unit.priority for unit in units}):
-        blocked = set()
-        ended = False
-        for turn in sorted({unit.round for unit in units if unit.priority == priority}):
-            streams = {}
-            for unit in units:
-                if unit.priority == priority and unit.round == turn and unit.item not in blocked:
-                    streams.setdefault(unit.item, []).append(unit)
-            while streams and not ended:
-                for identity in tuple(streams):
-                    stream = streams[identity]
-                    candidate = deepcopy(selected)
-                    stream.pop(0).apply(candidate)
-                    if fits(candidate):
-                        selected = candidate
-                    elif priority in in_order:
-                        ended = True
-                        break
-                    else:
-                        blocked.add(identity)
-                        stream.clear()
-                    if not stream:
-                        del streams[identity]
-            if ended:
-                break
+    for priority, turns in groupby(_in_turns(units), key=lambda unit: unit.priority):
+        selected = _admit_priority(selected, turns, fits, strict=priority in in_order)
     return selected
+
+
+def _admit_priority(selected: dict, turns: Iterable[DetailUnit], fits: Callable[[dict], bool], *, strict: bool) -> dict:
+    refused = set()
+    for unit in turns:
+        if unit.item in refused:
+            continue
+        candidate = deepcopy(selected)
+        unit.apply(candidate)
+        if fits(candidate):
+            selected = candidate
+        elif strict:
+            break
+        else:
+            refused.add(unit.item)
+    return selected
+
+
+def _in_turns(units: Sequence[DetailUnit]) -> Iterator[DetailUnit]:
+    """Units by priority and round; within a round, every item gives one unit before any gives its next."""
+    rounds: dict[tuple[int, int], dict[str, list[DetailUnit]]] = {}
+    for unit in units:
+        rounds.setdefault((unit.priority, unit.round), {}).setdefault(unit.item, []).append(unit)
+    for key in sorted(rounds):
+        for turn in zip_longest(*rounds[key].values()):
+            yield from (unit for unit in turn if unit is not None)
 
 
 def baseline_notes_fit(body: dict) -> bool:
@@ -278,8 +284,7 @@ def validate_result(value: dict, schema, *, label: str) -> dict:
 def result_schema(schema) -> dict:
     """Generate the closed schema of a validated packet or view type.
 
-    The type identifies its stage: an internal packet is distinct from its
-    rendered view. This does not advertise another MCP result channel.
+    An internal packet and its rendered view are distinct types. This does not advertise another MCP result channel.
     """
     from pydantic.json_schema import GenerateJsonSchema
 
