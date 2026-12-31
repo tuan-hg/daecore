@@ -1,22 +1,16 @@
-"""Configuration-authority observer on the daemon's lifecycle tick.
+"""Watch the settings file for the background service, and apply each valid save.
 
-The daemon polls ``<home>/daecore.toml`` once per second. A save is acted on
-only after it holds still for two observations and reads back consistently
-(:class:`~daecore.config.StableSaveDetector`), so ordinary
-editor saves land within one to two seconds and torn writes never apply.
-
-A valid save updates its recovery copy. A semantic no-op records a receipt.
-A workspace policy change schedules its comparison against the file ledger.
-An installation-wide policy change schedules that work for each enabled
-workspace. Process-stable settings wait for restart or setup. Invalid or
-unavailable settings are reported and no policy is applied. Only an index
-contract mismatch parks all corpus updates until a full refresh.
+The service looks at ``<home>/daecore.toml`` once a second. It acts on a save only after the file has held still for
+two looks and reads back the same (:class:`~daecore.config.StableSaveDetector`), so a half-written file never applies.
+A valid save updates the recovery copy. Changed rules are then applied to the workspaces they concern, unless the
+index first needs a refresh. Settings that a running process cannot change wait for a restart or setup. An invalid or
+unavailable file is reported and changes nothing.
 """
 from __future__ import annotations
 
 import hashlib
-import threading
 import time
+from dataclasses import dataclass
 
 from daecore import exception_text
 from daecore.config import (
@@ -32,26 +26,25 @@ from daecore.config import (
     update_recovery_copy,
     validate_authority_document,
 )
-from daecore.relay_support.diagnostics import stderr_note
+from daecore.server.policy_dispatch import EVERY_WORKSPACE, PolicyDispatch, automatic_sync
 
-REASON_INVALID = 'global_config_invalid'
-REASON_MISSING = 'global_config_missing'
-REASON_CUSTODY = 'global_config_custody_failed'
+_FIX_FILE = 'fix ~/.daecore/daecore.toml; saving a valid file resumes automatically'
+_RESTORE_FILE = 'restore ~/.daecore/daecore.toml (no valid recovery copy exists)'
+_RESTORE_ACCESS = 'restore write access to ~/.daecore; a later lifecycle tick retries'
 
-_REQUIRED_ACTION_INVALID = (
-    'fix ~/.daecore/daecore.toml; saving a valid file resumes automatically'
-)
-_REQUIRED_ACTION_MISSING = (
-    'restore ~/.daecore/daecore.toml (no valid recovery copy exists)'
-)
-_REQUIRED_ACTION_CUSTODY = (
-    'restore write access to ~/.daecore; a later lifecycle tick retries'
-)
-_CORPUS_REBUILD_UNIT = 'live-reindex-watcher'
+
+@dataclass(frozen=True)
+class _Save:
+    """A valid save that is backed up: the file's identity, the workspaces it was checked against, and what changed
+    since the settings in force, or None when nothing did."""
+
+    stamp: object
+    registry: object
+    changes: object | None
 
 
 class ConfigObserver:
-    """Watch, classify, and answer authority-file saves for one daemon."""
+    """Watch, classify and apply saves of the settings file for one service."""
 
     def __init__(
         self,
@@ -64,624 +57,312 @@ class ConfigObserver:
         hard_refresh_pending: bool = False,
         clock=time.monotonic,
         retry_base_seconds: float = 1.0,
-        max_rebuild_attempts: int = 3,
     ) -> None:
-        self._serving = serving
         self._active_path = authority_config_path()
         self._recovery_path = recovery_copy_path()
         self._baseline = baseline_doc
-        self._apply_workspace_policy = apply_workspace_policy
-        self._apply_all_workspace_policies = apply_all_workspace_policies
-        self._synchronous = synchronous
-        self._clock = clock
-        self._retry_base_seconds = retry_base_seconds
-        self._max_rebuild_attempts = max(1, int(max_rebuild_attempts))
         self._detector = StableSaveDetector()
-        self._bootstrapping = False
         self._boot_reconcile_pending = False
-        self._dispatch_lock = threading.Lock()
-        self._pending_scopes: set[str] = set()
-        self._running_scope: str | None = None
-        self._worker: threading.Thread | None = None
-        self._retry_attempts = 0
-        self._retry_after = 0.0
-        self._hard_refresh_pending = bool(hard_refresh_pending)
-
-    # -- lifecycle-tick entry -------------------------------------------------
+        self._dispatch = PolicyDispatch(
+            serving=serving, apply_workspace_policy=apply_workspace_policy,
+            apply_all_workspace_policies=apply_all_workspace_policies, synchronous=synchronous,
+            held=bool(hard_refresh_pending), clock=clock, retry_base_seconds=retry_base_seconds)
 
     def poll(self) -> None:
+        """Look at the file once."""
         observation, payload = self._detector.observe(self._active_path)
         if observation in ('unchanged', 'settling'):
-            self._resume_after_hard_refresh_if_ready()
-            self._retry_pending_if_due()
-            return
-        if observation == 'stable-absent':
+            self._resume_after_refresh()
+            self._dispatch.retry_if_due()
+        elif observation == 'stable-absent':
             self._handle_absent()
-            return
-        if observation == 'stable-unreadable':
-            self._pause(
-                REASON_CUSTODY,
-                OSError(f'{self._active_path} is not consistently readable'),
-                _REQUIRED_ACTION_CUSTODY,
-            )
-            return
-        if payload is not None:
+        elif observation == 'stable-unreadable':
+            self._report(OSError(f'{self._active_path} is not consistently readable'), _RESTORE_ACCESS)
+        elif payload is not None:
             self._handle_stable_payload(payload)
 
-    def wait_idle(self, timeout: float = 30.0) -> None:
-        """Join any in-flight rebuild dispatch (test synchronization)."""
-        worker = self._worker
-        if worker is not None:
-            worker.join(timeout)
+    def start(self, registry) -> None:
+        """Compare the index with the settings this service started with, then take in the file as it is now.
 
-    # -- stable-save handling -------------------------------------------------
-
-    def _custody_boot_payload(self, payload: bytes) -> bool:
-        """Apply boot-time bytes without misclassifying them as a live save."""
-        self._bootstrapping = True
+        It may have changed since the service read it. That is no live save: the comparison with the index covers
+        every change made before now, as one update of all workspaces."""
+        if registry is not None and self._baseline is not None:
+            self._boot_reconcile_pending = self._index_is_behind(self._baseline, registry)
         try:
-            return self._handle_stable_payload(payload)
-        finally:
-            self._bootstrapping = False
-
-    def _handle_stable_payload(self, payload: bytes) -> bool:
-        payload_sha = hashlib.sha256(payload).hexdigest()
-        old_doc = self._baseline
-        changes = None
-        try:
-            doc = parse_authority_document(payload, source=self._active_path)
-        except AuthorityConfigError as exc:
-            applied_stamp = file_stamp(self._active_path)
-            if applied_stamp.content_sha256 != payload_sha:
-                return False
-            if self._pause(REASON_INVALID, exc, _REQUIRED_ACTION_INVALID):
-                self._detector.mark_applied(applied_stamp)
-            return False
-
-        # Registry membership, the active bytes, and the recovery copy form
-        # one custody boundary. Absorb/update use this same lock order, so an
-        # observer can never validate against their preimage and then
-        # overwrite the recovery copy after their commit.
-        try:
-            from daecore.workspace.config_transaction import (
-                configuration_writer_locks,
-            )
-            from daecore.workspace.registry import load_registry
-
-            with configuration_writer_locks():
-                applied_stamp = file_stamp(self._active_path)
-                if (
-                    not applied_stamp.exists
-                    or not applied_stamp.readable
-                    or applied_stamp.content_sha256 != payload_sha
-                ):
-                    # The file advanced after the detector's confirming read.
-                    # Leave it unconsumed for the next stable observation.
-                    return False
-                try:
-                    registry = load_registry()
-                except (OSError, ValueError):
-                    # A transiently unreadable registry must not consume the
-                    # save; the detector re-presents it on the next tick.
-                    return False
-                try:
-                    validate_authority_document(doc, registry)
-                except AuthorityConfigError as exc:
-                    # Intake writes its stanza before the registry row. Do not
-                    # consume that transient mismatch; the completed
-                    # transaction presents the same bytes again next tick.
-                    self._pause(REASON_INVALID, exc, _REQUIRED_ACTION_INVALID)
-                    return False
-                if (
-                    not self._bootstrapping
-                    and not self._boot_reconcile_pending
-                    and old_doc is not None
-                    and doc.content_sha256 != old_doc.content_sha256
-                ):
-                    # Classification is part of applying the revision. Do it
-                    # before publishing recovery bytes or advancing the
-                    # detector/baseline so an unexpected failure presents the
-                    # same save again on the next lifecycle tick.
-                    changes = classify_change(old_doc, doc, registry)
-                update_recovery_copy(payload, self._recovery_path)
-                final_stamp = file_stamp(self._active_path)
-        except (OSError, TimeoutError) as exc:
-            # Do not consume the save: the next tick retries custody before
-            # any build can make an unrecoverable revision observable.
-            self._pause(REASON_CUSTODY, exc, _REQUIRED_ACTION_CUSTODY)
-            return False
-        if final_stamp != applied_stamp:
-            # A hand editor is not lock-aware and advanced during custody.
-            # The backed-up payload remains valid; do not build or mark the
-            # newer active revision as applied.
-            return False
-        self._detector.mark_applied(final_stamp)
-
-        self._baseline = doc
-        if self._bootstrapping:
-            return True
+            payload = self._active_path.read_bytes()
+        except OSError:
+            return
+        if not self._handle_stable_payload(payload, live=False):
+            return
+        if registry is not None:
+            self._update_held(self._baseline, registry)
+            self._boot_reconcile_pending = self._index_is_behind(self._baseline, registry)
         if self._boot_reconcile_pending:
-            # Boot discovered that the served generation predates the
-            # authority. The first valid, durably custodied revision owns one
-            # global catch-up; a per-save diff cannot recover changes that
-            # landed before the daemon existed.
-            self._boot_reconcile_pending = False
-            self._update_hard_refresh_state(doc, registry)
-            self._queue_boot_reconcile()
-            return True
-        if old_doc is not None and doc.content_sha256 == old_doc.content_sha256:
-            return True
+            self._reconcile_since_start()
 
-        from daecore.observability.event_log import append_reindex_event
+    # -- a settled save -------------------------------------------------------
 
-        revision = doc.content_sha256[:12]
-        if old_doc is None:
-            # The daemon booted without a parseable baseline; converge the
-            # whole corpus rather than guess at a diff.
-            append_reindex_event(
-                'config_semantic_change', 'info',
-                revision=revision, changed_workspaces=0, global_corpus=True,
-                staged_restart=False, staged_setup=False,
-            )
-            self._update_hard_refresh_state(doc, registry)
-            if self._hard_refresh_pending:
-                if registry.enabled_workspaces():
-                    self._park_scopes((), global_scope=True)
-            elif registry.enabled_workspaces() and self._sync_automatic():
-                self.dispatch_scope('*')
-                append_reindex_event('config_rebuild_queued', 'info', scope='*')
-            return True
-
-        if changes is None:
-            raise RuntimeError('validated configuration change was not classified')
-        if changes.semantic_noop:
-            append_reindex_event('config_noop', 'info', revision=revision)
-            return True
-        append_reindex_event(
-            'config_semantic_change', 'info',
-            revision=revision,
-            changed_workspaces=len(changes.changed_workspaces),
-            global_corpus=changes.global_corpus_change,
-            staged_restart=changes.staged_restart,
-            staged_setup=changes.staged_setup,
-        )
-        enabled = {
-            entry.workspace_id for entry in registry.enabled_workspaces()
-        }
-        corpus_scopes = tuple(
-            scope for scope in changes.changed_workspaces if scope in enabled
-        )
-        global_corpus_work = changes.global_corpus_change and bool(enabled)
-        if not corpus_scopes and not global_corpus_work:
-            if self._hard_refresh_pending:
-                self._update_hard_refresh_state(doc, registry)
-                self._resume_parked_scopes()
-            return True
-        if self._hard_refresh_pending:
-            self._update_hard_refresh_state(doc, registry)
-        if self._hard_refresh_pending:
-            # Park corpus intent while the served generation predates the
-            # release's geometry. Once a refresh builds the current one, these
-            # exact scopes resume unless that refresh already applied them.
-            self._park_scopes(
-                corpus_scopes,
-                global_scope=global_corpus_work,
-            )
-            return True
-        if not self._sync_automatic():
-            # Automatic synchronization is off: the save is validated and
-            # backed up; the corpus revision stays pending for the operator.
-            return True
-        if global_corpus_work or len(corpus_scopes) > 1:
-            self.dispatch_scope('*')
-            append_reindex_event('config_rebuild_queued', 'info', scope='*')
-        else:
-            scope = corpus_scopes[0]
-            self.dispatch_scope(scope)
-            append_reindex_event('config_rebuild_queued', 'info', scope=scope)
+    def _handle_stable_payload(self, payload: bytes, *, live: bool = True) -> bool:
+        """Take in one settled save, and say whether it did. One it could not take in is seen again at a later look."""
+        doc = self._parsed(payload)
+        if doc is None:
+            return False
+        before = self._baseline
+        save = self._take_custody(doc, payload, live=live)
+        if save is None:
+            return False
+        self._detector.mark_applied(save.stamp)
+        self._baseline = doc
+        if live:
+            self._apply(before, doc, save)
         return True
 
-    # -- absence handling -----------------------------------------------------
+    def _parsed(self, payload: bytes):
+        try:
+            return parse_authority_document(payload, source=self._active_path)
+        except AuthorityConfigError as exc:
+            stamp = file_stamp(self._active_path)
+            if stamp.content_sha256 == hashlib.sha256(payload).hexdigest():
+                self._report(exc, _FIX_FILE)
+                self._detector.mark_applied(stamp)  # These bytes cannot become valid: report them once.
+            return None
+
+    def _take_custody(self, doc, payload: bytes, *, live: bool) -> _Save | None:
+        """Check the save against the registered workspaces and back it up, as one step under the locks that every
+        writer of the two files takes. None leaves the save for a later look."""
+        from daecore.workspace.config_transaction import configuration_writer_locks
+
+        try:
+            with configuration_writer_locks():
+                save = self._checked(doc, payload, live=live)
+                if save is None:
+                    return None
+                update_recovery_copy(payload, self._recovery_path)
+                last = file_stamp(self._active_path)
+        except (OSError, TimeoutError) as exc:
+            self._report(exc, _RESTORE_ACCESS)
+            return None
+        # A text editor takes no lock, so the file can have changed meanwhile. The copy just made stays valid.
+        return save if last == save.stamp else None
+
+    def _checked(self, doc, payload: bytes, *, live: bool) -> _Save | None:
+        from daecore.workspace.registry import load_registry
+
+        stamp = file_stamp(self._active_path)
+        if not (stamp.exists and stamp.readable and stamp.content_sha256 == hashlib.sha256(payload).hexdigest()):
+            return None
+        try:
+            registry = load_registry()
+        except (OSError, ValueError):
+            return None
+        try:
+            validate_authority_document(doc, registry)
+        except AuthorityConfigError as exc:
+            # Adding a workspace writes its settings before its registration, so the same bytes can be valid soon.
+            self._report(exc, _FIX_FILE)
+            return None
+        # Before the recovery copy: when this fails, the same save is seen again.
+        return _Save(stamp, registry, self._changes_since(doc, registry) if live else None)
+
+    def _changes_since(self, doc, registry):
+        before = self._baseline
+        if self._boot_reconcile_pending or before is None or doc.content_sha256 == before.content_sha256:
+            return None
+        return classify_change(before, doc, registry)
+
+    # -- applying a save ------------------------------------------------------
+
+    def _apply(self, before, doc, save: _Save) -> None:
+        if self._boot_reconcile_pending:
+            # The index was behind when the service started, and no comparison of two saves can tell by what.
+            self._update_held(doc, save.registry)
+            self._reconcile_since_start()
+        elif before is None:
+            self._apply_first_settings(doc, save.registry)
+        elif save.changes is not None:
+            self._apply_changes(doc, save)
+
+    def _apply_first_settings(self, doc, registry) -> None:
+        """The service started without valid settings, so every workspace takes these."""
+        _event('config_semantic_change', revision=doc.content_sha256[:12], changed_workspaces=0, global_corpus=True,
+               staged_restart=False, staged_setup=False)
+        self._update_held(doc, registry)
+        if registry.enabled_workspaces():
+            self._apply_to(EVERY_WORKSPACE)
+
+    def _apply_changes(self, doc, save: _Save) -> None:
+        changes, registry, revision = save.changes, save.registry, doc.content_sha256[:12]
+        if changes.semantic_noop:
+            _event('config_noop', revision=revision)
+            return
+        _event('config_semantic_change', revision=revision, changed_workspaces=len(changes.changed_workspaces),
+               global_corpus=changes.global_corpus_change, staged_restart=changes.staged_restart,
+               staged_setup=changes.staged_setup)
+        was_held = self._dispatch.held
+        if was_held:
+            self._update_held(doc, registry)
+        scope = _scope_of(changes, registry)
+        if scope is not None:
+            self._apply_to(scope)
+        elif was_held:
+            self._dispatch.resume()
+
+    def _apply_to(self, scope: str) -> None:
+        """Apply the settings to ``scope`` now, or once a refresh the index needs is done. With automatic sync off the
+        save is checked and backed up, and the person decides when to apply it."""
+        if self._dispatch.held:
+            self._dispatch.park(scope)
+        elif automatic_sync():
+            self._dispatch.queue(scope)
+            _event('config_rebuild_queued', scope=scope)
+
+    def _reconcile_since_start(self) -> None:
+        self._boot_reconcile_pending = False
+        self._dispatch.park(EVERY_WORKSPACE)
+        _event('config_rebuild_queued', scope=EVERY_WORKSPACE, trigger='daemon-start')
+        self._dispatch.resume()
+
+    # -- a missing file -------------------------------------------------------
 
     def _handle_absent(self) -> None:
-        payload = None
-        doc = None
-        restored_stamp = None
-        try:
-            from daecore.workspace.config_transaction import (
-                configuration_writer_locks,
-            )
-            from daecore.workspace.registry import load_registry
+        """Put the recovery copy back when the settings file is gone."""
+        from daecore.workspace.config_transaction import configuration_writer_locks
 
+        try:
             with configuration_writer_locks():
-                # Another writer may have restored or replaced the file while
-                # this poll waited for the lock. Let normal observation own it.
                 if file_stamp(self._active_path).exists:
-                    return
-                recovery_stamp = file_stamp(self._recovery_path)
-                if recovery_stamp.exists and not recovery_stamp.readable:
-                    raise OSError(
-                        f'{self._recovery_path} is not consistently readable'
-                    )
-                payload = read_recovery_copy(self._recovery_path)
-                if payload is not None:
-                    try:
-                        doc = parse_authority_document(
-                            payload, source=self._active_path,
-                        )
-                        validate_authority_document(doc, load_registry())
-                    except Exception:  # noqa: BLE001 - invalid recovery is unavailable
-                        doc = None
-                if doc is not None:
-                    if not restore_validated_authority(
-                        self._active_path, payload,
-                    ):
-                        # A hand editor recreated it while recovery was being
-                        # validated. Normal observation owns those new bytes.
-                        return
-                    restored_stamp = file_stamp(self._active_path)
+                    return  # Another writer put it back while this look waited for the locks.
+                payload, doc = self._recovery_settings()
+                if doc is not None and not restore_validated_authority(self._active_path, payload):
+                    return  # A text editor did. The next looks take in what it saved.
         except (OSError, TimeoutError) as exc:
-            self._pause(REASON_CUSTODY, exc, _REQUIRED_ACTION_CUSTODY)
+            self._report(exc, _RESTORE_ACCESS)
             return
-
-        if doc is not None and restored_stamp is not None:
-            from daecore.observability.event_log import append_reindex_event
-
-            append_reindex_event(
-                'config_restored', 'warn', revision=doc.content_sha256[:12],
-            )
-            # Route restoration through the one valid-save apply path. It
-            # rechecks custody after the writer lock is released, clears any
-            # config-owned pause durably, and reconciles only if these bytes
-            # differ from the applied baseline.
-            self._handle_stable_payload(payload)
+        if doc is None:
+            self._report(AuthorityConfigError(
+                f'{self._active_path}: configuration authority and its recovery copy are both unavailable'), _RESTORE_FILE)
             return
-        self._pause(
-            REASON_MISSING,
-            AuthorityConfigError(
-                f'{self._active_path}: configuration authority and its '
-                'recovery copy are both unavailable'
-            ),
-            _REQUIRED_ACTION_MISSING,
-        )
+        _event('config_restored', 'warn', revision=doc.content_sha256[:12])
+        # The restored bytes take the route of any other save.
+        self._handle_stable_payload(payload)
 
-    # -- pause custody ----------------------------------------------------------
+    def _recovery_settings(self) -> tuple:
+        """The recovery copy's bytes and settings. The settings are None without a valid copy."""
+        from daecore.workspace.registry import load_registry
 
-    def _pause(
-        self, reason: str, exc: BaseException, required_action: str,
-    ) -> bool:
-        """Report an invalid save. Its bytes stay pending until the stable-save check accepts them."""
-        from daecore.observability.event_log import append_reindex_event
-
-        append_reindex_event('config_invalid', 'error', action_hint=required_action,
-                             error_class=exception_text.type_name(exc))
-        return True
-
-    # -- rebuild dispatch -------------------------------------------------------
-
-    def _automatic_rebuild_is_paused(self) -> bool:
-        """Honor every wildcard corpus pause before starting automatic work."""
-        from daecore.corpus_pause import read_corpus_pause
-
+        stamp = file_stamp(self._recovery_path)
+        if stamp.exists and not stamp.readable:
+            raise OSError(f'{self._recovery_path} is not consistently readable')
+        payload = read_recovery_copy(self._recovery_path)
+        if payload is None:
+            return None, None
         try:
-            pause = read_corpus_pause(scope='*')
-        except OSError:
-            return True
-        return pause is not None
+            doc = parse_authority_document(payload, source=self._active_path)
+            validate_authority_document(doc, load_registry())
+        except Exception:  # noqa: BLE001 - an invalid recovery copy is no recovery copy
+            return payload, None
+        return payload, doc
 
-    def _sync_automatic(self) -> bool:
-        from daecore.daemon.sync_policy import SyncPolicyError, read_sync_policy
-
-        try:
-            return read_sync_policy().automatic
-        except SyncPolicyError:
-            # Unreadable policy fails closed for automatic work; the sync
-            # surfaces already report the unreadable state.
-            return False
+    # -- an index that needs a refresh first ----------------------------------
 
     def _hard_refresh_pending_for_document(self, doc, registry) -> bool:
         from daecore.config import config_from_authority, hard_refresh_required
 
-        return hard_refresh_required(
-            config_from_authority(doc, registry=registry)
-        )
+        return hard_refresh_required(config_from_authority(doc, registry=registry))
 
     def _corpus_revision_is_applied(self, doc, registry) -> bool:
         from daecore.config import config_from_authority, corpus_revision_is_applied
 
-        config = config_from_authority(doc, registry=registry)
-        return corpus_revision_is_applied(config)
+        return corpus_revision_is_applied(config_from_authority(doc, registry=registry))
 
-    def _update_hard_refresh_state(self, doc, registry) -> None:
+    def _index_is_behind(self, doc, registry) -> bool:
+        """Whether an enabled workspace may still lack these settings. An unreadable record counts as behind."""
+        if not registry.enabled_workspaces():
+            return False
         try:
-            self._hard_refresh_pending = self._hard_refresh_pending_for_document(
-                doc, registry,
-            )
-        except Exception:  # noqa: BLE001 - an unreadable boundary stays staged
-            self._hard_refresh_pending = True
+            return not self._corpus_revision_is_applied(doc, registry)
+        except Exception:  # noqa: BLE001 - applying them again repairs the record
+            return True
 
-    def _park_scopes(
-        self, scopes: tuple[str, ...], *, global_scope: bool,
-    ) -> None:
-        with self._dispatch_lock:
-            if global_scope or len(scopes) > 1:
-                self._pending_scopes = {'*'}
-            elif scopes and '*' not in self._pending_scopes:
-                self._pending_scopes.add(scopes[0])
+    def _update_held(self, doc, registry) -> None:
+        try:
+            self._dispatch.held = self._hard_refresh_pending_for_document(doc, registry)
+        except Exception:  # noqa: BLE001 - what cannot be read stays held
+            self._dispatch.held = True
 
-    def _resume_after_hard_refresh_if_ready(self) -> None:
-        if not self._hard_refresh_pending:
+    def _resume_after_refresh(self) -> None:
+        """Go on with held work once a refresh has built an index this release can update."""
+        if not self._dispatch.held:
             return
         try:
             from daecore.config import load_authority_document
             from daecore.workspace.registry import load_registry
 
-            doc = load_authority_document()
-            registry = load_registry()
+            doc, registry = load_authority_document(), load_registry()
             validate_authority_document(doc, registry)
-            self._update_hard_refresh_state(doc, registry)
-            if self._hard_refresh_pending:
+            self._update_held(doc, registry)
+            if self._dispatch.held:
                 return
             if self._corpus_revision_is_applied(doc, registry):
-                with self._dispatch_lock:
-                    self._pending_scopes.clear()
-        except Exception:  # noqa: BLE001 - next lifecycle tick retries
+                self._dispatch.forget()  # The refresh applied them.
+        except Exception:  # noqa: BLE001 - the next look tries again
             return
-        self._resume_parked_scopes()
+        self._dispatch.resume()
 
-    def _resume_parked_scopes(self) -> None:
-        if self._hard_refresh_pending or not self._sync_automatic():
-            return
-        self._start_worker()
+    def _report(self, exc: BaseException, action: str) -> None:
+        _event('config_invalid', 'error', action_hint=action, error_class=exception_text.type_name(exc))
 
-    def dispatch_scope(self, scope: str) -> None:
-        """Queue one workspace or installation-wide corpus reconciliation."""
-        with self._dispatch_lock:
-            if scope == '*':
-                self._pending_scopes = {'*'}
-            elif '*' not in self._pending_scopes:
-                self._pending_scopes.add(scope)
-            self._retry_attempts = 0
-            self._retry_after = 0.0
-            hard_pending = self._hard_refresh_pending
-        if hard_pending:
-            return
-        self._start_worker()
 
-    def _queue_boot_reconcile(self) -> None:
-        """Converge authority drift that landed while the daemon was stopped.
+def _event(kind: str, level: str = 'info', **fields) -> None:
+    from daecore.observability.event_log import append_reindex_event
 
-        The boot document is already this observer's baseline, so no later
-        file diff can rediscover the stale served revision. Keep one global
-        cached rebuild pending until automatic sync is available. A hard
-        geometry change leaves the same intent parked behind the manual
-        refresh boundary.
-        """
-        self._park_scopes((), global_scope=True)
-        from daecore.observability.event_log import append_reindex_event
+    append_reindex_event(kind, level, **fields)
 
-        append_reindex_event(
-            'config_rebuild_queued', 'info', scope='*', trigger='daemon-start',
-        )
-        self._resume_parked_scopes()
 
-    def _start_worker(self) -> None:
-        from daecore.security.lock_state import snapshot as lock_snapshot
+def _scope_of(changes, registry) -> str | None:
+    """The enabled workspace that a change concerns, every workspace when it concerns more, or None."""
+    enabled = {entry.workspace_id for entry in registry.enabled_workspaces()}
+    changed = [scope for scope in changes.changed_workspaces if scope in enabled]
+    if len(changed) > 1 or (changes.global_corpus_change and enabled):
+        return EVERY_WORKSPACE
+    return changed[0] if changed else None
 
-        # Locked diagnostic mode intentionally serves health without opening
-        # encrypted content. Keep rebuild intent pending until content access
-        # returns instead of creating a failing retry loop.
-        if self._serving.snapshot().stopping or lock_snapshot().locked:
-            return
-        if self._automatic_rebuild_is_paused():
-            return
-        if self._synchronous:
-            self._run_owned_rebuilds()
-            return
-        with self._dispatch_lock:
-            if not self._pending_scopes:
-                return
-            if self._worker is not None and self._worker.is_alive():
-                return
-            self._worker = threading.Thread(
-                target=self._run_owned_rebuilds,
-                name='daecore-config-rebuild',
-                daemon=True,
-            )
-            self._worker.start()
 
-    def _run_owned_rebuilds(self) -> None:
-        """Keep the complete dispatch alive through its final receipt writes."""
-        from daecore.server.work import ServingClosed
+def _settings_at_start(baseline_doc) -> tuple:
+    """The settings the service started with and the registered workspaces. Either is None when it cannot be read."""
+    from daecore.config import load_authority
+    from daecore.workspace.registry import load_registry
 
+    if baseline_doc is not None:
         try:
-            with self._serving.request():
-                self._drain_rebuilds()
-        except ServingClosed:
-            # Shutdown won before dispatch began. The next boot rechecks the
-            # authority against the published index; no partial build started.
-            with self._dispatch_lock:
-                self._worker = None
-
-    def _retry_pending_if_due(self) -> None:
-        if self._hard_refresh_pending or not self._sync_automatic():
-            return
-        with self._dispatch_lock:
-            pending = bool(self._pending_scopes)
-            due = self._clock() >= self._retry_after
-        if pending and due:
-            self._start_worker()
-
-    def _drain_rebuilds(self) -> None:
-        while True:
-            # `sync --off` owns queued work as well as new admissions. An
-            # already-running build may finish atomically, but a later scope
-            # or retry stays parked until automatic sync is enabled again.
-            if not self._sync_automatic():
-                with self._dispatch_lock:
-                    self._worker = None
-                return
-            with self._dispatch_lock:
-                if not self._pending_scopes:
-                    self._worker = None
-                    return
-                if '*' in self._pending_scopes:
-                    scope = '*'
-                    self._pending_scopes.clear()
-                else:
-                    scope = self._pending_scopes.pop()
-                self._running_scope = scope
-            outcome = self._run_one(scope)
-            if outcome is True:
-                with self._dispatch_lock:
-                    self._running_scope = None
-                    self._retry_attempts = 0
-                    self._retry_after = 0.0
-                continue
-            if outcome is None:
-                # Maintenance, lifecycle disable, or another admitted
-                # operation can close background admission without making the
-                # rebuild itself faulty. Preserve the work and retry later;
-                # an expected fence must never consume the three-attempt
-                # failure budget or latch a manual-repair pause.
-                with self._dispatch_lock:
-                    self._running_scope = None
-                    if scope == '*':
-                        self._pending_scopes = {'*'}
-                    elif '*' not in self._pending_scopes:
-                        self._pending_scopes.add(scope)
-                    self._retry_after = self._clock() + self._retry_base_seconds
-                    self._worker = None
-                return
-            with self._dispatch_lock:
-                self._running_scope = None
-                if scope == '*':
-                    self._pending_scopes = {'*'}
-                elif '*' not in self._pending_scopes:
-                    self._pending_scopes.add(scope)
-                self._retry_attempts += 1
-                delay = min(
-                    60.0,
-                    self._retry_base_seconds
-                    * (2 ** min(self._retry_attempts - 1, 6)),
-                )
-                self._retry_after = self._clock() + delay
-                self._worker = None
-            return
-
-    def _run_one(self, scope: str) -> bool | None:
-        from daecore.daemon.quiescence import background_mutation_unit
-
-        try:
-            with background_mutation_unit(
-                _CORPUS_REBUILD_UNIT,
-                trace_routine_lifecycle=False,
-            ) as admitted:
-                if not admitted:
-                    return None
-                if scope == '*':
-                    applied = self._apply_all_workspace_policies()
-                else:
-                    applied = self._apply_workspace_policy(scope)
-            if applied is None:
-                return None
-            if applied:
-                return True
-            stderr_note(
-                f'daecore config-observer: rebuild for {scope!r} was not '
-                'published; it remains pending'
-            )
-        except Exception as exc:  # noqa: BLE001 - a failed rebuild must not kill dispatch
-            stderr_note(
-                f'daecore config-observer: rebuild for {scope!r} failed '
-                f'({exception_text.reason(exc)})'
-            )
-        return False
+            return baseline_doc, load_registry()
+        except Exception:  # noqa: BLE001 - the first valid save reads it again
+            return baseline_doc, None
+    registry = None
+    try:
+        doc = load_authority('ordinary')
+        registry = load_registry()
+        validate_authority_document(doc, registry)
+    except (AuthorityConfigError, OSError, ValueError):
+        return None, registry
+    return doc, registry
 
 
 def start_config_observer(*, serving, baseline_doc=None) -> ConfigObserver | None:
-    """Construct the daemon's observer against the booted authority state."""
-    baseline = baseline_doc
-    registry = None
-    if baseline is None:
-        from daecore.config import load_authority
-
-        try:
-            baseline = load_authority('ordinary')
-            from daecore.workspace.registry import load_registry
-
-            registry = load_registry()
-            validate_authority_document(baseline, registry)
-        except (AuthorityConfigError, OSError, ValueError):
-            # Observe from an empty baseline and let the first valid save (or
-            # invalid-save pause) converge the state.
-            baseline = None
+    """Watch the settings from what this service started with."""
+    baseline, registry = _settings_at_start(baseline_doc)
     watcher = serving.watchers
-
-    hard_pending = False
-    if baseline is not None:
-        try:
-            from daecore.config import config_from_authority, hard_refresh_required
-            from daecore.workspace.registry import load_registry
-
-            registry = registry if registry is not None else load_registry()
-            hard_pending = hard_refresh_required(
-                config_from_authority(baseline, registry=registry)
-            )
-        except Exception:  # noqa: BLE001 - the first valid poll rechecks
-            hard_pending = True
     observer = ConfigObserver(
         serving=serving,
         baseline_doc=baseline,
         apply_workspace_policy=watcher.apply_workspace_policy,
         apply_all_workspace_policies=watcher.apply_all_workspace_policies,
-        hard_refresh_pending=hard_pending,
+        hard_refresh_pending=baseline is not None,
     )
-    enabled = bool(
-        baseline is not None
-        and registry is not None
-        and registry.enabled_workspaces()
-    )
-    if enabled:
-        try:
-            applied = observer._corpus_revision_is_applied(baseline, registry)
-        except Exception:  # noqa: BLE001 - an unreadable receipt needs repair
-            applied = False
-        observer._boot_reconcile_pending = not applied
-
-    # The active bytes may have advanced after daemon config resolution. Route
-    # the exact current payload through the normal custody boundary, but do not
-    # classify it as a live save: the served-generation comparison below is
-    # the complete boot-time truth and coalesces any offline/race-window edit
-    # into one global cached reconcile.
-    try:
-        active_payload = observer._active_path.read_bytes()
-    except OSError:
-        active_payload = None
-    if active_payload is not None and observer._custody_boot_payload(active_payload):
-        current = observer._baseline
-        if current is not None and registry is not None:
-            observer._update_hard_refresh_state(current, registry)
-            if registry.enabled_workspaces():
-                try:
-                    applied = observer._corpus_revision_is_applied(
-                        current, registry,
-                    )
-                except Exception:  # noqa: BLE001 - unreadable receipt needs repair
-                    applied = False
-                observer._boot_reconcile_pending = not applied
-            else:
-                observer._boot_reconcile_pending = False
-        if observer._boot_reconcile_pending:
-            observer._boot_reconcile_pending = False
-            observer._queue_boot_reconcile()
+    if baseline is not None and registry is not None:
+        observer._update_held(baseline, registry)
+    observer.start(registry)
     return observer
 
 
-__all__ = [
-    'REASON_INVALID',
-    'REASON_MISSING',
-    'REASON_CUSTODY',
-    'ConfigObserver',
-    'start_config_observer',
-]
+__all__ = ['ConfigObserver', 'start_config_observer']

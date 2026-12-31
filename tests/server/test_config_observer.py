@@ -104,7 +104,7 @@ def test_a_running_configuration_rebuild_holds_its_serving_lifetime(monkeypatch)
         serving=serving, baseline_doc=load_authority_document(),
         apply_workspace_policy=rebuild, apply_all_workspace_policies=lambda: True,
     )
-    observer.dispatch_scope('ws-a')
+    observer._dispatch.queue('ws-a')
     try:
         assert entered.wait(5)
         with pytest.raises(ExceptionGroup, match='shutdown is incomplete'):
@@ -112,7 +112,7 @@ def test_a_running_configuration_rebuild_holds_its_serving_lifetime(monkeypatch)
         assert not finished.is_set()
     finally:
         release.set()
-        observer.wait_idle(5)
+        observer._dispatch.wait_idle(5)
         close_serving()
     assert finished.is_set()
 
@@ -141,7 +141,7 @@ def test_locked_diagnostic_mode_parks_rebuild_until_content_unlocks():
     observer = _observer(recorder)
     lock_state.set_locked('test key unavailable')
     try:
-        observer.dispatch_scope('ws-a')
+        observer._dispatch.queue('ws-a')
         assert recorder.scoped == []
 
         lock_state.clear_locked()
@@ -224,7 +224,7 @@ def test_daemon_start_queues_offline_policy_drift_for_cached_rebuild(
 
     observer = start_config_observer(serving=serving_context())
     assert observer is not None
-    observer.wait_idle()
+    observer._dispatch.wait_idle()
 
     assert recorder.scoped == []
     assert recorder.global_builds == 1
@@ -266,7 +266,7 @@ def test_daemon_config_rebuild_owns_registered_watcher_authority(
 
     observer = start_config_observer(serving=serving_context())
     assert observer is not None
-    observer.wait_idle()
+    observer._dispatch.wait_idle()
 
     assert admitted == [
         BACKGROUND_ENTRYPOINT_OPERATION_TYPES['live-reindex-watcher'],
@@ -298,11 +298,11 @@ def test_expected_rebuild_admission_refusal_defers_without_latching(
         synchronous=True,
     )
 
-    observer.dispatch_scope('*')
+    observer._dispatch.queue('*')
 
     assert calls == []
-    assert observer._pending_scopes == {'*'}
-    assert observer._retry_attempts == 0
+    assert observer._dispatch.pending == {'*'}
+    assert observer._dispatch.failures == 0
     assert read_corpus_pause(scope='*') is None
 
 
@@ -355,7 +355,7 @@ def test_daemon_start_does_not_auto_build_current_or_hard_staged_config(
 
     observer = start_config_observer(serving=serving_context())
     assert observer is not None
-    observer.wait_idle()
+    observer._dispatch.wait_idle()
 
     assert recorder.global_builds == expected_builds
     assert recorder.scoped == []
@@ -618,7 +618,7 @@ def test_daemon_start_on_an_invalid_file_keeps_the_copy_and_pauses_corpus_work(
     config, doc = resolve_daemon_authority()
     observer = start_config_observer(serving=serving_context(), baseline_doc=doc)
     assert observer is not None
-    observer.wait_idle()
+    observer._dispatch.wait_idle()
 
     assert config.daemon.keep_running is True
     assert read_corpus_pause(scope='*') is None
@@ -670,7 +670,6 @@ def test_failed_policy_work_retries_without_requiring_a_manual_build():
         apply_all_workspace_policies=lambda: False,
         synchronous=True,
         retry_base_seconds=0,
-        max_rebuild_attempts=3,
     )
     _authority_bytes(
         workspace_ids=('ws-a',),
@@ -1045,7 +1044,7 @@ def test_completed_manual_refresh_clears_parked_scope_without_rebuild(monkeypatc
     observer.poll()
 
     assert recorder.scoped == [] and recorder.global_builds == 0
-    assert observer._pending_scopes == set()
+    assert observer._dispatch.pending == set()
 
 
 def test_repo_local_files_never_reach_the_observer(tmp_path):
