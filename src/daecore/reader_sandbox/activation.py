@@ -33,10 +33,7 @@ def _program(store, *, first=False, repair=False):
 
         install = Installation(store.home)
         if first or repair:
-            program = install.select(store.runtime, first=True, full=first)
-            if program is None:
-                raise OSError('document reader has not been enrolled')
-            return program
+            return install.select(store.runtime, full=first)
         return install.program(store.runtime)
     if sys.platform in ('linux', 'darwin'):
         from daecore.document_extraction.level_probe import ProbeProgram

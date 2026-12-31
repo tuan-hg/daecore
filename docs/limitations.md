@@ -169,7 +169,9 @@ Daecore supports one installation per user account. The installation keeps a
 private Python and the agent connection program outside its folder, and
 `daecore uninstall --purge` removes both. A second home on the same account
 would share them: purging either home removes them, and the other then needs
-`daecore update` to repair its installation.
+`daecore update` to repair its installation. On Windows, both would also share
+the sandbox that reads PDF, Word, PowerPoint and HTML files. It goes to the home
+that starts last, unless the other one is running.
 
 A tested system does not mean every GPU or driver is qualified. Setup and
 Doctor check the selected execution profile, and a repair can need a package or

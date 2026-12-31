@@ -99,7 +99,7 @@ class RemovalExecution:
         try:
             Installation(self.system_home).uninstall()
         except (OSError, RuntimeError) as error:
-            self.notify('fail', 'Could not remove document decoder access', detail=reason(error), error_stream=True)
+            self.notify('fail', 'Could not remove the document reader', detail=reason(error), error_stream=True)
             return False
         return True
 

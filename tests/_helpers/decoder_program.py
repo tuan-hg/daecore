@@ -70,7 +70,7 @@ def supply_program(monkeypatch, select):
     if sys.platform == 'win32':
         from daecore.reader_sandbox.installation import Installation
 
-        monkeypatch.setattr(Installation, 'select', lambda self, root, *, first, full: select(root, first, not full))
+        monkeypatch.setattr(Installation, 'select', lambda self, root, *, full: select(root, True, not full))
         monkeypatch.setattr(Installation, 'program', lambda self, root: select(root, False, False))
     else:
         from daecore.document_extraction.level_probe import ProbeProgram

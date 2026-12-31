@@ -125,12 +125,17 @@ def _open_ahead(root, *, source=False):
             pass
 
 
+def unknown_copy(path):
+    return f'this folder is not the copy that Daecore made for its document reader; move it away: {path}'
+
+
 class PrivateCopy:
     ENTRY = Path('daecore/document_extraction/entry.py')
 
     def __init__(self, runtime):
         self.runtime = runtime
         self.root = runtime / 'decoder'
+        self.previous = runtime / 'decoder.previous'
         self.entry = self.root / self.ENTRY
 
     def present(self, expected, *, path=None):
@@ -141,7 +146,7 @@ class PrivateCopy:
         except FileNotFoundError:
             return False
         if not stat.S_ISDIR(info.st_mode) or _linked(info) or [info.st_dev, info.st_ino] != expected:
-            raise OSError(f'decoder tree was rebound or not enrolled: {path}')
+            raise OSError(unknown_copy(path))
         return True
 
     @contextmanager
@@ -158,7 +163,7 @@ class PrivateCopy:
         with control_directory(self.runtime):
             info = self.runtime.lstat()
             if [info.st_dev, info.st_ino] != runtime_id:
-                raise OSError('decoder runtime was rebound during private copy')
+                raise OSError(f'this runtime was replaced while Daecore copied its document reader: {self.runtime}')
             if self.present(expected):
                 current = (self.manifest() == manifest if manifest is not None else
                            _inventory(self.root, _hashed) == _installed_inventory(site))

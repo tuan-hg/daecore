@@ -130,11 +130,11 @@ def test_reader_accepts_the_remaining_images_on_upgrade_and_rollback(installs, r
         first, base, _ = reader_runtime(owner.home, 'first')
         _copy_windows_python(base / 'python.exe')
         runtime_enrollment.prepare_process_names(first)
-        owner.select(first, first=True)
+        owner.select(first)
         second, _, _ = reader_runtime(owner.home, 'second')
         folder = _old_folder(base, linked=linked)
         try:
-            with pytest.raises(OSError, match='unexpected decoder access link'):
+            with pytest.raises(OSError, match='a hard link'):
                 list(access.descendants(base, interpreter=True))
             # With a linked worker, pythonw loads the same DLLs without running the file being removed.
             image = base / 'python.exe'
@@ -148,8 +148,8 @@ def test_reader_accepts_the_remaining_images_on_upgrade_and_rollback(installs, r
             # Allow test profile removal even if cleanup failed.
             for name in (*LIBRARIES, 'Daecore.exe'):
                 (folder / name).unlink(missing_ok=True)
-        owner.select(second, first=True)
-        owner.select(first, first=True)
+        owner.select(second)
+        owner.select(first)
         _check_interpreter(base)
 
 

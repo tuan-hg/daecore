@@ -107,8 +107,8 @@ every app to read.
 It receives the document bytes from Daecore. The decoder handles one request
 at a time and serves up to 32 documents from one workspace before replacement.
 It exits at the end of the run. Setup and
-update check the reader's sandbox. After a Windows home move, the service
-rebuilds the selected reader's private copy and checks it at the new location.
+update check the reader's sandbox. On Windows, the service sets the sandbox up
+again when part of it is missing, for example after a home move, and checks it.
 While a device cannot verify the sandbox,
 new and changed documents in these formats wait. Earlier passages stay
 searchable. Run `daecore doctor` for the installation's finding. A document

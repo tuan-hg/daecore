@@ -1,421 +1,334 @@
-"""Journal the Windows decoder's installation-owned profile and access entries outside the removable home."""
+"""What this installation gives its document reader on Windows: a checked private copy, a profile to run under, and
+access to that copy and to the Python it runs on.
+
+A record outside the home names all of it, so that it can be taken back. The disk and Windows say what is really there.
+What a person deleted, copied or moved by hand is set up again, and needs no removal.
+"""
 from __future__ import annotations
 
-import json
-import re
-import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import file_probe, runtime_use
 from daecore._atomic_file import publish_bytes
+from daecore.document_extraction.level import RuntimeLevel
+from daecore.document_extraction.level_probe import ProbeProgram
 from daecore.file_replace import held_by_another_program
-from daecore.held_lock import acquire_held_lock
+from daecore.managed_pythons import versioned_python_folder
 from daecore.private_files import control_directory, read_control_bytes
 from daecore.reader_sandbox import access
+from daecore.reader_sandbox.copy_swap import CopySwap
 from daecore.reader_sandbox.private_copy import PrivateCopy
-from daecore.reader_sandbox.profile import ReaderProfile
-from daecore.relay_support.runtime_selection import (
-    installed_package_root,
-    read_runtime_pointer,
-    venv_base_python,
+from daecore.reader_sandbox.record import (
+    ACTIVE,
+    RELOCATING,
+    REMOVING,
+    RecordFile,
+    RuntimeNote,
+    SandboxRecord,
 )
+from daecore.relay_support.runtime_selection import installed_package_root, venv_base_python
+from daecore.tree_copy import remove_control_tree
 
-_RECEIPT = 'decoder-access.json'
-_RECEIPT_BYTES = 1 << 20
 _MANIFEST_BYTES = 8 << 20
 
 
-def _move_tree(source, destination, expected):
-    """Retry a Windows sharing conflict on the same enrolled tree. Path.rename refuses an occupied destination."""
-    delays = iter((0.05, 0.1, 0.2, 0.4, 0.8, 1.5, 2.0))
-    while True:
-        if access.identity(source) != expected:
-            raise OSError(f'decoder tree changed before its move: {source}')
-        try:
-            return source.rename(destination)
-        except OSError as exc:
-            delay = next(delays, None)
-            if delay is None or not held_by_another_program(exc):
-                raise
-            time.sleep(delay)
+@dataclass(frozen=True)
+class _Runtime:
+    """A runtime this installation made, as it is on disk now."""
 
+    path: Path
+    enrollment: str
+    identity: list[int]
+    python: Path
 
-def _layout(home, runtime):
-    from _daecore_entry import managed_python_root
-    from daecore.managed_pythons import versioned_python_folder
+    @classmethod
+    def read(cls, home, path):
+        from _daecore_entry import managed_python_root
 
-    if runtime.parent != home / 'runtime' or not runtime_use.is_managed_runtime_location(runtime):
-        raise OSError('decoder requires an immediate managed runtime')
-    with control_directory(runtime):
-        enrollment = runtime_use.runtime_use_record(runtime)
-        if enrollment is None or Path(enrollment['control']) != runtime_use.runtime_control_directory(home):
-            raise OSError('decoder runtime is not enrolled by this installation')
-        site = runtime / 'Lib' / 'site-packages'
-        if installed_package_root(runtime) != site / 'daecore':
-            raise OSError('decoder program must be installed in the runtime site directory')
-        base_exe = venv_base_python(runtime)
-        if (base_exe is None or base_exe.parent.parent != managed_python_root()
-                or not versioned_python_folder(base_exe.parent)):
-            raise OSError('decoder base interpreter is outside its versioned installation folder')
-        return enrollment['id'], access.identity(runtime), base_exe
+        if path.parent != home / 'runtime' or not runtime_use.is_managed_runtime_location(path):
+            raise OSError('the document reader needs a runtime in Daecore\'s own folder')
+        with control_directory(path):
+            enrollment = runtime_use.runtime_use_record(path)
+            if enrollment is None or Path(enrollment['control']) != runtime_use.runtime_control_directory(home):
+                raise OSError('this runtime was not set up by this installation of Daecore')
+            if installed_package_root(path) != path / 'Lib' / 'site-packages' / 'daecore':
+                raise OSError('Daecore is not installed in its runtime\'s own folder')
+            python = venv_base_python(path)
+            if (python is None or python.parent.parent != managed_python_root()
+                    or not versioned_python_folder(python.parent)):
+                raise OSError('the Python that Daecore installs for itself is missing, or this runtime uses another one')
+            return cls(path, enrollment['id'], access.identity(path), python)
+
+    @property
+    def base(self):
+        return self.python.parent
+
+    def noted(self, note):
+        """Whether a note is of this runtime on this Python, and not of an earlier one in the same place."""
+        return (note.enrollment, note.identity, note.base) == (self.enrollment, self.identity, str(self.base))
 
 
 class Installation:
-    """One durable namespace for all retained runtimes of this installation."""
+    """The document reader's setup for every runtime that this installation keeps."""
 
     def __init__(self, home, *, profile_prefix='Daecore.Decoder.'):
         self.home = Path(home).absolute()
-        self._profile_prefix = profile_prefix
-        self.pool = runtime_use.runtime_control_directory(self.home)
-        self.receipt = self.pool / _RECEIPT
-
-    def _profile(self, state):
-        return ReaderProfile(self._profile_prefix + state['installation'])
-
-    @contextmanager
-    def _locked(self, *, create=False):
-        if not create:
-            try:
-                self.receipt.lstat()
-            except FileNotFoundError:
-                yield None
-                return
-        runtime_use.ensure_runtime_control_pool(self.pool, self.home)
-        with control_directory(self.pool, private=True):
-            lock = acquire_held_lock(self.pool / 'decoder-access.lock', purpose='decoder-provision')
-            if lock is None:
-                raise OSError('decoder provisioning is already active')
-            with lock:
-                try:
-                    raw = read_control_bytes(self.receipt, max_bytes=_RECEIPT_BYTES)
-                except FileNotFoundError:
-                    state = None
-                else:
-                    try:
-                        state = json.loads(raw)
-                        self._validate(state)
-                    except (KeyError, TypeError, ValueError, AttributeError) as error:
-                        raise OSError('invalid decoder provisioning receipt') from error
-                yield state
-
-    def _validate(self, state):
-        from _daecore_entry import managed_python_root
-        from daecore.managed_pythons import versioned_python_folder
-
-        if (not isinstance(state, dict) or Path(state['home']) != self.home
-                or not re.fullmatch(r'[0-9a-f]{32}', state.get('installation', ''))
-                or state.get('sid') != self._profile(state).sid
-                or state.get('access_mask') != access.READ_EXECUTE
-                or state.get('phase') not in {'active', 'removing', 'relocating'}):
-            raise OSError('decoder provisioning receipt does not identify this installation')
-        if state['storage'] is not None and not self._profile(state).owns(Path(state['storage']['path'])):
-            raise OSError('unexpected decoder profile storage path')
-        for name, record in state['runtimes'].items():
-            root = self.home / 'runtime' / name
-            if (root.name != name or not runtime_use.is_managed_runtime_location(root)
-                    or not re.fullmatch(r'[0-9a-f]{32}', record['enrollment'])):
-                raise OSError('invalid decoder runtime receipt')
-            if 'retiring' in record:
-                destination = Path(record['retiring'])
-                if (not destination.is_absolute() or '..' in destination.parts or destination.name != name
-                        or destination.parent.name != 'payload'
-                        or not re.fullmatch(r'runtime-prune-[0-9a-f]{32}', destination.parent.parent.name)):
-                    raise OSError('invalid decoder retirement destination')
-            if record['identity'] is None:
-                raise OSError('missing decoder runtime identity')
-            for identity in (record['identity'], record['tree'], record.get('previous_tree')):
-                if identity is not None and (not isinstance(identity, list) or len(identity) != 2
-                                             or not all(type(n) is int for n in identity)):
-                    raise OSError('invalid decoder directory identity')
-            if record['base'] not in state['bases']:
-                raise OSError('decoder receipt lacks its base interpreter')
-        for key in state['bases']:
-            path = Path(key)
-            if path.parent != managed_python_root() or not versioned_python_folder(path):
-                raise OSError('decoder receipt names an unexpected base folder')
-
-    def _save(self, state):
-        self._validate(state)
-        body = json.dumps(state, sort_keys=True).encode()
-        if len(body) > _RECEIPT_BYTES:
-            raise OSError('decoder provisioning receipt exceeds its read bound')
-        publish_bytes(self.receipt, body)
-
-    @contextmanager
-    def _storage(self, state):
-        with self._profile(state).storage() as binding:
-            previous = state['storage']
-            if previous != binding:
-                if previous is not None and previous['path'] != binding['path']:
-                    raise OSError('decoder profile storage was rebound')
-                # A Windows feature update gives every profile new folders at the same path. Callers have checked that
-                # the profile is still registered to this installation, so the folder Windows names for it is its own.
-                self._forget_levels(state)
-                state['storage'] = binding
-                self._save(state)
-            yield binding
-
-    def _forget_levels(self, state):
-        """A level counts only for the storage folder it was measured with."""
-        from daecore.document_extraction.level import RuntimeLevel
-
-        for name in state['runtimes']:
-            try:
-                level = RuntimeLevel(self.home, self.home / 'runtime' / name)
-            except OSError:
-                continue  # Nothing can read a level whose runtime cannot be identified.
-            level.discard()
-
-    @staticmethod
-    def _revoke(tree, record, sid):
-        if tree.present(record['tree']):
-            access.revoke(access.Target(tree.root, record['tree']), sid)
-
-    def _manifest_path(self, record):
-        return self.pool / ('decoder-tree-' + record['enrollment'] + '.json')
+        self.file = RecordFile(self.home, profile_prefix)
 
     def program(self, runtime):
         """Open a published enrollment for a command without repairing or granting access."""
-        with self._locked() as state:
-            if state is None or state['phase'] != 'active':
-                raise OSError('document reader installation is unavailable')
-            enrollment, identity, base = _layout(self.home, runtime)
-            record = state['runtimes'].get(runtime.name)
-            tree = PrivateCopy(runtime)
-            if (not record or 'retiring' in record or record['enrollment'] != enrollment or record['identity'] != identity
-                    or record['base'] != str(base.parent) or not tree.present(record['tree'])
-                    or access.identity(base.parent) != state['bases'][record['base']] or not state['storage']):
-                raise OSError('document reader enrollment is unavailable')
-            return self._program(base, tree, state, enrollment)
+        with self._own_record() as record:
+            now = _Runtime.read(self.home, runtime)
+            if record is None or not _ready(record, now):
+                raise OSError('the document reader is not set up for this runtime')
+            return self._program(record, now)
 
-    def _program(self, base, tree, state, enrollment):
-        from daecore.document_extraction.level_probe import ProbeProgram
+    def select(self, runtime, *, full=True):
+        """Give a runtime its reader and return the launcher. ``full`` compares the private copy with the installed
+        files, and a start only with the details kept of it."""
+        from daecore.security.key_material import home_identity
 
-        return ProbeProgram(base, tree.entry, (tree.root,), self._profile(state).name,
-                            Path(state['storage']['path']), enrollment)
-
-    def _finish_tree_swap(self, tree, record, state):
-        """Finish or restore an interrupted swap before reusing or retiring this runtime."""
-        if 'previous_tree' not in record:
-            return
-        previous = tree.root.with_name('decoder.previous')
-        prior_id = record['previous_tree']
-        with control_directory(tree.runtime):
-            if access.identity(tree.runtime) != record['identity']:
-                raise OSError('decoder runtime was rebound during publication')
-            try:
-                current = access.identity(tree.root)
-            except FileNotFoundError:
-                current = None
-            if current == record['tree']:
-                if tree.present(prior_id, path=previous):
-                    access.revoke(access.Target(previous, prior_id), state['sid'])
-                    with tree.work() as payload:
-                        _move_tree(previous, payload / 'previous', prior_id)
-            else:
-                if current is None:
-                    _move_tree(previous, tree.root, prior_id)
-                elif current != prior_id:
-                    raise OSError('decoder publication target was rebound')
-                record['tree'] = prior_id
-            del record['previous_tree']
-            self._save(state)
-
-    def _publish_tree(self, tree, staged, record, state):
-        prior_id = record['tree']
-        previous = tree.root.with_name('decoder.previous')
-        if tree.present(prior_id):
-            # This fixed backup stays outside disposable staging until the new tree is published.
-            if file_probe.path_exists(previous, follow_symlinks=False):
-                raise OSError(f'decoder rollback folder is occupied: {previous}')
-            record['previous_tree'] = prior_id
-        record['tree'] = access.identity(staged)
-        self._save(state)
-        try:
-            if 'previous_tree' in record:
-                _move_tree(tree.root, previous, prior_id)
-            _move_tree(staged, tree.root, record['tree'])
-        finally:
-            self._finish_tree_swap(tree, record, state)
-
-    def select(self, runtime, *, first=False, full=True):
-        """Return the enrolled reader's launcher after repairing its private copy and access."""
-        with self._locked(create=first) as state:
-            if state is not None and state['phase'] == 'relocating':
-                # The move was interrupted before copying. This home still owns the physical targets.
-                self._remove(state)
-                state = None
-            if state is None and not first:
-                return
-            from daecore.security.key_material import home_identity
-
-            if runtime is None:
-                runtime = read_runtime_pointer(self.home / 'runtime' / 'current')
-                if runtime is None:
-                    raise OSError('decoder installation has no selected runtime')
-            runtime = Path(runtime).absolute()
-            enrollment, runtime_id, base_exe = _layout(self.home, runtime)
-            base = base_exe.parent
-            installation = home_identity(home=self.home)
-            if installation is None or (state is not None and state['installation'] != installation):
-                raise OSError('decoder installation has no matching Daecore home identity')
-            if state is None:
-                profile = self._profile(dict(installation=installation))
-                if profile.registered():
-                    raise OSError('new decoder profile name already exists')
-                state = dict(installation=installation, home=str(self.home), sid=profile.sid, phase='active',
-                             access_mask=access.READ_EXECUTE, storage=None, runtimes={}, bases={})
-            if state['phase'] != 'active':
-                raise OSError('decoder profile removal is pending')
-            before = json.dumps(state, sort_keys=True)
-            profile, sid = self._profile(state), state['sid']
-            prior = state['runtimes'].get(runtime.name)
-            if prior and (prior['enrollment'] != enrollment or prior['identity'] != runtime_id
-                          or prior['base'] != str(base)):
-                raise OSError('decoder runtime enrollment was rebound')
-            tree = PrivateCopy(runtime)
-            record = prior or dict(enrollment=enrollment, identity=runtime_id, base=str(base), tree=None)
-            self._finish_tree_swap(tree, record, state)
-            tree.present(record['tree'])
-            record.pop('retiring', None)
-            state['runtimes'][runtime.name] = record
-            base_id = access.identity(base)
-            interpreter = access.Target(base, base_id, interpreter=True)
-            if str(base) not in state['bases']:
-                access.check_untouched(interpreter, sid)
-                state['bases'][str(base)] = base_id
-            elif state['bases'][str(base)] != base_id:
-                raise OSError('decoder base interpreter was rebound')
-            if before != json.dumps(state, sort_keys=True):
-                self._save(state)
-            manifest_path = self._manifest_path(record)
-            manifest = None
-            if prior and not full:
-                try:
-                    manifest = read_control_bytes(manifest_path, max_bytes=_MANIFEST_BYTES)
-                except FileNotFoundError:
-                    pass  # Publication stopped before the verified manifest became durable.
-            with tree.replacement(runtime_id, record['tree'], manifest=manifest) as staged:
-                if staged is not None:
-                    self._publish_tree(tree, staged, record, state)
-                if staged is not None or manifest is None:
-                    metadata = tree.manifest()
-                    if len(metadata) > _MANIFEST_BYTES:
-                        raise OSError('private decoder manifest exceeds its read bound')
-                    publish_bytes(manifest_path, metadata)
-            if not profile.registered():
-                if state['storage'] is not None:
-                    previous = Path(state['storage']['path'])
-                    if previous.parent.exists():
-                        if access.identity(previous) != state['storage']['identity']:
-                            raise OSError('unregistered decoder storage belongs to an unknown generation')
-                    else:
-                        state['storage'] = None
-                        self._save(state)
-                # The OS can name the storage directory only after creating the profile.
-                profile.create()
-            with self._storage(state) as storage:
-                profile.close_storage(storage)
-            access.grant(interpreter, sid)
-            access.grant(access.Target(tree.root, record['tree']), sid)
-            return self._program(base_exe, tree, state, enrollment)
+        now, installation = _Runtime.read(self.home, Path(runtime).absolute()), home_identity(home=self.home)
+        if installation is None:
+            raise OSError('Daecore\'s folder has no identity yet')
+        with self.file.held():
+            record = self._current_record(installation)
+            note = self._enroll(record, now)
+            self._publish_copy(record, note, now, full=full)
+            self._confine(record)
+            access.grant(access.Target(now.base, record.bases[note.base], interpreter=True), record.sid)
+            access.grant(access.Target(PrivateCopy(now.path).root, note.tree), record.sid)
+            return self._program(record, now)
 
     def retiring(self, runtime, destination):
-        """Bind the runtime-prune owner's destination before it moves the runtime with its private tree."""
-        with self._locked() as state:
-            if state is None or runtime.name not in state['runtimes']:
+        """Record where retirement moves a runtime with its private copy, before it does."""
+        with self._own_record() as record:
+            if record is None or runtime.name not in record.runtimes:
                 return
-            prior = state['runtimes'][runtime.name]
-            if runtime.parent != self.home / 'runtime' or access.identity(runtime) != prior['identity']:
-                raise OSError('decoder retirement target changed')
-            self._finish_tree_swap(PrivateCopy(runtime), prior, state)
-            prior['retiring'] = str(destination)
-            self._save(state)
+            note = record.runtimes[runtime.name]
+            if _place(record, runtime.name) is None:
+                self._drop(record, runtime.name)
+            else:
+                self._swap(record, note, runtime).finish()
+                note.retiring = str(destination)
+            self.file.write(record)
 
     def retire(self, runtime, destination):
-        """Finish under the exclusive pin, on either side of a restart after detachment."""
-        with self._locked() as state:
-            if state is None or runtime.name not in state['runtimes']:
+        """Take back a retired runtime's copy, on either side of a restart after it was moved."""
+        with self._own_record() as record:
+            note = None if record is None else record.runtimes.get(runtime.name)
+            if note is None:
                 return
-            prior = state['runtimes'][runtime.name]
-            if runtime.parent != self.home / 'runtime' or prior.get('retiring') != str(destination):
-                raise OSError('decoder retirement lacks its recorded destination')
-            self._revoke_runtime(destination, prior, state['sid'])
-            self._manifest_path(prior).unlink(missing_ok=True)
-            del state['runtimes'][runtime.name]
-            if all(item['base'] != prior['base'] for item in state['runtimes'].values()):
-                access.revoke(access.Target(Path(prior['base']), state['bases'][prior['base']], interpreter=True),
-                              state['sid'])
-                del state['bases'][prior['base']]
-            self._save(state)
-
-    def _revoke_runtime(self, path, record, sid):
-        with control_directory(path):
-            if access.identity(path) != record['identity']:
-                raise OSError('decoder removal target was rebound')
-            self._revoke(PrivateCopy(path), record, sid)
+            if note.retiring != str(destination):
+                raise OSError('the record does not name where this runtime was moved')
+            self._release(record, runtime.name)
+            self._drop(record, runtime.name)
+            self.file.write(record)
 
     def uninstall(self, *, relocating=False):
-        """Revoke access while the control receipt still exists, even when runtime deletion is deferred."""
-        with self._locked() as state:
-            if state is None:
-                return
-            if relocating and state['phase'] == 'removing':
-                raise OSError('decoder profile removal is pending')
-            if state['phase'] == 'active':
-                state['phase'] = 'relocating' if relocating else 'removing'
-            self._save(state)
-            self._remove(state)
+        """Take back everything this home's reader holds, even when deleting its runtime is left for later."""
+        installation = self._identity()
+        if not (self.file.exists() or self._listed(installation)):
+            return
+        with self.file.held():
+            record = self._recorded(installation)
+            if record is None:
+                self.file.remove()
+            elif record.home == self.home or record.installation == installation:
+                record.phase = RELOCATING if relocating else REMOVING
+                self.file.write(record)
+                self._remove(record)
 
-    def _remove(self, state):
-        from daecore.tree_copy import remove_control_tree
+    @contextmanager
+    def _own_record(self):
+        """This home's record while nothing else changes it, or None."""
+        if not self.file.exists():
+            yield None
+            return
+        with self.file.held():
+            record = self.file.read()
+            yield record if record is not None and record.home == self.home else None
 
-        for name, record in state['runtimes'].items():
-            runtime = self.home / 'runtime' / name
-            if 'retiring' in record:
-                destination = Path(record['retiring'])
-                try:
-                    destination.lstat()
-                except FileNotFoundError:
-                    pass  # The runtime-prune rename never happened.
-                else:
-                    runtime = destination
-            self._finish_tree_swap(PrivateCopy(runtime), record, state)
-            self._revoke_runtime(runtime, record, state['sid'])
-            if state['phase'] == 'relocating' and runtime.parent == self.home / 'runtime':
-                # Copies get different file identities. The selected home will build and measure its own tree.
-                tree = PrivateCopy(runtime)
-                with control_directory(runtime):
-                    if tree.present(record['tree']):
-                        remove_control_tree(tree.root)
-                    from daecore.document_extraction.level import RuntimeLevel
+    def _identity(self):
+        from daecore.security.key_material import HomeIdentityError, home_identity
 
-                    RuntimeLevel(self.home, runtime).discard()
-            self._manifest_path(record).unlink(missing_ok=True)
-        for base, identity in state['bases'].items():
-            access.revoke(access.Target(Path(base), identity, interpreter=True), state['sid'])
-        profile = self._profile(state)
-        if profile.registered():
-            try:
-                with self._storage(state):
-                    pass  # Release directory handles before Windows deletes the profile.
-            except FileNotFoundError:
-                if not state['storage'] or not state['storage'].get('profile_folder'):
-                    raise
-                folder = Path(state['storage']['path']).parent
-                if folder.exists() and access.identity(folder) != state['storage']['profile_folder']:
-                    raise OSError('decoder profile folder was rebound') from None
-            profile.delete()
-        if state['storage'] is not None:
-            folder = Path(state['storage']['path']).parent
-            try:
-                folder.lstat()
-            except FileNotFoundError:
-                pass
-            else:
-                with control_directory(folder.parent):
-                    if access.identity(folder) != state['storage'].get('profile_folder'):
-                        raise OSError('unregistered decoder profile folder was rebound')
-                    remove_control_tree(folder)
-        self.receipt.unlink()
+        try:
+            return home_identity(home=self.home)
+        except HomeIdentityError:
+            return None
+
+    def _listed(self, installation):
+        """Whether Windows still has this home's profile, as when only the record was lost."""
+        with suppress(OSError):  # Without a record, nothing says that there is something to take back.
+            return installation is not None and self.file.profile(installation).registered()
+        return False
+
+    def _program(self, record, now):
+        copy = PrivateCopy(now.path)
+        return ProbeProgram(now.python, copy.entry, (copy.root,), self.file.profile(record.installation).name,
+                            Path(record.storage['path']), now.enrollment)
+
+    def _current_record(self, installation):
+        """The record to go on with, once what another installation or a stopped removal left is taken back."""
+        record = self._recorded(installation)
+        if (record.home, record.installation, record.phase) == (self.home, installation, ACTIVE):
+            return record
+        with ExitStack() as held:
+            if record.home != self.home:
+                _hold_unused(record, held)
+            self._remove(record)
+        return self._found_record(installation)
+
+    def _recorded(self, installation):
+        """The record, or what the disk still shows of a lost one. None when the home that could tell is gone as well."""
+        record = self.file.read()
+        if record is None and installation is not None:
+            record = self._found_record(installation)
+        return record
+
+    def _found_record(self, installation):
+        """A new record. It names each runtime that already has a private copy, as after the last record was lost."""
+        record = SandboxRecord(self.home, installation, self.file.profile(installation).sid)
+        for copy in file_probe.path_glob(self.home / 'runtime', 'daecore-*/decoder'):
+            with suppress(OSError):  # A runtime that cannot be identified takes no part.
+                self._name(record, _Runtime.read(self.home, copy.parent))
+        return record
+
+    def _enroll(self, record, now):
+        """Bring the record in line with the disk, and name this runtime in it before anything is given to it."""
+        for name in [name for name in record.runtimes if _place(record, name) is None]:
+            self._drop(record, name)
+        note = record.runtimes.get(now.path.name)
+        if note is not None and not (now.noted(note) and record.bases[note.base] == access.identity(now.base)):
+            self._drop(record, now.path.name)
+            note = None
+        if note is None:
+            note = self._name(record, now)
+        note.retiring = None
+        self.file.write(record)
+        return note
+
+    @staticmethod
+    def _name(record, now):
+        """Note a runtime with whatever copy stands in it, which is checked before it is used. A Python that the reader
+        may not open is refused before the record names it."""
+        base, copy = access.identity(now.base), PrivateCopy(now.path)
+        if record.bases.get(str(now.base)) != base:
+            access.check(access.Target(now.base, base, interpreter=True), record.sid)
+            record.bases[str(now.base)] = base
+        _forget_level(record.home, now.path)
+        note = RuntimeNote(now.enrollment, now.identity, str(now.base), access.standing(copy.root),
+                           access.standing(copy.previous))
+        record.runtimes[now.path.name] = note
+        return note
+
+    def _drop(self, record, name):
+        """Take a runtime out of the record, and its Python as well when no other runtime uses that one."""
+        note = record.runtimes.pop(name)
+        self.file.manifest(note).unlink(missing_ok=True)
+        if all(other.base != note.base for other in record.runtimes.values()):
+            _revoke_base(note.base, record.bases.pop(note.base), record.sid)
+
+    def _swap(self, record, note, runtime):
+        return CopySwap(PrivateCopy(runtime), note, record.sid, lambda: self.file.write(record))
+
+    def _publish_copy(self, record, note, now, *, full):
+        """Put a checked copy in place, unless the one there still matches."""
+        copy, swap, kept = PrivateCopy(now.path), self._swap(record, note, now.path), self.file.manifest(note)
+        swap.finish()
+        manifest = None if full else _read_if_there(kept)
+        with copy.replacement(now.identity, note.tree, manifest=manifest) as staged:
+            if staged is not None:
+                swap.publish(staged)
+            if staged is not None or manifest is None:
+                details = copy.manifest()
+                if len(details) > _MANIFEST_BYTES:
+                    raise OSError('the document reader\'s copy has too many files')
+                publish_bytes(kept, details)
+
+    def _confine(self, record):
+        """Have Windows hold the profile, and close to it the storage that Windows gives every profile."""
+        profile = self.file.profile(record.installation)
+        profile.ensure()
+        with profile.storage() as storage:
+            if storage != record.storage:
+                if record.storage is not None and storage['path'] != record.storage['path']:
+                    raise OSError('Windows names another storage folder for the document reader than before')
+                # A Windows feature update gives every profile new folders at the same path. What was measured with
+                # the old ones no longer counts.
+                for name in record.runtimes:
+                    _forget_level(record.home, record.home / 'runtime' / name)
+                record.storage = storage
+                self.file.write(record)
+            profile.close_storage(storage)
+
+    def _release(self, record, name):
+        """Take back one runtime's private copy, if that runtime is still there."""
+        note, place = record.runtimes[name], _place(record, name)
+        if place is None:
+            return
+        _forget_level(record.home, place)
+        self._swap(record, note, place).finish()
+        copy = PrivateCopy(place)
+        if copy.present(note.tree):
+            access.revoke(access.Target(copy.root, note.tree), record.sid)
+            if record.phase == RELOCATING:  # A copied folder gets another identity. The moved home makes its own.
+                with control_directory(place):
+                    remove_control_tree(copy.root)
+
+    def _remove(self, record):
+        """Take everything back, then delete the profile and the record. A stop in between is resumed from the record."""
+        for name, note in record.runtimes.items():
+            self._release(record, name)
+            self.file.manifest(note).unlink(missing_ok=True)
+        for base, identity in record.bases.items():
+            _revoke_base(base, identity, record.sid)
+        self.file.profile(record.installation).remove(record.storage)
+        self.file.remove()
+
+
+def _ready(record, now):
+    """Whether all that the record names for a runtime is what stands there now."""
+    note = record.runtimes.get(now.path.name)
+    if note is None or note.retiring is not None or not now.noted(note):
+        return False
+    return (record.phase == ACTIVE and record.storage is not None
+            and PrivateCopy(now.path).present(note.tree) and access.identity(now.base) == record.bases[note.base])
+
+
+def _place(record, name):
+    """Where a recorded runtime is now: in its folder, or where retirement moved it. None once it is gone or remade."""
+    note = record.runtimes[name]
+    places = [record.home / 'runtime' / name, *([Path(note.retiring)] if note.retiring else [])]
+    return next((place for place in places if access.Target(place, note.identity).stands()), None)
+
+
+def _revoke_base(base, identity, sid):
+    target = access.Target(Path(base), identity, interpreter=True)
+    if target.stands():
+        access.revoke(target, sid)
+
+
+def _forget_level(home, runtime):
+    with suppress(OSError, RuntimeError):  # Nothing can read the level of a runtime that cannot be identified.
+        RuntimeLevel(home, runtime).discard()
+
+
+def _read_if_there(path):
+    try:
+        return read_control_bytes(path, max_bytes=_MANIFEST_BYTES)
+    except FileNotFoundError:
+        return None
+
+
+def _hold_unused(record, held):
+    """Hold another folder's runtimes while their reader is taken back. Daecore supports one installation per account,
+    so the folder used last gets the reader. A folder in use now keeps it."""
+    for place in filter(None, [_place(record, name) for name in record.runtimes]):
+        try:
+            held.enter_context(runtime_use.RuntimeUsePin(place, exclusive=True, home=record.home))
+        except OSError as error:  # One that cannot be held for another reason is not known to be in use.
+            if held_by_another_program(error):
+                raise OSError(f'Daecore in {record.home} is running and has the document reader; stop it first') from error

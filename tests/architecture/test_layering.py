@@ -187,9 +187,9 @@ ALLOWED: dict[str, set[str]] = {
     },
     # Event continuity publishes its own bounded assurance provider.
     "observability": {"assurance"},
-    # Setting up the document reader's sandbox journals each grant, publishes the reader's private copy
-    # and operates its Windows profile.
-    "reader_sandbox": {"_atomic_file", "document_extraction", "operation_files"},
+    # Setting up the document reader's sandbox journals each grant, publishes the reader's private copy,
+    # operates its Windows profile and accepts only a Python that Daecore manages.
+    "reader_sandbox": {"_atomic_file", "document_extraction", "managed_pythons", "operation_files"},
     # Read models compose persisted source state; observers never own syncing.
     "status": {"sync", "observability", "request_deadline"},  # One stop covers every memory-health section.
     # operations: resource posture rewrites a refresh that does not fit the

@@ -61,6 +61,8 @@ class ProfilePool:
                 except OSError as exc:
                     if exc.winerror == 259:  # Concurrent deletion of another scope's last entry.
                         break
+                    if exc.winerror == 1018:  # Concurrent deletion of this entry, which was already open here.
+                        continue
                     raise
                 if self.owns(name):
                     names.add(name)

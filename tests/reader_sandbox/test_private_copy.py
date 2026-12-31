@@ -227,7 +227,7 @@ def test_an_unsafe_installed_reader_is_never_copied(tmp_path, damage, refusal):
 def test_a_private_copy_replaced_by_another_folder_is_refused(tmp_path):
     tree, site = installed(tmp_path)
     publish(tree)
-    with pytest.raises(OSError, match='rebound'), tree.replacement(identity(tree.runtime), identity(site)):
+    with pytest.raises(OSError, match='not the copy that Daecore made'), tree.replacement(identity(tree.runtime), identity(site)):
         pytest.fail('an unknown folder reached publication')
 
 

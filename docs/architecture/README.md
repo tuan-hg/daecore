@@ -59,11 +59,16 @@ Continue with the deep dives on [storage](storage.md),
   saved memory cannot. [Storage and recovery](storage.md#which-files-own-the-data)
   covers both.
 
-Setup and update check the decoder's sandbox. The service checks it again on the
-running system and, in the background, repairs the decoder's private copy of its
-program and that copy's access rights. While
-a protection cannot be confirmed, Daecore decodes nothing: passages read earlier
-stay searchable, new or changed documents wait, and Doctor reports the cause.
+On Linux and macOS the decoder confines itself each time it starts. On Windows
+it runs in an app container that stays on the device, and Daecore lets that
+container open a private copy of the decoder and the Python it runs on. The
+service repairs these in the background, and sets them up again if someone
+deleted, moved or restored Daecore's folder by hand.
+
+Setup and update check the decoder's sandbox, and the service checks it again on
+the running system. While a protection cannot be confirmed, Daecore decodes
+nothing: passages read earlier stay searchable, new or changed documents wait,
+and Doctor reports the cause.
 The command line and the service apply the same checks, and the installation
 keeps the selected runtime pinned while its decoder is in use.
 

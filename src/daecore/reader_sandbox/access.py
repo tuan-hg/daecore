@@ -21,6 +21,14 @@ class Target:
     identity: list[int]
     interpreter: bool = False
 
+    def stands(self):
+        """Whether the folder is still there, and not another one or a link in its place."""
+        try:
+            info = self.path.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        return _real(info) and [info.st_dev, info.st_ino] == self.identity
+
 
 def _real(info):
     """A folder or a file itself, and not a link to one."""
@@ -32,10 +40,10 @@ def _real(info):
 def _details(path, *, linked=None):
     info = path.lstat()
     if not _real(info):
-        raise OSError(f'decoder access target is linked or not a regular file or directory: {path}')
+        raise OSError(f'the document reader needs a real file or folder here, not a link: {path}')
     if stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
         if linked is None:
-            raise OSError(f'decoder access target is linked: {path}')
+            raise OSError(f'Daecore does not change the permissions of a file with a second name, a hard link: {path}')
         linked.setdefault((info.st_dev, info.st_ino), set()).add(path)
     return info
 
@@ -43,6 +51,14 @@ def _details(path, *, linked=None):
 def identity(path):
     info = _details(path)
     return [info.st_dev, info.st_ino]
+
+
+def standing(path):
+    """The identity of what is at a path, or None when nothing is. A link there is refused."""
+    try:
+        return identity(path)
+    except FileNotFoundError:
+        return None
 
 
 def descendants(path, *, interpreter=False):
@@ -73,11 +89,11 @@ def _account_for_links(path, linked):
     for file_id, names in linked.items():
         originals = {aliases.get(name, name) for name in names}
         if len(originals) != 1 or not originals <= names:
-            raise OSError(f'unexpected decoder access link: {min(names)}')
+            raise OSError(f'Daecore does not change the permissions of a file with a second name, a hard link: {min(names)}')
         for name in names:
             info = name.lstat()
             if not _real(info) or (info.st_dev, info.st_ino, info.st_nlink) != (*file_id, len(names)):
-                raise OSError(f'unaccounted decoder access link: {name}')
+                raise OSError(f'Daecore does not change the permissions of a file with a second name, a hard link: {name}')
 
 
 @contextmanager
@@ -97,16 +113,16 @@ def permissions(path, expected):
                 win32file.FILE_FLAG_OPEN_REPARSE_POINT | win32file.FILE_FLAG_BACKUP_SEMANTICS, None)
             try:
                 if identity(path) != expected:
-                    raise OSError(f'decoder access target was replaced: {path}')
+                    raise OSError(f'this was replaced while Daecore set up the document reader: {path}')
                 descriptor = security.GetSecurityInfo(handle, security.SE_FILE_OBJECT, security.DACL_SECURITY_INFORMATION)
                 acl = descriptor.GetSecurityDescriptorDacl()
                 if acl is None:
-                    raise OSError(f'decoder access target has an unrestricted DACL: {path}')
+                    raise OSError(f'every account may change this, so the document reader may not open it: {path}')
                 yield handle, acl
             finally:
                 handle.Close()
         except pywintypes.error as exc:
-            raise OSError(f'Windows refused decoder access on {path}: {exc}') from exc
+            raise OSError(f'Windows refused to change the document reader\'s access to {path}: {exc}') from exc
 
 
 def entries_of(acl, sid):
@@ -125,17 +141,14 @@ def revoke(target, sid_text):
     _reconcile(target, sid_text, granted=False)
 
 
-def check_untouched(target, sid_text):
-    """Refuse a folder that cannot take the entry, or that already knows the profile."""
+def check(target, sid_text):
+    """Refuse a folder that cannot take the entry, before anything names or changes it."""
     import win32security as security
 
     sid = security.ConvertStringSidToSid(sid_text)
     with permissions(target.path, target.identity) as (_, acl):
-        if entries_of(acl, sid):
-            raise OSError(f'decoder profile has an unexpected or pre-existing access entry on {target.path}')
-        for child in descendants(target.path, interpreter=target.interpreter):
-            if _inherited(child, sid)[0]:
-                raise OSError(f'pre-existing decoder access below grant: {child}')
+        _own_entry(target.path, acl, sid)
+        _follows(target, sid, True)
 
 
 def _reconcile(target, sid_text, *, granted):
@@ -153,7 +166,7 @@ def _reconcile(target, sid_text, *, granted):
         security.SetSecurityInfo(handle, security.SE_FILE_OBJECT, security.DACL_SECURITY_INFORMATION,
                                  None, None, acl, None)
         if not _follows(target, sid, granted):
-            raise OSError(f'Windows did not propagate decoder access on {target.path}')
+            raise OSError(f'Windows did not pass the document reader\'s access on below {target.path}')
 
 
 def _add_entry(acl, sid):
@@ -178,9 +191,9 @@ def _own_entry(path, acl, sid):
     entries = entries_of(acl, sid)
     made = (security.ACCESS_ALLOWED_ACE_TYPE, _inheritable()), READ_EXECUTE
     if any(entry[1:] != made for entry in entries):
-        raise OSError(f'decoder profile has an unexpected or pre-existing access entry on {path}')
+        raise OSError(f'the document reader has another access entry here than Daecore gives it: {path}')
     if len(entries) > 1:
-        raise OSError(f'duplicate decoder access entries on {path}')
+        raise OSError(f'the document reader has two access entries here: {path}')
     return entries[0][0] if entries else None
 
 
@@ -191,7 +204,7 @@ def _follows(target, sid, granted):
         held, protected = _inherited(child, sid)
         if held != granted:
             if protected:
-                raise OSError(f'reader target has independent access permissions: {child}')
+                raise OSError(f'this does not take the permissions of its folder, so the document reader cannot open it: {child}')
             complete = False
     return complete
 
@@ -203,9 +216,9 @@ def _inherited(child, sid):
     descriptor = security.GetNamedSecurityInfo(str(child), security.SE_FILE_OBJECT, security.DACL_SECURITY_INFORMATION)
     acl = descriptor.GetSecurityDescriptorDacl()
     if acl is None:
-        raise OSError(f'unrestricted reader target: {child}')
+        raise OSError(f'every account may change this, so the document reader may not open it: {child}')
     entries = entries_of(acl, sid)
     taken = security.ACCESS_ALLOWED_ACE_TYPE, True, READ_EXECUTE
     if any((kind, bool(flags & security.INHERITED_ACE), rights) != taken for _, (kind, flags), rights in entries):
-        raise OSError(f'unexpected decoder access below grant: {child}')
+        raise OSError(f'the document reader has another access entry here than Daecore gives it: {child}')
     return bool(entries), bool(descriptor.GetSecurityDescriptorControl()[0] & security.SE_DACL_PROTECTED)

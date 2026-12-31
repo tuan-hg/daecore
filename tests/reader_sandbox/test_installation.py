@@ -74,7 +74,7 @@ def installs(tmp_path_factory, monkeypatch):
                 seed.rename(home)
                 patch.setenv('DAECORE_HOME', str(home))
                 owner = provision.Installation(home)
-                assert owner.pool.is_relative_to(root)
+                assert owner.file.pool.is_relative_to(root)
                 try:
                     yield owner, name, pool
                 finally:
@@ -91,7 +91,7 @@ def installs(tmp_path_factory, monkeypatch):
 
 
 def state(owner):
-    return json.loads(owner.receipt.read_bytes())
+    return json.loads(owner.file.path.read_bytes())
 
 
 def upgrade_windows(owner, *, grant=True):
@@ -120,13 +120,13 @@ def test_profile_storage_requires_the_exact_profile_under_packages(installs, tmp
             wrong.mkdir(parents=True, exist_ok=True)
             with monkeypatch.context() as patch:
                 patch.setattr(profile, 'storage_folder', lambda _, wrong=wrong: wrong)
-                with pytest.raises(OSError, match='unexpected decoder profile storage path'):
-                    owner.select(root, first=True)
+                with pytest.raises(OSError, match='not the document reader'):
+                    owner.select(root)
             assert state(owner)['storage'] is None
-        owner.select(root, first=True)
+        owner.select(root)
         before, elsewhere = state(owner), tmp_path / 'Packages' / name / 'AC'
         elsewhere.mkdir()
-        with monkeypatch.context() as patch, pytest.raises(OSError, match='profile storage was rebound'):
+        with monkeypatch.context() as patch, pytest.raises(OSError, match='another storage folder'):
             patch.setattr(profile, 'storage_folder', lambda _: elsewhere)
             owner.select(root)
         assert state(owner) == before
@@ -135,13 +135,12 @@ def test_profile_storage_requires_the_exact_profile_under_packages(installs, tmp
 def test_unenrolled_installation_has_no_external_effect(tmp_path, monkeypatch):
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local'))
     owner = provision.Installation(tmp_path / 'home')
-    assert owner.pool.is_relative_to(tmp_path)
-    owner.select(None)
+    assert owner.file.pool.is_relative_to(tmp_path)
     root = owner.home / 'runtime' / 'daecore-none'
     owner.retiring(root, tmp_path / root.name)
     owner.retire(root, tmp_path / root.name)
     owner.uninstall()
-    assert not owner.pool.exists()
+    assert not owner.file.pool.exists()
 
 
 def test_repair_restores_the_profiles_registry_write_restriction(installs):
@@ -153,7 +152,7 @@ def test_repair_restores_the_profiles_registry_write_restriction(installs):
     with installs() as (owner, name, pool):
         assert pool.owns(name)
         root, _, _ = runtime(owner.home, 'selected')
-        owner.select(root, first=True)
+        owner.select(root)
         path = r'Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Storage'
         sid = security.ConvertStringSidToSid(state(owner)['sid'])
         kind, flag = security.SE_REGISTRY_KEY, security.DACL_SECURITY_INFORMATION
@@ -181,7 +180,7 @@ def test_selection_repair_rollback_and_retirement(installs):
 
     with installs() as (owner, name, pool):
         first, base, site = runtime(owner.home, 'first')
-        owner.select(first, first=True)
+        owner.select(first)
         private = PrivateCopy(first).root
         sid = state(owner)['sid']
         assert name.lower() in pool.profiles()
@@ -189,12 +188,12 @@ def test_selection_repair_rollback_and_retirement(installs):
         assert has_entry(private / 'lxml' / '__init__.py', sid)
         assert not any(has_entry(p, sid) for p in (site, site / 'lxml', site / 'lxml' / '__init__.py'))
         assert not (private / 'unrelated').exists()
-        before = owner.receipt.stat().st_mtime_ns
+        before = owner.file.path.stat().st_mtime_ns
         owner.select(first)
-        assert owner.receipt.stat().st_mtime_ns == before
+        assert owner.file.path.stat().st_mtime_ns == before
         second, _, site2 = runtime(owner.home, 'second')
         (first.parent / 'current').write_text(str(second))
-        assert owner.select(None, full=False) is not None
+        assert owner.select(second, full=False) is not None
         assert has_entry(PrivateCopy(second).root / 'lxml', sid) and not has_entry(site2, sid)
         third, new_base, _ = runtime(owner.home, 'third', '3.14.11')
         owner.select(third)
@@ -203,7 +202,7 @@ def test_selection_repair_rollback_and_retirement(installs):
         windows_launcher.delete_decoder_profile(name)
         change_entry(private, '/remove:g', '*' + sid)
         assert not has_entry(private, sid)
-        assert owner.select(None, full=False) is not None
+        assert owner.select(first, full=False) is not None
         assert name.lower() in pool.profiles() and has_entry(private / 'lxml', sid)
         assert not has_entry(profile_storage(sid), sid)
         assert retire_candidate_runtime(second)
@@ -213,7 +212,7 @@ def test_selection_repair_rollback_and_retirement(installs):
         assert third.name not in state(owner)['runtimes'] and not third.exists()
         assert not has_entry(new_base, sid)
         owner.uninstall()
-        assert not owner.receipt.exists() and name.lower() not in pool.profiles()
+        assert not owner.file.path.exists() and name.lower() not in pool.profiles()
         assert not has_entry(base / 'python.exe', sid)
 
 
@@ -225,12 +224,12 @@ def test_interrupted_change_recovers_from_durable_intent(installs, monkeypatch, 
     with installs() as (owner, name, pool):
         root, base, _ = runtime(owner.home, 'first')
         if phase != 'grant':
-            owner.select(root, first=True)
+            owner.select(root)
         detaches = phase in {'retire', 'detached-uninstall'}
         if detaches:
             action = partial(retire_candidate_runtime, root)
         elif phase == 'grant':
-            action = partial(owner.select, root, first=True)
+            action = partial(owner.select, root)
         else:
             action = owner.uninstall
 
@@ -263,7 +262,7 @@ def test_interrupted_change_recovers_from_durable_intent(installs, monkeypatch, 
             if phase == 'detached-uninstall':
                 assert has_entry(PrivateCopy(destination).entry, sid)
                 recovered.uninstall()
-                assert not recovered.receipt.exists()
+                assert not recovered.file.path.exists()
             else:
                 recovered.retire(root, destination)
             assert not has_entry(PrivateCopy(destination).entry, sid)
@@ -280,9 +279,9 @@ def test_unsafe_target_precedes_external_change(tmp_path, monkeypatch):
     owner = provision.Installation(tmp_path / 'home', profile_prefix='DaecoreTest.')
     root, _, _ = runtime(owner.home, 'first')
     (root / 'pyvenv.cfg').write_text(f'home = {managed_python_root()}')
-    with pytest.raises(OSError, match='base interpreter'):
-        owner.select(root, first=True)
-    assert not owner.receipt.exists()
+    with pytest.raises(OSError, match='the Python that Daecore installs for itself'):
+        owner.select(root)
+    assert not owner.file.path.exists()
 
 
 def test_source_cache_link_has_a_private_copy_and_no_grant(installs):
@@ -294,7 +293,7 @@ def test_source_cache_link_has_a_private_copy_and_no_grant(installs):
         cached = owner.home / 'wheel-cache-file'
         cached.write_bytes(b'shared wheel bytes')
         os.link(cached, link)
-        owner.select(root, first=True)
+        owner.select(root)
         private = PrivateCopy(root).root / 'lxml' / 'linked'
         sid = state(owner)['sid']
         assert link.samefile(cached) and not private.samefile(cached)
@@ -310,14 +309,14 @@ def test_update_reuses_a_granted_base_with_new_worker_links(installs):
         first, base, _ = runtime(owner.home, 'before')
         library = base / 'python3.dll'
         library.write_bytes(b'library')
-        owner.select(first, first=True)
+        owner.select(first)
         sid = state(owner)['sid']
         # Interrupted worker preparation can leave a subset of the role links.
         role = base / 'daecore-check'
         role.mkdir()
         os.link(library, role / library.name)
         second, _, _ = runtime(owner.home, 'after')
-        assert owner.select(second, first=True) is not None
+        assert owner.select(second) is not None
         assert owner.select(second, full=False) is not None
         assert retire_candidate_runtime(first)
         assert has_entry(library, sid)
@@ -368,7 +367,7 @@ def test_start_restores_the_selected_private_tree(installs, damage):
     with installs() as (owner, _, _):
         root, _, site = runtime(owner.home, 'first')
         tree = PrivateCopy(root)
-        owner.select(root, first=True)
+        owner.select(root)
         if damage == 'missing_tree':
             assert tree.root.resolve(strict=True) == root.resolve(strict=True) / 'decoder'
             shutil.rmtree(tree.root)
@@ -377,8 +376,7 @@ def test_start_restores_the_selected_private_tree(installs, damage):
             tree.entry.write_bytes(b'x' * stamp.st_size)
             os.utime(tree.entry, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
             (tree.root / 'unexpected.dll').write_bytes(b'foreign')
-        (root.parent / 'current').write_text(str(root))
-        assert owner.select(None, full=False) is not None
+        assert owner.select(root, full=False) is not None
         assert tree.entry.read_bytes() == (site / PrivateCopy.ENTRY).read_bytes()
         assert not (tree.root / 'unexpected.dll').exists()
         sid = state(owner)['sid']
@@ -400,10 +398,9 @@ def test_interrupted_tree_publication_rebuilds_from_the_receipt(installs, monkey
         with monkeypatch.context() as patch:
             patch.setattr(Path, 'rename', interrupt)
             with pytest.raises(InterruptedError, match='before publish'):
-                owner.select(root, first=True)
+                owner.select(root)
         assert not tree.root.exists()
-        (root.parent / 'current').write_text(str(root))
-        assert owner.select(None, full=False) is not None
+        assert owner.select(root, full=False) is not None
         assert tree.entry.read_bytes() == (site / PrivateCopy.ENTRY).read_bytes()
 
 
@@ -411,7 +408,7 @@ def test_interrupted_tree_publication_rebuilds_from_the_receipt(installs, monkey
 def test_tree_swap_survives_windows_sharing_errors(installs, monkeypatch, permanent):
     with installs() as (owner, _, _):
         root, _, site = runtime(owner.home, 'first')
-        owner.select(root, first=True)
+        owner.select(root)
         tree = PrivateCopy(root)
         original = tree.entry.read_bytes()
         (site / PrivateCopy.ENTRY).write_bytes(b'changed')
@@ -440,7 +437,7 @@ def test_tree_swap_survives_windows_sharing_errors(installs, monkeypatch, perman
 def test_failed_reader_rollback_survives_until_the_next_repair(installs, monkeypatch):
     with installs() as (owner, _, _):
         root, _, site = runtime(owner.home, 'first')
-        owner.select(root, first=True)
+        owner.select(root)
         tree = PrivateCopy(root)
         original = tree.entry.read_bytes()
         (site / tree.ENTRY).write_bytes(b'new reader')
@@ -466,7 +463,7 @@ def test_refused_replacement_rename_leaves_the_published_grant(installs, monkeyp
 
     with installs() as (owner, _, _):
         root, _, site = runtime(owner.home, 'first')
-        owner.select(root, first=True)
+        owner.select(root)
         tree = PrivateCopy(root)
         sid = state(owner)['sid']
         (site / PrivateCopy.ENTRY).write_bytes(b'changed')
@@ -488,12 +485,12 @@ def test_relocation_reenrolls_the_surviving_home(installs, monkeypatch, moved_by
 
     with installs() as (owner, _, _):
         root, _, _ = runtime(owner.home, 'selected')
-        owner.select(root, first=True)
+        owner.select(root)
         store = level.RuntimeLevel(owner.home, root)
         assert store.check(lambda _: dict.fromkeys(level.protections(sys.platform), 'denied')).state == 'held'
         if moved_by == 'interrupted':
             with monkeypatch.context() as patch:
-                patch.setattr(owner, '_manifest_path', lambda *_: (_ for _ in ()).throw(InterruptedError()))
+                patch.setattr(owner.file, 'manifest', lambda *_: (_ for _ in ()).throw(InterruptedError()))
                 with pytest.raises(InterruptedError):
                     owner.uninstall(relocating=True)
             new_home = owner.home
@@ -507,12 +504,12 @@ def test_relocation_reenrolls_the_surviving_home(installs, monkeypatch, moved_by
         moved = provision.Installation(new_home)
         selected = new_home / 'runtime' / root.name
         try:
-            assert moved.select(selected, first=True, full=False)
+            assert moved.select(selected, full=False)
             assert state(moved)['home'] == str(new_home)
             assert level.RuntimeLevel(new_home, selected).observed().state == 'moment'
         finally:
             moved.uninstall()
-        assert not moved.receipt.exists()
+        assert not moved.file.path.exists()
 
 
 @pytest.mark.parametrize(('then', 'grant'), [('start', True), ('start', False), ('uninstall', False), ('relocate', False)])
@@ -522,7 +519,7 @@ def test_a_windows_upgrade_that_recreates_the_profile_folders_needs_no_help(inst
 
     with installs() as (owner, name, pool):
         earlier, _, _ = runtime(owner.home, 'earlier')
-        owner.select(earlier, first=True)
+        owner.select(earlier)
         root, _, _ = runtime(owner.home, 'selected')
         owner.select(root)
         store = level.RuntimeLevel(owner.home, root)
@@ -544,11 +541,11 @@ def test_a_windows_upgrade_that_recreates_the_profile_folders_needs_no_help(inst
             assert owner.program(root)
         else:
             owner.uninstall(relocating=then == 'relocate')
-            assert not owner.receipt.exists() and name.lower() not in pool.profiles() and not storage.parent.exists()
+            assert not owner.file.path.exists() and name.lower() not in pool.profiles() and not storage.parent.exists()
 
 
 @pytest.mark.parametrize('rebound', [False, True])
-def test_retry_after_registration_disappears_checks_profile_folder_identity(tmp_path, monkeypatch, rebound):
+def test_a_profile_folder_that_windows_no_longer_lists_goes_only_when_it_is_the_recorded_one(tmp_path, monkeypatch, rebound):
     from daecore.runtime_use import ensure_runtime_control_pool
 
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local'))
@@ -565,17 +562,13 @@ def test_retry_after_registration_disappears_checks_profile_folder_identity(tmp_
                    access_mask=access.READ_EXECUTE,
                    storage=dict(path=str(storage), identity=access.identity(storage),
                                 profile_folder=access.identity(folder)))
-    ensure_runtime_control_pool(owner.pool, owner.home)
-    owner.receipt.write_bytes(json.dumps(receipt).encode())
+    ensure_runtime_control_pool(owner.file.pool, owner.home)
+    owner.file.path.write_bytes(json.dumps(receipt).encode())
     if rebound:
         folder.rename(folder.with_name('original'))
         folder.mkdir()
-        with pytest.raises(OSError, match='rebound'):
-            owner.uninstall()
-        assert owner.receipt.exists() and folder.is_dir()
-    else:
-        owner.uninstall()
-        assert not owner.receipt.exists() and not folder.exists()
+    owner.uninstall()
+    assert not owner.file.path.exists() and folder.exists() == rebound
 
 
 @pytest.mark.parametrize('operation', ['create_decoder_profile', 'delete_decoder_profile'])
@@ -584,7 +577,7 @@ def test_profile_change_is_recoverable_before_its_call_returns(installs, monkeyp
         root, _, _ = runtime(owner.home, 'first')
         removing = operation.startswith('delete')
         if removing:
-            owner.select(root, first=True)
+            owner.select(root)
         native = getattr(windows_launcher, operation)
 
         def interrupt(moniker):
@@ -599,12 +592,12 @@ def test_profile_change_is_recoverable_before_its_call_returns(installs, monkeyp
                 if removing:
                     owner.uninstall()
                 else:
-                    owner.select(root, first=True)
-        assert owner.receipt.exists()
+                    owner.select(root)
+        assert owner.file.path.exists()
         recovered = provision.Installation(owner.home)
         if removing:
             recovered.uninstall()
-            assert not recovered.receipt.exists() and name.lower() not in pool.profiles()
+            assert not recovered.file.path.exists() and name.lower() not in pool.profiles()
         else:
             recovered.select(root)
             assert state(recovered)['storage'] and name.lower() in pool.profiles()
@@ -631,12 +624,11 @@ def test_exact_acl_on_scratch_survives_repeated_repair_and_removal(tmp_path):
 
     before = [permissions(path) for path in (folder, child)]
     try:
-        access.check_untouched(target, sid)
+        access.check(target, sid)
         for _ in range(2):
             access.grant(target, sid)
             assert has_entry(child, sid)
-        with pytest.raises(OSError, match='pre-existing'):
-            access.check_untouched(target, sid)
+        access.check(target, sid)  # A record that was lost leaves the entry behind.
         assert has_entry(child, sid)
     finally:
         access.revoke(target, sid)
@@ -672,18 +664,17 @@ def test_rebound_folder_is_preserved_and_receipt_survives(installs):
 
     with installs() as (owner, _, _):
         root, _, _ = runtime(owner.home, 'first')
-        owner.select(root, first=True)
+        owner.select(root)
         original = PrivateCopy(root).root
         aside = root / 'aside'
         original.rename(aside)
         original.mkdir()
         try:
-            (root.parent / 'current').write_text(str(root))
-            with pytest.raises(OSError, match='rebound'):
-                owner.select(None, full=False)
-            with pytest.raises(OSError, match='replaced|rebound'):
+            with pytest.raises(OSError, match='not the copy that Daecore made'):
+                owner.select(root, full=False)
+            with pytest.raises(OSError, match='not the copy that Daecore made'):
                 owner.uninstall()
-            assert owner.receipt.exists()
+            assert owner.file.path.exists()
             assert not has_entry(original, state(owner)['sid'])
         finally:
             original.rmdir()
@@ -697,7 +688,7 @@ def test_orphan_sweep_preserves_live_installation(installs):
 
     with installs() as (owner, name, pool):
         root, base, _ = runtime(owner.home, 'live')
-        owner.select(root, first=True)
+        owner.select(root)
         result = subprocess.run([sys.executable, '-B', windows_decoder_profile.__file__, pool.base],
                                 capture_output=True, check=True, timeout=90)
         orphan = result.stdout.decode().strip()
@@ -714,11 +705,11 @@ def test_two_installations_have_independent_profiles_and_access(installs):
 
     with installs() as (first, first_name, pool):
         first_runtime, first_base, _ = runtime(first.home, 'same-name')
-        first.select(first_runtime, first=True)
+        first.select(first_runtime)
         first_sid = state(first)['sid']
         with installs() as (second, second_name, _):
             second_runtime, second_base, _ = runtime(second.home, 'same-name')
-            second.select(second_runtime, first=True)
+            second.select(second_runtime)
             second_sid = state(second)['sid']
             assert first_sid != second_sid and first_name != second_name
             assert not has_entry(first_base, second_sid) and not has_entry(second_base, first_sid)
@@ -743,16 +734,16 @@ def test_uninstall_releases_access_before_runtime_disposal(installs, fake_home, 
     finished = (REMOVE_HOME_EXIT if purge else REMOVE_RUNTIME_EXIT) if deferred else exit_codes.OK
     with installs() as (owner, name, pool):
         root, base, site = runtime(owner.home, 'first')
-        owner.select(root, first=True)
+        owner.select(root)
         sid = state(owner)['sid']
         args = _uninstall_args(dry_run=True, purge=purge, confirm_purge='PURGE' if purge else None)
-        receipt = owner.receipt.read_bytes()
+        receipt = owner.file.path.read_bytes()
         assert cmd_uninstall(args) == exit_codes.OK
-        assert owner.receipt.read_bytes() == receipt and name.lower() in pool.profiles()
+        assert owner.file.path.read_bytes() == receipt and name.lower() in pool.profiles()
         assert has_entry(base, sid) and has_entry(PrivateCopy(root).entry, sid)
         args.dry_run = False
         assert cmd_uninstall(args) == finished
-        assert name.lower() not in pool.profiles() and not owner.receipt.exists()
+        assert name.lower() not in pool.profiles() and not owner.file.path.exists()
         assert not has_entry(base, sid)
         assert root.exists() == deferred
         if deferred:
@@ -799,7 +790,7 @@ def test_provisioned_reader_grants_decode_and_storage_denies(installs, tmp_path_
                 assert extract_document(path, suffix=suffix, sha256=sha256_file(path)).disposition == 'parsed'
         spawn = owner.program(root)
         started = time.perf_counter()
-        assert owner.select(None, full=False) is not None
+        assert owner.select(root, full=False) is not None
         print(f'enrolled_start_repair={time.perf_counter() - started:.3f}s')
         # An installation has neither library.
         for library in ('docx', 'pptx'):
