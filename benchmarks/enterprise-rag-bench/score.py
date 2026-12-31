@@ -1,6 +1,8 @@
 """Compare lists of found documents with the right ones. Needs no Daecore, only Python 3.12 or newer."""
 
 import argparse
+from itertools import combinations
+from math import isclose, log2
 from pathlib import Path
 from statistics import mean, median, stdev
 
@@ -39,6 +41,20 @@ def at(measure, count, found, right):
     return f"{mean(measure(found[q][:count], wanted) for q, wanted in right.items()):.1f}%"
 
 
+def placed(score, listed):
+    """A question's first ten documents, rebuilt from its published recall and NDCG.
+
+    Only one choice of places for the right documents fits both. The wrong ones stay unknown."""
+    worth = [1 / log2(place + 2) for place in range(max(FIRST, len(listed)))]
+    wanted = score["ndcg"] * sum(worth[: len(listed)])
+    right = list(dict.fromkeys(listed))
+    for places in combinations(range(FIRST), round(score["recall"] * len(right))):
+        if isclose(sum(worth[place] for place in places), wanted, abs_tol=1e-9):
+            at_place = dict(zip(places, right, strict=False))
+            return [at_place.get(place) for place in range(FIRST)]
+    raise SystemExit("A published score fits no order of the documents.")
+
+
 def scores(found, right):
     """One search's numbers over all questions that have a right document, for its whole list."""
     lists = [(found[question], wanted) for question, wanted in right.items()]
@@ -50,13 +66,13 @@ def scores(found, right):
     }
 
 
-def gap(ours, theirs, right):
-    """How far ahead the first search is on the same questions, with its 95% interval."""
+def gap(name, ours, theirs, right):
+    """How far ahead of another search Daecore is on the same questions, with the 95% interval."""
     gaps = [recall(ours[q], wanted) - recall(theirs[q], wanted) for q, wanted in right.items()]
     margin = 1.96 * stdev(gaps) / len(gaps) ** 0.5
     more, less = sum(one > 0 for one in gaps), sum(one < 0 for one in gaps)
     print(
-        f"\nDaecore against BM25: {mean(gaps):+.1f} points, 95% interval {mean(gaps) - margin:+.1f} "
+        f"\nDaecore against {name}: {mean(gaps):+.1f} points, 95% interval {mean(gaps) - margin:+.1f} "
         f"to {mean(gaps) + margin:+.1f}.\nMore found on {more} questions, less on {less}, "
         f"the same on {len(gaps) - more - less}."
     )
@@ -94,6 +110,8 @@ def main():
         searches[name] = {
             row["question_id"]: list(dict.fromkeys(row["document_ids"]))[:FIRST] for row in answers
         }
+    published = rows(fetch("scores_voyage.jsonl"))
+    voyage = {row["question_id"]: row["metrics"] for row in published if row["k"] == FIRST}
     if given.results.parent == RESULTS:
         normal = rows(RESULTS / "daecore-0.3.15-normal-reply.jsonl")
         searches["Daecore, normal"] = {row["question_id"]: row["documents"] for row in normal}
@@ -102,16 +120,24 @@ def main():
     found = {name: scores(lists, right) for name, lists in searches.items()}
     titles = next(iter(found.values()))
     table(searches, [(title, [one[title] for one in found.values()]) for title in titles])
-    first, bm25 = searches["Daecore, first 10"], searches["BM25"]
-    gap(first, bm25, right)
-
-    names = ("Daecore, first 10", "BM25", "OpenAI embeddings")
+    lists = {
+        "Daecore": searches["Daecore, first 10"],
+        "BM25": searches["BM25"],
+        "Voyage 4 embeddings": {
+            row["question_id"]: placed(voyage[row["question_id"]], row["expected_doc_ids"])
+            for row in questions
+            if row["question_id"] in right
+        },
+        "OpenAI embeddings": searches["OpenAI embeddings"],
+    }
+    for name in ("BM25", "Voyage 4 embeddings"):
+        gap(name, lists["Daecore"], lists[name], right)
     lines = [
-        (f"{title}@{count}", [at(measure, count, searches[name], right) for name in names])
+        (f"{title}@{count}", [at(measure, count, one, right) for one in lists.values()])
         for title, measure in (("Recall", recall), ("Hit", hit))
         for count in (1, 3, 5, FIRST)
     ]
-    table(["Daecore", "BM25", "OpenAI embeddings"], lines)
+    table(lists, lines)
 
     kinds = {}
     for row in questions:
@@ -119,9 +145,9 @@ def main():
             kinds.setdefault(row["question_type"], []).append(row["question_id"])
     lines = []
     for kind, asked in sorted(kinds.items(), key=lambda one: (-len(one[1]), one[0])):
-        cells = [f"{mean(recall(one[q], right[q]) for q in asked):.1f}%" for one in (first, bm25)]
+        cells = [f"{mean(recall(one[q], right[q]) for q in asked):.1f}%" for one in lists.values()]
         lines.append((kind, [len(asked), *cells]))
-    table(["Questions", "Daecore, first 10", "BM25"], lines)
+    table(["Questions", *lists], lines)
 
     if given.results.parent == RESULTS:
         none = [row["question_id"] for row in questions if row["question_type"] == "info_not_found"]

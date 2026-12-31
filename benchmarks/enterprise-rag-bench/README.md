@@ -19,8 +19,10 @@ python score.py
 It downloads the benchmark's questions with their right documents, and the lists that BM25
 and OpenAI embeddings found from the
 [public leaderboard](https://huggingface.co/spaces/onyx-dot-app/EnterpriseRAG-Bench-Leaderboard).
-Each file has a fixed version and checksum. Then it scores them beside Daecore's lists in
-`results/`:
+For Voyage 4 embeddings, it downloads the scores that
+[enterprise-rag](https://github.com/deepakdantagani/enterprise-rag) publishes for each
+question, and works out at which places the right documents were. Each file has a fixed
+version and checksum. Then it scores them all beside Daecore's lists in `results/`:
 
 | File | What it holds |
 |---|---|

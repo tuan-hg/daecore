@@ -1,4 +1,4 @@
-"""The benchmark's files that these scripts need, each with a fixed version and checksum."""
+"""The files that these scripts download, each with a fixed version and checksum."""
 
 import hashlib
 import json
@@ -9,6 +9,8 @@ BENCHMARK = "https://github.com/onyx-dot-app/EnterpriseRAG-Bench"
 BOARD = "https://huggingface.co/spaces/onyx-dot-app/EnterpriseRAG-Bench-Leaderboard"
 RAW = BENCHMARK.replace("github.com", "raw.githubusercontent.com")
 ANSWERS = f"{BOARD}/resolve/457e6b57a6811f9ba32dbcec83a40b42e6f14c15/data/raw_data"
+ENTERPRISE_RAG = "https://raw.githubusercontent.com/deepakdantagani/enterprise-rag"
+VOYAGE = f"{ENTERPRISE_RAG}/eeaf2a71a1646c7dbd9ca681a8cef81675022a76/docs/eval/runs"
 FILES = {
     "all_documents.zip": (
         f"{BENCHMARK}/releases/download/v1.0.0/all_documents.zip",
@@ -25,6 +27,10 @@ FILES = {
     "answers_vector.jsonl": (
         f"{ANSWERS}/answers_vector.jsonl",
         "36b378056e08af76aa2981fc2997eee11e262acb707e84849eb2119e26c44aa9",
+    ),
+    "scores_voyage.jsonl": (
+        f"{VOYAGE}/2026-09-27-baseline__voyage_4-v0-dense-exact/scored.jsonl",
+        "8aef041ec610c31f6601772f6999d454cd13fcc381a40deabd81bca889d77a6a",
     ),
 }
 DOWNLOADS = Path(__file__).parent / "downloads"

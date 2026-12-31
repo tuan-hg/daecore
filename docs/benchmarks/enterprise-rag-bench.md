@@ -22,7 +22,9 @@ scores whole documents, so each document counts once, at its first passage.
 | 470 questions | Recall@1 | Recall@3 | Recall@5 | Recall@10 | Hit@1 | Hit@3 | Hit@5 | Hit@10 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | **Daecore** | **59.7%** | **71.4%** | **75.3%** | **79.1%** | **69.4%** | **78.9%** | **81.3%** | **83.4%** |
-| BM25 | 43.7% | 56.5% | 61.5% | 68.4% | 52.6% | 64.3% | 68.9% | 73.8% |
+| BM25 (enterprise-search) | 45.5% | 57.4% | 62.8% | 70.0% | 54.3% | 65.1% | 70.0% | 76.0% |
+| BM25 (benchmark) | 43.7% | 56.5% | 61.5% | 68.4% | 52.6% | 64.3% | 68.9% | 73.8% |
+| Voyage 4 embeddings | 34.6% | 49.2% | 54.8% | 62.6% | 42.1% | 57.4% | 61.7% | 68.7% |
 | OpenAI embeddings | 24.4% | 37.0% | 40.6% | 45.8% | 31.7% | 44.3% | 47.7% | 52.1% |
 
 - **Recall@10** is the share of a question's right documents among the first ten. It is
@@ -30,37 +32,43 @@ scores whole documents, so each document counts once, at its first passage.
 - **Hit@10** is the share of questions with at least one right document among the first
   ten.
 
-Daecore's lead grows as the list gets shorter: its first three documents hold more of the
-right ones than BM25's first ten. At ten documents, it found more than BM25 on 79
-questions, less on 19 and the same on 372.
+Daecore's lead over the benchmark's BM25 grows as the list gets shorter: its first three
+documents hold more of the right ones than BM25's first ten. At ten documents, it found
+more on 79 questions, less on 19 and the same on 372.
+
+### The other searches
+
+BM25 and OpenAI embeddings are the benchmark's own searches. The other two come from
+public projects that asked the same questions about the same documents:
+
+- **BM25 from [enterprise-search](https://github.com/BehroozRazeghi/enterprise-search/blob/a4675f6bdacac2b08db4d49c58de353c5e4fe7c3/docs/evaluation.md)**
+  is a second word search over whole documents. Its score is close to the benchmark's own
+  BM25, which confirms that result.
+- **Voyage 4 embeddings from [enterprise-rag](https://github.com/deepakdantagani/enterprise-rag/blob/eeaf2a71a1646c7dbd9ca681a8cef81675022a76/docs/eval/results.md)**
+  search by meaning alone, with a newer model than OpenAI's. The project calls this its
+  naive baseline, with nothing tuned. Daecore found 16.4 points more, with a 95% interval
+  from 12.5 to 20.3.
+
+The tables hold only searches whose settings were not chosen by testing them on these
+questions. Both projects also publish versions that were. Some of those score higher than
+Daecore, and none is listed here.
 
 ### By type of question
 
-This is Recall@10. The types are the benchmark's own. Most groups are small, so a gap of
-a few points in one of them can be chance.
+This is Recall@10. The types are the benchmark's own. Daecore comes first in every type,
+once level with BM25 from enterprise-search. Most groups are small, so a gap of a few
+points in one of them can be chance.
 
-| Type | Questions | Daecore | BM25 |
-|---|---:|---:|---:|
-| Basic | 175 | 88.0% | 77.7% |
-| Semantic | 125 | 59.2% | 43.2% |
-| Intra-document reasoning | 40 | 95.0% | 90.0% |
-| Project related | 40 | 69.5% | 65.5% |
-| Constrained | 30 | 93.3% | 85.0% |
-| Completeness | 20 | 58.8% | 46.5% |
-| Conflicting information | 20 | 90.0% | 82.5% |
-| Miscellaneous | 20 | 100.0% | 90.0% |
-
-### Compared with another local system
-
-[haiku.rag](https://github.com/ggozad/haiku.rag/blob/main/docs/benchmarks.md) also
-runs on local models and publishes the same measure for its search alone. The two
-scores are level. haiku.rag publishes no result per question, so there is no interval
-for the difference.
-
-| | Daecore 0.3.15 | haiku.rag 0.117.0 |
-|---|---:|---:|
-| Recall@10 | 79.1% | 79.1% |
-| Candidates its reranker reads per question | 50 | 200 |
+| Type | Questions | Daecore | BM25 (enterprise-search) | BM25 (benchmark) | Voyage 4 embeddings | OpenAI embeddings |
+|---|---:|---:|---:|---:|---:|---:|
+| Basic | 175 | 88.0% | 82.3% | 77.7% | 69.7% | 48.6% |
+| Semantic | 125 | 59.2% | 44.0% | 43.2% | 44.8% | 24.0% |
+| Intra-document reasoning | 40 | 95.0% | 95.0% | 90.0% | 72.5% | 57.5% |
+| Project related | 40 | 69.5% | 59.0% | 65.5% | 56.4% | 49.2% |
+| Constrained | 30 | 93.3% | 81.7% | 85.0% | 90.0% | 83.3% |
+| Completeness | 20 | 58.8% | 50.9% | 46.5% | 41.6% | 32.5% |
+| Conflicting information | 20 | 90.0% | 82.5% | 82.5% | 52.5% | 55.0% |
+| Miscellaneous | 20 | 100.0% | 85.0% | 90.0% | 95.0% | 75.0% |
 
 ### What an agent receives
 
@@ -149,11 +157,18 @@ i7-12700F, 16 GB of memory and the index on an SSD. Other hardware gives other t
 - **First ten:** for the main results, the [`results` setting](../configuring.md) was 20
   passages, its maximum, and the first ten different documents count. The normal
   reply used the default, `auto`.
-- **BM25 and OpenAI embeddings:** these are the benchmark's own searches, the second one
-  with `text-embedding-3-large`. They were not run again. Their scores are recalculated
-  from the document lists on the
+- **The benchmark's searches:** BM25 and OpenAI embeddings, the second one with
+  `text-embedding-3-large`. They were not run again. Their scores are recalculated from
+  the document lists on the
   [public leaderboard](https://huggingface.co/spaces/onyx-dot-app/EnterpriseRAG-Bench-Leaderboard),
   read on December 24, 2026.
+- **The two projects' searches:** they were not run again either. Each covers 511,957
+  documents. enterprise-search publishes totals only, and they are copied from its
+  [result file](https://github.com/BehroozRazeghi/enterprise-search/blob/a4675f6bdacac2b08db4d49c58de353c5e4fe7c3/results/erb_retrieval.json).
+  enterprise-rag publishes
+  [scores for each question](https://github.com/deepakdantagani/enterprise-rag/blob/eeaf2a71a1646c7dbd9ca681a8cef81675022a76/docs/eval/runs/2026-09-27-baseline__voyage_4-v0-dense-exact/scored.jsonl)
+  at five, ten and twenty documents. The values at one and three documents follow exactly
+  from these. Both were read on December 31, 2026.
 - **Scores** are averages over questions. 30 of the 500 questions have no right document
   and are left out. 378 have exactly one.
 - **No tuning:** the rule for calling a result ahead or behind was fixed before the
@@ -163,9 +178,10 @@ i7-12700F, 16 GB of memory and the index on an SSD. Other hardware gives other t
 
 The [benchmark folder](https://github.com/tuan-hg/daecore/tree/main/benchmarks/enterprise-rag-bench)
 holds the documents that Daecore found for every question. One script recalculates the
-scores and search times on this page from them in a minute, without Daecore. The others
-repeat the search with your own installation. The passage counts, build times and
-memory come from the published run and are not in the folder.
+scores and search times on this page in a minute, without Daecore. The others repeat the
+search with your own installation. The scores of enterprise-search are copied, so the
+script leaves them out. The passage counts, build times and memory come from the published
+run and are not in the folder.
 
 ## Limits
 
