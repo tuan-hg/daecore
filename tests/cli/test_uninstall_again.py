@@ -73,9 +73,14 @@ def test_a_plain_uninstall_names_the_purge_that_already_deleted_memory(home, mon
     assert not home.exists() and read_uninstall_transaction().disposition == 'purged'
 
 
-@pytest.mark.parametrize('deleted', ['store.enc', 'default', 'erasure.enc', 'home-id.json', '.keystore', 'projects'])
+@pytest.mark.parametrize('deleted', [
+    'store.enc', 'default', 'erasure.enc', 'bootstrap.lock', 'home-id.json', '.keystore', 'projects'])
 def test_a_purge_finishes_wherever_an_earlier_one_died(home, monkeypatch, deleted):
     (home / 'erasure.enc').touch()
+    # Disks list a folder in any order. Among this many neighbours, the identity is hardly ever last by chance.
+    for number in range(20):
+        (home / '.keystore' / f'neighbour-{number}').touch()
+    (home / '.keystore' / 'neighbour-folder').mkdir()
     stop_after_deleting(monkeypatch, deleted, PURGE)
 
     assert run(monkeypatch, *PURGE) == 0

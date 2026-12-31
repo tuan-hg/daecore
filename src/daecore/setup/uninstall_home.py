@@ -359,8 +359,19 @@ def _same_entry(entry: Path, named: Path) -> bool:
     return entry_stat is not None and named_stat is not None and os.path.samestat(entry_stat, named_stat)
 
 
+def _empty_except(folder: Path, kept: str) -> None:
+    """Delete everything in ``folder`` but the entry named ``kept``, links as links."""
+    for entry in folder.iterdir():
+        if entry.name == kept:
+            continue
+        if file_probe.path_is_dir(entry) and not _is_fs_link(entry):
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+
+
 def _remove_path(
-    path: Path, *, dry_run: bool, bundle_payload: bool = False, first: Path | None = None,
+    path: Path, *, dry_run: bool, bundle_payload: bool = False, first: Path | None = None, last: Path | None = None,
 ) -> UninstallReport:
     """Remove one non-bundle home artifact (file or dir tree), best-effort.
 
@@ -370,6 +381,7 @@ def _remove_path(
     entered (``os.unlink`` removes directory links on Windows without
     touching their contents). ``first`` goes before the rest of its folder, so
     that its absence shows a later uninstall that the removal had begun.
+    ``last`` goes after the rest, so that a later uninstall still knows the folder.
     """
     item = UninstallItem(
         target_path=path,
@@ -386,6 +398,8 @@ def _remove_path(
         if not linked and file_probe.path_is_dir(path):
             if first is not None:
                 physical_path(first).unlink(missing_ok=True)
+            if last is not None:
+                _empty_except(physical_path(path), last.name)
             shutil.rmtree(physical_path(path))
         else:
             path.unlink()
@@ -572,7 +586,7 @@ def remove_bundle_custody(
     frozen key-deletion plan completed. Ownership is verified from content,
     never from the two filenames alone.
     """
-    from daecore.security.key_material import provider_record_path
+    from daecore.security.key_material import home_id_path
 
     target = Path(daecore_home if daecore_home is not None else home())
     if not file_probe.path_exists(target):
@@ -580,8 +594,8 @@ def remove_bundle_custody(
     reports: list[UninstallReport] = []
     keystore = target / _KEYSTORE_DIRNAME
     if file_probe.path_exists(keystore) and _is_daecore_keystore(keystore):
-        # A provider record left without its home identity would refuse every later purge.
-        reports.append(_remove_path(keystore, dry_run=dry_run, first=provider_record_path(target)))
+        # Anything left here without the home's identity would make every later purge refuse.
+        reports.append(_remove_path(keystore, dry_run=dry_run, last=home_id_path(target)))
     manifest = target / BUNDLE_MANIFEST_FILENAME
     if file_probe.path_exists(manifest) and _is_daecore_manifest(manifest):
         reports.append(_remove_path(manifest, dry_run=dry_run))
