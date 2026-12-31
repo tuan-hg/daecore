@@ -22,6 +22,8 @@ from release_run import STABLE_TAG
 ROOT = Path(__file__).resolve().parents[1]
 # uv installs from this index. PyPI's JSON pages can show a new release before this index does.
 INDEX = 'https://pypi.org/simple/daecore/'
+# Each look can reach another of PyPI's servers, and they disagree for a while after a release.
+LOOKS = 5
 TOKEN = 'zarvintel'
 
 
@@ -46,12 +48,14 @@ def newest_published() -> str:
 
 
 def expected_version(released: str, *, attempts: int = 20, wait: float = 30) -> str:
-    """What the installer must install: the version just released once the index names it, or the newest one."""
+    """What the installer must install: the version just released once every look names it, or the newest one."""
+    if not released:
+        return newest_published()
     for attempt in range(1, attempts + 1):
-        newest = newest_published()
-        if released in ('', newest):
-            return newest
-        print(f'PyPI still names {newest} as the newest Daecore, not {released}', flush=True)
+        others = {newest_published() for _ in range(LOOKS)} - {released}
+        if not others:
+            return released
+        print(f'PyPI still names {" and ".join(sorted(others))} as the newest Daecore, not {released}', flush=True)
         if attempt < attempts:
             time.sleep(wait)
     raise SystemExit(f'PyPI never named {released} as the newest Daecore.')

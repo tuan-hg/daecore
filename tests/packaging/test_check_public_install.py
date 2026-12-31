@@ -157,11 +157,12 @@ def test_the_newest_release_is_the_highest_final_version_uv_can_use(monkeypatch)
     assert public_install.newest_published() == '0.4.10'
 
 
-def test_a_release_is_awaited_until_the_index_names_it(monkeypatch):
+def test_a_release_is_awaited_until_every_look_at_the_index_names_it(monkeypatch):
     waits = []
     monkeypatch.setattr(public_install.time, 'sleep', waits.append)
     before, after = [_wheel('0.4.8')], [_wheel('0.4.8'), _wheel('0.4.9')]
-    _serve(monkeypatch, before, before, after)
+    # The second round meets one server that is still behind.
+    _serve(monkeypatch, *[before] * public_install.LOOKS, after, before, after)
     assert public_install.expected_version('0.4.9') == '0.4.9' and waits == [30, 30]
     assert public_install.expected_version('') == '0.4.9'
     with pytest.raises(SystemExit, match='never named 0.4.10'):
