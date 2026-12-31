@@ -143,6 +143,11 @@ class CandidateFiles:
                 self.dropped.extend(guard_declarations(self._conn, self._serving, key, survey,
                                                        allow_loss=self._allow_loss))
 
+    @property
+    def settled_count(self) -> int:
+        """How many workspaces the build brought up to their files."""
+        return sum(outcome in ('settled', 'approved') for outcome in self.outcomes.values())
+
     def _unproven_losses(self) -> list[str]:
         """What the settled candidate lost without proof. Refuses it unless the operator allowed the loss."""
         lost = unproven_losses(self._conn, self._serving, self._request.workspaces, self._looks,

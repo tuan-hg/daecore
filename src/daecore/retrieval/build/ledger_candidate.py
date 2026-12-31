@@ -48,43 +48,18 @@ def build_ledger_candidate(root_config: Config, request: CandidateRequest, *, ca
                            quarantined_files: int = 0) -> dict:
     """Build a private candidate that brings the request's workspaces up to their files, then seal it unpublished.
 
-    The candidate starts as a copy of the served generation when that generation was cut and embedded under this
-    build's contracts, and every workspace outside the request keeps what the copy holds. Otherwise, and always in
-    a cold build, it starts empty and holds only the request's workspaces, each read in full. An empty candidate has
-    no rows of its own to keep, so it refuses with ``LossNotProven`` to drop what the generation before it serves
-    without proof that it is gone: a workspace whose folder is unavailable or cannot be listed, before any file is
-    read, and after reading, a file it could not read or examine and a loss a sweep's guard would hold.
-    ``DAECORE_ALLOW_EMPTY_REBUILD=1`` drops them, and the result's ``dropped`` names them. The result's ``start`` says
-    how the candidate started, with ``start_reason`` naming why a warm build could not copy.
+    A copy keeps what it holds of every other workspace, and of a requested one whose folder is unavailable; the
+    result's ``outcomes`` says which. An empty candidate refuses with ``LossNotProven`` to drop what the served
+    generation holds without proof that it is gone, unless ``DAECORE_ALLOW_EMPTY_REBUILD=1`` is set. An approval that
+    no longer describes its workspace raises ``ApprovalStale`` before anything is read or written.
 
-    A workspace whose policy changed is brought under the new policy first, and a workspace new to the index takes
-    the files it could list. In a copy, one whose folder is unavailable, or whose new policy cannot be applied yet
-    because part of it could not be listed, keeps what the copy holds, with that policy still owed; the result's
-    ``outcomes`` says which. ``embed`` gives the vectors of passages a file read adds, after the ingestion step has
-    reused any vector the candidate holds for the same text and a warm build any the predecessor holds for it under
-    the same embedding contract; ``embedder`` projects memories.
-
-    ``adopted`` continues a candidate an earlier build of the same basis left unsealed, which the caller has
-    assessed with ``assess_ledger_candidate``: each file transaction it committed stands, its sealed stages are
-    checked before anything is written and then reopened, and it keeps the instant it took before reading any
-    file. A cold build always starts new.
-
-    An automatic build opts into manual priority. It yields between committed files so a compatible warm build
-    can continue those commits. The caller owns the generation lease through this call.
-
-    A workspace in ``approvals`` ends as a setup or ``add`` build: it is brought to exactly the files its approval
-    listed, under the rules it was made with, and owes a sweep for the rest. An approval that no longer describes
-    its workspace raises ``ApprovalStale`` before anything is read or written.
-
-    ``documents_sealed`` is the proof of the request's ``restore``: it is called with the candidate,
-    every file read and nothing written to it after, before memories are projected, so the memories it converges
-    are the ones projected. It reads the documents through ``sealed_document_texts`` and writes nothing to the
-    candidate; a change to them after it leaves the candidate unsealed. The restore is part of the basis, so only
-    the same restore continues a candidate it left. ``ledger_start`` says how a build of this request starts.
+    ``adopted`` continues the unsealed candidate of a stopped build, assessed by the caller. ``documents_sealed``
+    proves a restore: it reads the sealed documents before memories are projected and may write nothing. With
+    ``yield_to_manual_priority`` the build stops between files for one a person starts. The caller owns the
+    generation lease through this call.
     """
     _check_start(request, candidate_path, adopted=adopted, proves_restore=documents_sealed is not None)
     from daecore.retrieval import ingest_governor
-    from daecore.storage.index.generations import lease
 
     with ExitStack() as stack:
         requested, checkpoint = _stop_requests(stack, yield_to_manual_priority=yield_to_manual_priority)
@@ -99,13 +74,12 @@ def build_ledger_candidate(root_config: Config, request: CandidateRequest, *, ca
         lends = reusable and compatible()
         governor = ingest_governor.IngestRamGovernor(embedders.EMBED_BATCH_SIZE)
         embedded = CountedEmbedding(embed, lender=serving if lends else None, governor=governor)
-        approved = {workspace.workspace_id: check_approval(workspace, request.approvals[workspace.workspace_id])
-                    for workspace in request.workspaces if workspace.workspace_id in request.approvals}
+        approved = _approved_looks(request)
         conn, record, watermark = _open_candidate(candidate_path, request, begun, serving, adopted=adopted, connections=stack)
         projections = stack.enter_context(ExitStack())
         window = None
-        if _takes_memories_saved_meanwhile(request, serving) and (lends or compatible()):
-            window = projections.enter_context(lease.projection_window(root_config.index_path))
+        if _takes_memories_saved_meanwhile(request, serving) and compatible():
+            window = _open_memory_window(root_config, projections)
         files = CandidateFiles(conn, serving, request, approved, copied=begun.start == 'copy', continues=record, now=now,
                                checkpoint=checkpoint)
         files.apply_policies()
@@ -119,16 +93,12 @@ def build_ledger_candidate(root_config: Config, request: CandidateRequest, *, ca
         repaired = vectors.embed_missing_vectors(
             conn, embedder, batch_size=embedders.EMBED_BATCH_SIZE, cancel_requested=requested, governor=governor,
             verify_only=request.scope is not None)
-        proved = None
-        if documents_sealed is not None:
-            proved = state.corpus_payload_sha256(conn)
-            documents_sealed(conn)
+        proved = _proved_documents(conn, documents_sealed)
         count = embedded.count + repaired.embedded
         run = pipeline.CandidateRun(
-            root_config=root_config,
-            workspace_count=sum(outcome in ('settled', 'approved') for outcome in files.outcomes.values()),
-            contract=begun.contract, metrics=BuildMetrics(vectors_reused_serving=embedded.lent, vectors_embedded=count,
-                                                          candidate_adopted=adopted, quarantined_files=quarantined_files),
+            root_config=root_config, workspace_count=files.settled_count, contract=begun.contract,
+            metrics=BuildMetrics(vectors_reused_serving=embedded.lent, vectors_embedded=count,
+                                 candidate_adopted=adopted, quarantined_files=quarantined_files),
             conn=conn, serving=serving, watermark=watermark,
             reuse_inference_artifacts=request.reuse_inference_artifacts,
         )
@@ -139,6 +109,21 @@ def build_ledger_candidate(root_config: Config, request: CandidateRequest, *, ca
         return {**result, 'outcomes': files.outcomes,
                 'start': begun.start, 'start_reason': begun.reason, 'dropped': files.dropped,
                 'build_id': state.read_finalized_build_receipt(conn).build_id}
+
+
+def _approved_looks(request: CandidateRequest) -> dict:
+    """The look that checks each approved workspace against its approval, before anything is written."""
+    return {workspace.workspace_id: check_approval(workspace, request.approvals[workspace.workspace_id])
+            for workspace in request.workspaces if workspace.workspace_id in request.approvals}
+
+
+def _proved_documents(conn, documents_sealed: Callable[[object], None] | None) -> str | None:
+    """Let a restore prove the sealed documents. Returns the digest they must still have at the seal."""
+    if documents_sealed is None:
+        return None
+    proved = state.corpus_payload_sha256(conn)
+    documents_sealed(conn)
+    return proved
 
 
 def _check_start(request: CandidateRequest, candidate_path: Path, *, adopted: bool, proves_restore: bool) -> None:
@@ -192,6 +177,12 @@ def _takes_memories_saved_meanwhile(request: CandidateRequest, serving) -> bool:
             and request.target_encryption_key is None and holds_ledger(serving))
 
 
+def _open_memory_window(root_config: Config, projections: ExitStack):
+    from daecore.storage.index.generations import lease
+
+    return projections.enter_context(lease.projection_window(root_config.index_path))
+
+
 def _begun(conn, begun: LedgerStart, serving) -> metadata.IndexWatermark:
     """Set up a new candidate's state and return the instant it takes before reading any file."""
     # Taken before any file is read, so an edit made while the build runs is newer than the candidate.
@@ -201,13 +192,7 @@ def _begun(conn, begun: LedgerStart, serving) -> metadata.IndexWatermark:
     contracts = contract.serving_meta()
     if begun.start == 'copy':
         contracts = freshness.first_passage_sizing(conn, contracts)
-        if lexical.word_rule_fault(conn):
-            term.step('info', 'Updating keyword search', detail='splitting the stored text into words again',
-                      stream=sys.stderr)
-            lexical.recut(conn)
-            document_writers.recut_loose_words(conn)
-            # Before the build record exists: a candidate that has one can be continued, and must hold these words.
-            conn.commit()
+        _update_words(conn)
     # The reader stamp advances at the seal after files have been read.
     for key, value in contracts.items():
         if key != 'reader_contract_version':
@@ -220,6 +205,17 @@ def _begun(conn, begun: LedgerStart, serving) -> metadata.IndexWatermark:
         watermark_epoch=watermark.epoch, watermark_micro=watermark.micro,
         copied=copied or {}, fork=served_state(serving, copied=copied))
     return watermark
+
+
+def _update_words(conn) -> None:
+    """Split the copied text into words again when the copy was cut under older word rules."""
+    if not lexical.word_rule_fault(conn):
+        return
+    term.step('info', 'Updating keyword search', detail='splitting the stored text into words again', stream=sys.stderr)
+    lexical.recut(conn)
+    document_writers.recut_loose_words(conn)
+    # Before the build record exists: a candidate that has one can be continued, and must hold these words.
+    conn.commit()
 
 
 def _continued(conn, basis: dict, serving) -> state.LedgerBuildRecord:
