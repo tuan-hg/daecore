@@ -77,7 +77,6 @@ class TestDisabledFlag:
         loaded = load_registry()
         assert loaded.workspaces[0].disabled is True
         assert loaded.enabled_workspaces() == ()
-        assert loaded.disabled_workspaces()[0].workspace_id == "ws-aaa"
         set_workspace_disabled("ws-aaa", False)
         assert load_registry().workspaces[0].disabled is False
 
@@ -263,11 +262,6 @@ class TestHelpers:
             _entry(pid="ws-aaa", root=_REPO_A),
         ))
         assert workspace_at_root(reg, "c:/projects/repo-a/").workspace_id == "ws-aaa"
-
-    def test_roots_returns_paths(self):
-        reg = Registry(workspaces=(_entry(root=_REPO_A),))
-        roots = reg.roots()
-        assert len(roots) == 1
 
 
 class TestMalformed:

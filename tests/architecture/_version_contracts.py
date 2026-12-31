@@ -125,14 +125,14 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/workspace/test_registry_round_trip.py', rows={
-            'src/daecore/workspace/registry.py:REGISTRY_VERSION': 'workspace.registry',
+            'src/daecore/workspace/_registry_entries.py:REGISTRY_VERSION': 'workspace.registry',
         },
     ),
     **_group(
         kind='semantic-identity', compatibility='golden-vector',
         disposition='current',
         test_owner='tests/workspace/test_registry_round_trip.py', rows={
-            'src/daecore/workspace/registry.py:REGISTRY_SIGNATURE_VERSION':
+            'src/daecore/workspace/_registry_entries.py:REGISTRY_SIGNATURE_VERSION':
                 'workspace.membership-signature',
         },
     ),
@@ -744,10 +744,7 @@ NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
     "src/daecore/daemon/runtime_change.py:reader:version='+'": LiteralExclusion(
         1, 'local-version string inspection',
     ),
-    'src/daecore/workspace/registry.py:default:availability_revision=0': LiteralExclusion(
-        1, 'mutable workspace observation counter, not a format version',
-    ),
-    'src/daecore/workspace/registry.py:reader:availability_revision=0': LiteralExclusion(
+    'src/daecore/workspace/_registry_entries.py:default:availability_revision=0': LiteralExclusion(
         1, 'mutable workspace observation counter, not a format version',
     ),
     'src/daecore/retrieval/candidate_cache.py:reader:canonical_revision=0': LiteralExclusion(
