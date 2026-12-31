@@ -143,8 +143,14 @@ for each question, without an agent.
 | Search | Hit@1 | Hit@3 | Hit@10 | Recall@10 |
 |---|---:|---:|---:|---:|
 | **Daecore** | **69.4%** | **78.9%** | **83.4%** | **79.1%** |
+| BM25, by enterprise-search | 54.3% | 65.1% | 76.0% | 70.0% |
 | BM25, the benchmark's keyword search | 52.6% | 64.3% | 73.8% | 68.4% |
+| Voyage 4 embeddings, by enterprise-rag | 42.1% | 57.4% | 68.7% | 62.6% |
 | OpenAI embeddings | 31.7% | 44.3% | 52.1% | 45.8% |
+
+[enterprise-search](https://github.com/BehroozRazeghi/enterprise-search) and
+[enterprise-rag](https://github.com/deepakdantagani/enterprise-rag) are public projects that
+asked the same questions, and no search here was tuned on them.
 
 Daecore returns passages, the parts of a document that fit the question. The benchmark
 scores whole documents, so each document counts once, at its first passage.
