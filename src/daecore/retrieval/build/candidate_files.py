@@ -31,7 +31,8 @@ class CandidateFiles:
 
     The steps run once each, in this order: ``apply_policies``, ``settle``, ``account_for_losses`` and ``seal``. Every
     refusal comes before ``seal``, so a refused candidate stays unsealed. ``outcomes`` says what became of each
-    workspace and ``dropped`` names what the operator allowed the candidate to lose.
+    workspace and ``dropped`` names what the operator allowed the candidate to lose. ``unfinished`` is the progress of
+    an added workspace that is published with its first files, for the part of the build that reads the rest.
 
     ``approved`` holds the look that checked each approved workspace, ``copied`` says the candidate started as a copy
     of the served generation, and ``continues`` is the build record of the stopped candidate this run continues.
@@ -46,6 +47,7 @@ class CandidateFiles:
         self._recorded = cache(partial(recorded_membership, serving))
         self._positions = {workspace.workspace_id: index for index, workspace in enumerate(request.workspaces, 1)}
         self.outcomes: dict[str, str] = {}
+        self.unfinished: WorkspaceProgress | None = None
         self.dropped: list[str] = []
         self._looks: dict[str, settling.Look] = {}
         self._first_surveys: dict = {}
@@ -99,6 +101,8 @@ class CandidateFiles:
                                       checkpoint=self._checkpoint, watch=watch, can_prepare=embed.governor.can_prepare_next)
                     self._looks[key] = (self._settle_approved(workspace, reading) if key in self._approved else
                                         self._settle(workspace, reading))
+                    if key in self._approved and file_ledger.initial_indexing(self._conn, (key,)):
+                        watch.unfinished, self.unfinished = True, watch
 
     def _settle(self, workspace: CandidateWorkspace, reading: Reading) -> settling.Look:
         """Settle one workspace, starting from the look its policy pass took when there is one."""

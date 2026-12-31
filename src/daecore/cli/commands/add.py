@@ -237,8 +237,8 @@ def _index(plan, registry, out) -> dict:
     from daecore.storage.index.generations.build_priority import manual_build_priority
 
     def first_search(passages):
-        term.step('ok', 'Search available',
-                  detail=f"{term.count(passages, 'passage')} ready. Each file becomes searchable as it finishes", stream=out)
+        term.step('ok', 'Search available', persistent=True, stream=out,
+                  detail=f"{term.count(passages, 'passage')} ready. Each file becomes searchable as it finishes")
 
     config, workspace_id = load_config(), plan.entry.workspace_id
     pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)

@@ -1,5 +1,6 @@
 """Read an approved workspace as each complete file becomes searchable."""
 import json
+import re
 from contextlib import ExitStack, closing
 from types import SimpleNamespace
 
@@ -22,16 +23,16 @@ from tests._helpers.model_stubs import model_free_release_stack
 pytestmark = pytest.mark.usefixtures('isolated_daecore_home', 'absorb_authority')
 
 
-def _new_workspace(root):
+def _new_workspace(root, files=96):
     root.mkdir()
-    for n in range(96):
-        name = 'README.md' if n == 95 else f'guide-{n:03d}.md'
+    for n in range(files):
+        name = 'README.md' if n == files - 1 else f'guide-{n:03d}.md'
         (root / name).write_bytes(f'# Guide {n}\n\nThis document explains the scheduled migration for tenant {n}.'.encode())
 
 
-def _add(root):
+def _add(root, *, json=True):
     with model_free_release_stack():
-        return cmd_add(SimpleNamespace(path=str(root), yes=True, json=True))
+        return cmd_add(SimpleNamespace(path=str(root), yes=True, json=json))
 
 
 def _published():
@@ -120,6 +121,41 @@ def test_each_committed_file_extends_search_without_exposing_a_partial_write(tmp
         ('ledger-file-before-commit', 1, count, 96 - count),
         ('ledger-file-committed', 1, count + 1, 95 - count),
     )]
+
+
+def _result_lines(shown):
+    """What the build says it did to the workspace's files."""
+    return re.findall(r'^ +project .*?(\d+ files.*)$', shown.err, re.MULTILINE)
+
+
+def test_the_result_line_counts_every_file_and_not_only_the_first(tmp_path, capsys):
+    root = tmp_path / 'project'
+    _new_workspace(root, files=4)
+    assert _add(root, json=False) == exit_codes.OK
+    shown = capsys.readouterr()
+    assert _result_lines(shown) == ['4 files indexed']
+    assert shown.out.index('Workspace added') < shown.out.index('Search available') < shown.out.index('Workspace ready')
+
+
+def test_an_interrupted_add_gives_no_result_until_a_later_one_reads_the_rest(tmp_path, monkeypatch, capsys):
+    root = tmp_path / 'project'
+    _new_workspace(root, files=4)
+    original, writes = crashpoints.crashpoint, []
+
+    def interrupt(name, *args, **kwargs):
+        original(name, *args, **kwargs)
+        if name == 'ledger-file-before-commit':
+            writes.append(name)
+            if len(writes) == 3:
+                raise OSError('interrupted file publication')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(crashpoints, 'crashpoint', interrupt)
+        assert _add(root, json=False) == exit_codes.PARTIAL
+    assert _result_lines(capsys.readouterr()) == []
+    assert _add(root, json=False) == exit_codes.OK
+    line, = _result_lines(capsys.readouterr())
+    assert re.fullmatch(r'4 files \W+ 2 new', line)
 
 
 @pytest.mark.parametrize('replace_existing', [False, True])

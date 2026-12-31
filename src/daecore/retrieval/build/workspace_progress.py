@@ -27,7 +27,8 @@ class WorkspaceProgress(SettleWatch):
     """One workspace's part of a build on ``stream``: its phases on one live row under its heading, then
     its result line from :meth:`finish`. ``position`` of ``count`` places it among the workspaces one run
     works on, when there is more than one. Without ``report``, as in the background service, its progress
-    still reaches observers but no result line is written."""
+    still reaches observers but no result line is written. While ``unfinished``, files are left for a later part
+    of the same run, which goes on with this object, so its one line counts them all."""
 
     def __init__(self, name: str, position: int | None, count: int | None, root, *, stream=None,
                  report: bool = True) -> None:
@@ -36,6 +37,7 @@ class WorkspaceProgress(SettleWatch):
         self._root = os.fspath(root)
         self._stream = stream if stream is not None else sys.stderr
         self._report = report
+        self.unfinished = False
         self._bar: term.Progress | None = None
         self._phase: str | None = None
         self._shown = 0.0
@@ -91,7 +93,7 @@ class WorkspaceProgress(SettleWatch):
     def finish(self) -> None:
         """End the live row and leave the workspace's result line."""
         self.close()
-        if not self._report:
+        if self.unfinished or not self._report:
             return
         term.step('ok', self.name, detail=self.result(),
                   elapsed=term.fmt_secs(time.monotonic() - self._started), persistent=True, stream=self._stream)

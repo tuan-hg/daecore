@@ -22,11 +22,12 @@ from daecore.storage.index import file_ledger
 
 @runtime_survey_storage()
 def finish_initial_indexing(conn, workspace: CandidateWorkspace, approval: Approval, *, now: datetime,
-                            validate, embed, result: dict, start: LedgerStart) -> None:
-    """Drain only the first publication's approved queue under the same generation lease.
+                            validate, embed, result: dict, start: LedgerStart,
+                            progress: WorkspaceProgress | None) -> None:
+    """Read the files the approval still queues, under the lease the first publication took.
 
-    Each file commits to the index readers already use. The first publication has
-    completed its handoff. Its sweep request survives a stop between any two files.
+    Each file commits to the index that readers already use, and a stop between two files keeps the sweep the
+    first publication asked for. ``progress`` counted the first files, unless an earlier run read them.
     """
     from daecore.retrieval import file_ingest, ingest_governor
     from daecore.retrieval.build import cancellation, results
@@ -39,25 +40,26 @@ def finish_initial_indexing(conn, workspace: CandidateWorkspace, approval: Appro
     # Recheck the bundle claimed by this build without competing for the
     # cache lock just as the first reader is trying to load its model.
     leased_model = (start.contract.embedder_model, start.bundle)
-    with (cancellation.defer_first_sigint() as cancelled,
-          WorkspaceProgress(workspace.entry.display_name, None, None, workspace.root, stream=sys.stderr,
-                            report=False) as watch,
-          file_ingest.FileRun(key, before_publish=_approved_file_check(workspace, approval, validate),
-                              leased_model=leased_model) as run):
+    watch = progress or WorkspaceProgress(workspace.entry.display_name, None, None, workspace.root, stream=sys.stderr,
+                                          report=False)
+    with cancellation.defer_first_sigint() as cancelled, watch:
         def checkpoint():
             if cancelled():
                 raise vectors.BuildCancelled('indexing cancelled at a file boundary')
 
         reading = Reading(workspace.config, counted, now, checkpoint=checkpoint, watch=watch,
                           can_prepare=governor.can_prepare_next)
-        due_files.drain(conn, approval.rules_for(workspace), workspace.ignore_rules(), reading, run=run)
+        with file_ingest.FileRun(key, before_publish=_approved_file_check(workspace, approval, validate),
+                                 leased_model=leased_model) as run:
+            due_files.drain(conn, approval.rules_for(workspace), workspace.ignore_rules(), reading, run=run)
+        watch.unfinished = file_ledger.initial_indexing(conn, (key,))
     result.update(results.chunk_counts(conn))
     result['embedded'] += counted.count
     if 'metrics' in result:
         result['metrics']['vectors_embedded'] += counted.count
     validate()
     check_approval(workspace, approval)
-    if file_ledger.initial_indexing(conn, (key,)):
+    if watch.unfinished:
         result['publication_incomplete'] = 'some approved files are still waiting to be indexed'
         return
     if counted.count:

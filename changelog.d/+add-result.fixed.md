@@ -1,0 +1,1 @@
+Fixed `daecore add` counting only the first file in its result, such as `2 files · 1 new` after it indexed two new files. It now counts them all, and the line that says your agents can already search the first files stays on screen.

@@ -107,7 +107,7 @@ def build_ledger_candidate(root_config: Config, request: CandidateRequest, *, ca
                             scoped=request.scope is not None, checkpoint=checkpoint, corpus_proof=proved,
                             decision=residency_decision, reader_rules=begun.start != 'copy',
                             close_projections=projections.close, window=window)
-        return {**result, 'outcomes': files.outcomes,
+        return {**result, 'outcomes': files.outcomes, 'unfinished': files.unfinished,
                 'start': begun.start, 'start_reason': begun.reason, 'dropped': files.dropped,
                 'build_id': state.read_finalized_build_receipt(conn).build_id}
 

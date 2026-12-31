@@ -52,6 +52,7 @@ class LeasedBuild:
 
     def __init__(self, config, plan: Plan, approvals, hooks: CallerHooks):
         self._config, self._plan, self._approvals, self._hooks = config, plan, approvals, hooks
+        self._unfinished = None
 
     def run(self, serving: Path, *, renew: bool) -> dict:
         """Continue the stopped candidate this build may continue, or build a new one, then publish it and report.
@@ -87,6 +88,7 @@ class LeasedBuild:
             embed=lambda passages: embedders.embed_passages(passages, lease), embedder=lease,
             documents_sealed=hooks.documents_sealed, yield_to_manual_priority=hooks.yield_to_manual_priority,
             residency_decision=decision, quarantined_files=len(acquired.quarantined))
+        self._unfinished = built.pop('unfinished')
         return built, lease
 
     def _lease(self, models: ExitStack):
@@ -153,7 +155,8 @@ class LeasedBuild:
         with closing(connections.open_db(target, encryption_key=request.target_encryption_key)) as conn:
             first_indexing.finish_initial_indexing(
                 conn, workspace, request.approvals[workspace.workspace_id], now=now, validate=validate, result=result,
-                start=start, embed=lambda passages: embedders.embed_passages(passages, lease))
+                start=start, embed=lambda passages: embedders.embed_passages(passages, lease),
+                progress=self._unfinished)
         if not result.get('publication_incomplete'):
             finish_publication(start.basis, result['outcomes'], self._plan.unavailable)
 
