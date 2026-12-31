@@ -1,11 +1,10 @@
-"""The decoder profile's Windows objects and exact read/execute access entries."""
+"""The read/execute entry that lets the sandboxed document reader open a folder Daecore prepared for it."""
 from __future__ import annotations
 
-import ctypes
 import os
 import stat
 from contextlib import contextmanager
-from ctypes import wintypes
+from dataclasses import dataclass
 from pathlib import Path
 
 from daecore.private_files import control_directory
@@ -14,44 +13,27 @@ from daecore.private_files import control_directory
 READ_EXECUTE = 0x1200A9
 
 
-def profile_exists(name, sid):
-    import winreg
+@dataclass(frozen=True)
+class Target:
+    """A folder the reader may open: its private copy, or the versioned base interpreter."""
 
-    key = r'Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings'
-    try:
-        handle = winreg.OpenKey(winreg.HKEY_CURRENT_USER, key + '\\' + sid)
-    except FileNotFoundError:
+    path: Path
+    identity: list[int]
+    interpreter: bool = False
+
+
+def _real(info):
+    """A folder or a file itself, and not a link to one."""
+    if not info.st_ino or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
         return False
-    with handle:
-        try:
-            actual = winreg.QueryValueEx(handle, 'Moniker')[0]
-        except FileNotFoundError as error:
-            raise OSError('decoder profile registration has no owner name') from error
-    if not isinstance(actual, str) or actual.casefold() != name.casefold():
-        raise OSError('decoder profile SID belongs to another profile')
-    return True
+    return stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)
 
 
-def storage_folder(sid):
-    get_path = ctypes.windll.userenv.GetAppContainerFolderPath
-    get_path.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.LPWSTR)]
-    get_path.restype = ctypes.c_long
-    path = wintypes.LPWSTR()
-    status = get_path(sid, ctypes.byref(path))
-    if status:
-        raise OSError(f'GetAppContainerFolderPath returned {status:#x}')
-    try:
-        return Path(path.value)
-    finally:
-        ctypes.windll.ole32.CoTaskMemFree(ctypes.cast(path, ctypes.c_void_p))
-
-
-def _target(path, *, linked=None):
+def _details(path, *, linked=None):
     info = path.lstat()
-    if (not info.st_ino or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT or
-            not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) and info.st_nlink >= 1)):
+    if not _real(info):
         raise OSError(f'decoder access target is linked or not a regular file or directory: {path}')
-    if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
+    if stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
         if linked is None:
             raise OSError(f'decoder access target is linked: {path}')
         linked.setdefault((info.st_dev, info.st_ino), set()).add(path)
@@ -59,7 +41,7 @@ def _target(path, *, linked=None):
 
 
 def identity(path):
-    info = _target(path)
+    info = _details(path)
     return [info.st_dev, info.st_ino]
 
 
@@ -71,32 +53,36 @@ def descendants(path, *, interpreter=False):
         with os.scandir(folder) as entries:
             for entry in entries:
                 child = Path(entry.path)
-                info = _target(child, linked=linked)
+                info = _details(child, linked=linked)
                 yield child
                 if stat.S_ISDIR(info.st_mode):
                     yield from walk(child)
 
-    if stat.S_ISDIR(_target(path).st_mode):
+    if stat.S_ISDIR(_details(path).st_mode):
         yield from walk(path)
     if linked:
-        from daecore.windows_processes import interpreter_aliases
+        _account_for_links(path, linked)
 
-        # A worker can be only partly installed. Every existing link must have
-        # its original here, and the file's link count must leave no other name.
-        aliases = interpreter_aliases(path)
-        for file_id, names in linked.items():
-            originals = {aliases.get(name, name) for name in names}
-            if len(originals) != 1 or not originals <= names:
-                raise OSError(f'unexpected decoder access link: {min(names)}')
-            for name in names:
-                info = name.lstat()
-                if ((info.st_dev, info.st_ino) != file_id or info.st_nlink != len(names)
-                        or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-                    raise OSError(f'unaccounted decoder access link: {name}')
+
+def _account_for_links(path, linked):
+    """A worker can be only partly installed. Every existing link must have its original here, and the file's link
+    count must leave no other name."""
+    from daecore.windows_processes import interpreter_aliases
+
+    aliases = interpreter_aliases(path)
+    for file_id, names in linked.items():
+        originals = {aliases.get(name, name) for name in names}
+        if len(originals) != 1 or not originals <= names:
+            raise OSError(f'unexpected decoder access link: {min(names)}')
+        for name in names:
+            info = name.lstat()
+            if not _real(info) or (info.st_dev, info.st_ino, info.st_nlink) != (*file_id, len(names)):
+                raise OSError(f'unaccounted decoder access link: {name}')
 
 
 @contextmanager
-def _descriptor(path, expected):
+def permissions(path, expected):
+    """Hold one file or folder, still the expected one, and yield its handle and list of access entries."""
     import ntsecuritycon as nt
     import pywintypes
     import win32con
@@ -116,153 +102,110 @@ def _descriptor(path, expected):
                 acl = descriptor.GetSecurityDescriptorDacl()
                 if acl is None:
                     raise OSError(f'decoder access target has an unrestricted DACL: {path}')
-                yield handle, descriptor, acl
+                yield handle, acl
             finally:
                 handle.Close()
         except pywintypes.error as exc:
             raise OSError(f'Windows refused decoder access on {path}: {exc}') from exc
 
 
-def apply_entry(path, expected, sid_text, *, remove=False, fresh=False, interpreter=False):
-    """Reconcile an inheritable read/execute entry on a private decoder or versioned base tree."""
-    import ntsecuritycon as nt
+def entries_of(acl, sid):
+    """Each access entry for one account: its position, its type and flags, and its rights."""
+    listed = (acl.GetAce(index) for index in range(acl.GetAceCount()))
+    return [(index, header, rights) for index, (header, rights, *rest) in enumerate(listed) if rest[-1] == sid]
+
+
+def grant(target, sid_text):
+    """Let the profile read and run everything in a folder. An entry that is already there stays."""
+    _reconcile(target, sid_text, granted=True)
+
+
+def revoke(target, sid_text):
+    """Take the profile's entry off a folder, if it has one."""
+    _reconcile(target, sid_text, granted=False)
+
+
+def check_untouched(target, sid_text):
+    """Refuse a folder that cannot take the entry, or that already knows the profile."""
     import win32security as security
 
     sid = security.ConvertStringSidToSid(sid_text)
-    mask = READ_EXECUTE
-    flags = nt.OBJECT_INHERIT_ACE | nt.CONTAINER_INHERIT_ACE
-    with _descriptor(path, expected) as (handle, _, acl):
-        matching = []
-        for i in range(acl.GetAceCount()):
-            header, rights, *rest = acl.GetAce(i)
-            if rest[-1] != sid:
-                continue
-            if header != (security.ACCESS_ALLOWED_ACE_TYPE, flags) or rights != mask or fresh:
-                raise OSError(f'decoder profile has an unexpected or pre-existing access entry on {path}')
-            matching.append(i)
-        if len(matching) > 1:
-            raise OSError(f'duplicate decoder access entries on {path}')
-        def propagated():
-            complete = True
-            for child in descendants(path, interpreter=interpreter):
-                child_sd = security.GetNamedSecurityInfo(str(child), security.SE_FILE_OBJECT,
-                                                         security.DACL_SECURITY_INFORMATION)
-                child_acl = child_sd.GetSecurityDescriptorDacl()
-                if child_acl is None:
-                    raise OSError(f'unrestricted reader target: {child}')
-                owned = [ace for i in range(child_acl.GetAceCount()) if (ace := child_acl.GetAce(i))[-1] == sid]
-                if any(ace[0][0] != security.ACCESS_ALLOWED_ACE_TYPE
-                       or not ace[0][1] & security.INHERITED_ACE or ace[1] != mask for ace in owned):
-                    raise OSError(f'unexpected decoder access below grant: {child}')
-                if fresh and owned:
-                    raise OSError(f'pre-existing decoder access below grant: {child}')
-                if bool(owned) != (not remove):
-                    if not fresh and child_sd.GetSecurityDescriptorControl()[0] & security.SE_DACL_PROTECTED:
-                        raise OSError(f'reader target has independent access permissions: {child}')
-                    complete = False
-            return complete
+    with permissions(target.path, target.identity) as (_, acl):
+        if entries_of(acl, sid):
+            raise OSError(f'decoder profile has an unexpected or pre-existing access entry on {target.path}')
+        for child in descendants(target.path, interpreter=target.interpreter):
+            if _inherited(child, sid)[0]:
+                raise OSError(f'pre-existing decoder access below grant: {child}')
 
-        complete = propagated()
-        if fresh or (bool(matching) == (not remove) and complete):
+
+def _reconcile(target, sid_text, *, granted):
+    import win32security as security
+
+    sid = security.ConvertStringSidToSid(sid_text)
+    with permissions(target.path, target.identity) as (handle, acl):
+        index = _own_entry(target.path, acl, sid)
+        # Look below before any change, so a name that cannot follow is refused first.
+        complete, held = _follows(target, sid, granted), index is not None
+        if held != granted:
+            _add_entry(acl, sid) if granted else acl.DeleteAce(index)
+        elif complete:
             return
-        if remove and matching:
-            acl.DeleteAce(matching[0])
-        elif not remove and not matching:
-            acl.SetEntriesInAcl([dict(AccessPermissions=mask, AccessMode=security.GRANT_ACCESS, Inheritance=flags,
-                                      Trustee=dict(TrusteeForm=security.TRUSTEE_IS_SID,
-                                                   TrusteeType=security.TRUSTEE_IS_UNKNOWN, Identifier=sid))])
         security.SetSecurityInfo(handle, security.SE_FILE_OBJECT, security.DACL_SECURITY_INFORMATION,
                                  None, None, acl, None)
-        if not propagated():
-            raise OSError(f'Windows did not propagate decoder access on {path}')
+        if not _follows(target, sid, granted):
+            raise OSError(f'Windows did not propagate decoder access on {target.path}')
 
 
-def restrict_storage(path, expected, sid_text):
-    """The profile owns AC. Remove its grant there and any explicit grants below it."""
+def _add_entry(acl, sid):
     import win32security as security
 
-    sid = security.ConvertStringSidToSid(sid_text)
-    for _ in descendants(path):
-        pass
-
-    def restrict(item, item_id):
-        with _descriptor(item, item_id) as (handle, _, acl):
-            indices = []
-            for i in range(acl.GetAceCount()):
-                header, _, *trustee = acl.GetAce(i)
-                if trustee[-1] != sid or header[0] == security.ACCESS_DENIED_ACE_TYPE:
-                    continue
-                if header[0] != security.ACCESS_ALLOWED_ACE_TYPE:
-                    raise OSError(f'unknown decoder storage permission on {item}')
-                indices.append(i)
-            if indices:
-                protect = item == path or any(acl.GetAce(i)[0][1] & security.INHERITED_ACE for i in indices)
-                for i in reversed(indices):
-                    acl.DeleteAce(i)
-                flags = security.DACL_SECURITY_INFORMATION
-                if protect:
-                    flags |= security.PROTECTED_DACL_SECURITY_INFORMATION
-                security.SetSecurityInfo(handle, security.SE_FILE_OBJECT, flags, None, None, acl, None)
-                after = security.GetSecurityInfo(handle, security.SE_FILE_OBJECT,
-                                                 security.DACL_SECURITY_INFORMATION).GetSecurityDescriptorDacl()
-                if after is None or any(after.GetAce(i)[-1] == sid
-                                        and after.GetAce(i)[0][0] != security.ACCESS_DENIED_ACE_TYPE
-                                        for i in range(after.GetAceCount())):
-                    raise OSError(f'decoder still has access to profile storage: {item}')
-        if item.is_dir():
-            for child in item.iterdir():
-                restrict(child, identity(child))
-
-    restrict(path, expected)
+    acl.SetEntriesInAcl([dict(AccessPermissions=READ_EXECUTE, AccessMode=security.GRANT_ACCESS,
+                              Inheritance=_inheritable(),
+                              Trustee=dict(TrusteeForm=security.TRUSTEE_IS_SID,
+                                           TrusteeType=security.TRUSTEE_IS_UNKNOWN, Identifier=sid))])
 
 
-def restrict_registry(name, sid_text):
-    """Let the profile only read its own registry storage. Preserve the owner's rights for repair and cleanup.
-
-    The container's own access check ignores an entry that denies the container here: a decoder still wrote with
-    one in place (measured on Windows 11, 2026-12-03). So the container's grants give way to a read-only one on the
-    storage key, which no longer inherits from above, and its subkeys keep no grant of their own for it.
-    """
-    import winreg
-
+def _inheritable():
     import ntsecuritycon as nt
-    import pywintypes
+
+    return nt.OBJECT_INHERIT_ACE | nt.CONTAINER_INHERIT_ACE
+
+
+def _own_entry(path, acl, sid):
+    """The position of the one entry Daecore makes on a folder, or None. Any other entry for the profile is refused."""
     import win32security as security
 
-    from daecore.document_extraction.registry_storage import profile_key
+    entries = entries_of(acl, sid)
+    made = (security.ACCESS_ALLOWED_ACE_TYPE, _inheritable()), READ_EXECUTE
+    if any(entry[1:] != made for entry in entries):
+        raise OSError(f'decoder profile has an unexpected or pre-existing access entry on {path}')
+    if len(entries) > 1:
+        raise OSError(f'duplicate decoder access entries on {path}')
+    return entries[0][0] if entries else None
 
-    if not profile_exists(name, sid_text):
-        raise OSError('document reader profile has no registration')
-    sid = security.ConvertStringSidToSid(sid_text)
-    rights = winreg.KEY_READ | nt.WRITE_DAC
-    read_only = ((security.ACCESS_ALLOWED_ACE_TYPE, nt.CONTAINER_INHERIT_ACE), winreg.KEY_READ)
 
-    def restrict(key, top):
-        sd = security.GetSecurityInfo(int(key), security.SE_REGISTRY_KEY, security.DACL_SECURITY_INFORMATION)
-        acl = sd.GetSecurityDescriptorDacl()
-        if acl is None:
-            raise OSError('unrestricted document reader registry storage')
-        entries = [acl.GetAce(i) for i in range(acl.GetAceCount())]
-        mine = [(i, header, mask) for i, (header, mask, *rest) in enumerate(entries) if rest[-1] == sid]
-        # Below the top only explicit entries count: inherited ones follow the top's read-only grant.
-        wanted = [read_only] if top else []
-        held = [(header, mask) for _, header, mask in mine if top or not header[1] & security.INHERITED_ACE]
-        if held != wanted:
-            for index, header, _ in reversed(mine):
-                if top or not header[1] & security.INHERITED_ACE:
-                    acl.DeleteAce(index)
-            flags = security.DACL_SECURITY_INFORMATION
-            if top:
-                acl.AddAccessAllowedAceEx(security.ACL_REVISION_DS, nt.CONTAINER_INHERIT_ACE, winreg.KEY_READ, sid)
-                flags |= security.PROTECTED_DACL_SECURITY_INFORMATION
-            security.SetSecurityInfo(int(key), security.SE_REGISTRY_KEY, flags, None, None, acl, None)
-        for index in range(winreg.QueryInfoKey(key)[0]):
-            # Open the link object itself if one exists. Never follow a link into another profile.
-            with winreg.OpenKey(key, winreg.EnumKey(key, index), 8, rights) as child:
-                restrict(child, False)
+def _follows(target, sid, granted):
+    """Whether everything below the folder has the entry, or has none, as the folder is to be."""
+    complete = True
+    for child in descendants(target.path, interpreter=target.interpreter):
+        held, protected = _inherited(child, sid)
+        if held != granted:
+            if protected:
+                raise OSError(f'reader target has independent access permissions: {child}')
+            complete = False
+    return complete
 
-    try:
-        with profile_key(name, rights) as key:
-            restrict(key, True)
-    except pywintypes.error as exc:
-        raise OSError(f'Windows refused decoder registry protection: {exc}') from exc
+
+def _inherited(child, sid):
+    """Whether a name takes the profile's entry from above, and whether it refuses entries from above."""
+    import win32security as security
+
+    descriptor = security.GetNamedSecurityInfo(str(child), security.SE_FILE_OBJECT, security.DACL_SECURITY_INFORMATION)
+    acl = descriptor.GetSecurityDescriptorDacl()
+    if acl is None:
+        raise OSError(f'unrestricted reader target: {child}')
+    entries = entries_of(acl, sid)
+    taken = security.ACCESS_ALLOWED_ACE_TYPE, True, READ_EXECUTE
+    if any((kind, bool(flags & security.INHERITED_ACE), rights) != taken for _, (kind, flags), rights in entries):
+        raise OSError(f'unexpected decoder access below grant: {child}')
+    return bool(entries), bool(descriptor.GetSecurityDescriptorControl()[0] & security.SE_DACL_PROTECTED)

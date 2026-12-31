@@ -12,6 +12,8 @@ from uuid import uuid4
 
 import pytest
 
+from daecore.document_extraction import windows_launcher
+from daecore.reader_sandbox import access, profile
 from daecore.reader_sandbox import installation as provision
 from daecore.reader_sandbox.private_copy import PrivateCopy
 from daecore.runtime_enrollment import enroll_runtime, prepare_process_names
@@ -101,7 +103,7 @@ def upgrade_windows(owner, *, grant=True):
     storage = profile_storage(sid)
     shutil.rmtree(storage.parent)
     storage.mkdir(parents=True)
-    assert provision.access.identity(storage) != state(owner)['storage']['identity']
+    assert access.identity(storage) != state(owner)['storage']['identity']
     if grant:
         change_entry(storage, '/grant', f'*{sid}:(OI)(CI)(F)')
     (storage / 'Temp').mkdir()
@@ -117,7 +119,7 @@ def test_profile_storage_requires_the_exact_profile_under_packages(installs, tmp
             # Each folder exists, so only the shape check can refuse it.
             wrong.mkdir(parents=True, exist_ok=True)
             with monkeypatch.context() as patch:
-                patch.setattr(provision.access, 'storage_folder', lambda _, wrong=wrong: wrong)
+                patch.setattr(profile, 'storage_folder', lambda _, wrong=wrong: wrong)
                 with pytest.raises(OSError, match='unexpected decoder profile storage path'):
                     owner.select(root, first=True)
             assert state(owner)['storage'] is None
@@ -125,7 +127,7 @@ def test_profile_storage_requires_the_exact_profile_under_packages(installs, tmp
         before, elsewhere = state(owner), tmp_path / 'Packages' / name / 'AC'
         elsewhere.mkdir()
         with monkeypatch.context() as patch, pytest.raises(OSError, match='profile storage was rebound'):
-            patch.setattr(provision.access, 'storage_folder', lambda _: elsewhere)
+            patch.setattr(profile, 'storage_folder', lambda _: elsewhere)
             owner.select(root)
         assert state(owner) == before
 
@@ -198,7 +200,7 @@ def test_selection_repair_rollback_and_retirement(installs):
         owner.select(third)
         assert has_entry(new_base / 'python.exe', sid)
         (first.parent / 'current').write_text(str(first))  # Roll back to the retained reader.
-        provision.profiles.delete_decoder_profile(name)
+        windows_launcher.delete_decoder_profile(name)
         change_entry(private, '/remove:g', '*' + sid)
         assert not has_entry(private, sid)
         assert owner.select(None, full=False) is not None
@@ -231,24 +233,24 @@ def test_interrupted_change_recovers_from_durable_intent(installs, monkeypatch, 
             action = partial(owner.select, root, first=True)
         else:
             action = owner.uninstall
-        original = provision.access.apply_entry
 
-        def interrupt(path, expected, sid, **kwargs):
-            if kwargs.get('fresh'):
-                return original(path, expected, sid, **kwargs)
-            receipt = state(owner)
-            assert receipt['sid'] == sid and root.name in receipt['runtimes']
-            assert receipt['access_mask'] == provision.access.READ_EXECUTE
-            if detaches:
-                assert receipt['runtimes'][root.name]['retiring']
-            if phase == 'uninstall':
-                assert receipt['phase'] == 'removing'
-            if phase != 'detached-uninstall':
-                original(path, expected, sid, **kwargs)
-            raise KeyboardInterrupt('after external change')
+        def interrupted(change):
+            def interrupt(target, sid):
+                receipt = state(owner)
+                assert receipt['sid'] == sid and root.name in receipt['runtimes']
+                assert receipt['access_mask'] == access.READ_EXECUTE
+                if detaches:
+                    assert receipt['runtimes'][root.name]['retiring']
+                if phase == 'uninstall':
+                    assert receipt['phase'] == 'removing'
+                if phase != 'detached-uninstall':
+                    change(target, sid)
+                raise KeyboardInterrupt('after external change')
+            return interrupt
 
         with monkeypatch.context() as patch:
-            patch.setattr(provision.access, 'apply_entry', interrupt)
+            for change in ('grant', 'revoke'):
+                patch.setattr(access, change, interrupted(getattr(access, change)))
             with pytest.raises(KeyboardInterrupt, match='after external change'):
                 action()
         sid = state(owner)['sid']
@@ -327,7 +329,7 @@ def test_update_reuses_a_granted_base_with_new_worker_links(installs):
 def test_only_interpreter_aliases_with_every_link_accounted_for_can_inherit_access(tmp_path, layout):
     from tests._helpers.windows_decoder_profile import has_entry
 
-    sid = provision.profiles.decoder_profile_sid('DaecoreTest.' + uuid4().hex)
+    sid = windows_launcher.decoder_profile_sid('DaecoreTest.' + uuid4().hex)
     root = tmp_path / 'base'
     role = root / 'daecore-check'
     role.mkdir(parents=True)
@@ -342,21 +344,21 @@ def test_only_interpreter_aliases_with_every_link_accounted_for_can_inherit_acce
     elif layout == 'missing_original':
         original.rename(tmp_path / 'outside')
     with pytest.raises(OSError, match='link'):
-        provision.access.apply_entry(root, provision.access.identity(root), sid, interpreter=layout != 'private_tree')
+        access.grant(access.Target(root, access.identity(root), interpreter=layout != 'private_tree'), sid)
     assert not any(has_entry(path, sid) for path in (root, role, alias))
 
 
 def test_signed_interpreter_aliases_allow_grant_and_revoke(tmp_path):
     from tests._helpers.windows_decoder_profile import has_entry
 
-    sid = provision.profiles.decoder_profile_sid('DaecoreTest.' + uuid4().hex)
+    sid = windows_launcher.decoder_profile_sid('DaecoreTest.' + uuid4().hex)
     base = tmp_path / 'base'
     base.mkdir()
     (base / 'python.exe').write_bytes(b'interpreter')
     os.link(base / 'python.exe', base / 'Daecore.exe')
-    for remove in (False, True):
-        provision.access.apply_entry(base, provision.access.identity(base), sid, interpreter=True, remove=remove)
-        assert all(has_entry(path, sid) == (not remove) for path in base.iterdir())
+    for change in (access.grant, access.revoke):
+        change(access.Target(base, access.identity(base), interpreter=True), sid)
+        assert all(has_entry(path, sid) == (change is access.grant) for path in base.iterdir())
 
 
 @pytest.mark.parametrize('damage', ['contents', 'missing_tree'])
@@ -391,7 +393,7 @@ def test_interrupted_tree_publication_rebuilds_from_the_receipt(installs, monkey
 
         def interrupt(source, dest):
             if dest == tree.root:
-                assert state(owner)['runtimes'][root.name]['tree'] == provision.access.identity(source)
+                assert state(owner)['runtimes'][root.name]['tree'] == access.identity(source)
                 raise InterruptedError('before publish')
             return rename(source, dest)
 
@@ -428,7 +430,7 @@ def test_tree_swap_survives_windows_sharing_errors(installs, monkeypatch, perman
             with pytest.raises(PermissionError):
                 owner.select(root)
             assert tree.entry.read_bytes() == original
-            assert state(owner)['runtimes'][root.name]['tree'] == provision.access.identity(tree.root)
+            assert state(owner)['runtimes'][root.name]['tree'] == access.identity(tree.root)
         else:
             assert owner.select(root)
             assert tree.entry.read_bytes() == b'changed'
@@ -535,8 +537,8 @@ def test_a_windows_upgrade_that_recreates_the_profile_folders_needs_no_help(inst
             assert owner.select(root, full=False)
             after = state(owner)
             assert not any(has_entry(path, after['sid']) for path in (storage, storage / 'Temp'))
-            assert after['storage'] == dict(path=before['storage']['path'], identity=provision.access.identity(storage),
-                                            profile_folder=provision.access.identity(storage.parent))
+            assert after['storage'] == dict(path=before['storage']['path'], identity=access.identity(storage),
+                                            profile_folder=access.identity(storage.parent))
             # The level was measured on the folder that is gone.
             assert level.RuntimeLevel(owner.home, root).observed().state == 'moment'
             assert owner.program(root)
@@ -554,26 +556,26 @@ def test_retry_after_registration_disappears_checks_profile_folder_identity(tmp_
     owner.home.mkdir()
     name = 'a' * 32
     sid = 'S-1-15-2-42'
-    monkeypatch.setattr(provision.profiles, 'decoder_profile_sid', lambda _: sid)
-    monkeypatch.setattr(provision.access, 'profile_exists', lambda *_: False)
-    profile = tmp_path / 'Packages' / ('DaecoreTest.' + name)
-    storage = profile / 'AC'
+    monkeypatch.setattr(windows_launcher, 'decoder_profile_sid', lambda _: sid)
+    monkeypatch.setattr(profile.ReaderProfile, 'registered', lambda _: False)
+    folder = tmp_path / 'Packages' / ('DaecoreTest.' + name)
+    storage = folder / 'AC'
     storage.mkdir(parents=True)
     receipt = dict(installation=name, home=str(owner.home), sid=sid, phase='removing', runtimes={}, bases={},
-                   access_mask=provision.access.READ_EXECUTE,
-                   storage=dict(path=str(storage), identity=provision.access.identity(storage),
-                                profile_folder=provision.access.identity(profile)))
+                   access_mask=access.READ_EXECUTE,
+                   storage=dict(path=str(storage), identity=access.identity(storage),
+                                profile_folder=access.identity(folder)))
     ensure_runtime_control_pool(owner.pool, owner.home)
     owner.receipt.write_bytes(json.dumps(receipt).encode())
     if rebound:
-        profile.rename(profile.with_name('original'))
-        profile.mkdir()
+        folder.rename(folder.with_name('original'))
+        folder.mkdir()
         with pytest.raises(OSError, match='rebound'):
             owner.uninstall()
-        assert owner.receipt.exists() and profile.is_dir()
+        assert owner.receipt.exists() and folder.is_dir()
     else:
         owner.uninstall()
-        assert not owner.receipt.exists() and not profile.exists()
+        assert not owner.receipt.exists() and not folder.exists()
 
 
 @pytest.mark.parametrize('operation', ['create_decoder_profile', 'delete_decoder_profile'])
@@ -583,7 +585,7 @@ def test_profile_change_is_recoverable_before_its_call_returns(installs, monkeyp
         removing = operation.startswith('delete')
         if removing:
             owner.select(root, first=True)
-        native = getattr(provision.profiles, operation)
+        native = getattr(windows_launcher, operation)
 
         def interrupt(moniker):
             assert moniker == name and state(owner)['phase'] == ('removing' if removing else 'active')
@@ -592,7 +594,7 @@ def test_profile_change_is_recoverable_before_its_call_returns(installs, monkeyp
             raise InterruptedError('after profile change')
 
         with monkeypatch.context() as patch:
-            patch.setattr(provision.profiles, operation, interrupt)
+            patch.setattr(windows_launcher, operation, interrupt)
             with pytest.raises(InterruptedError, match='after profile change'):
                 if removing:
                     owner.uninstall()
@@ -614,12 +616,12 @@ def test_exact_acl_on_scratch_survives_repeated_repair_and_removal(tmp_path):
     from tests._helpers.windows_decoder_profile import has_entry
 
     # Derivation alone creates no OS profile. This path also exercises ACL handling without registry writes.
-    sid = provision.profiles.decoder_profile_sid('DaecoreTest.' + uuid4().hex)
+    sid = windows_launcher.decoder_profile_sid('DaecoreTest.' + uuid4().hex)
     folder = tmp_path / 'runtime'
     folder.mkdir()
     child = folder / 'reader.py'
     child.write_bytes(b'')
-    identity = provision.access.identity(folder)
+    target = access.Target(folder, access.identity(folder))
 
     def permissions(path):
         descriptor = security.GetNamedSecurityInfo(str(path), security.SE_FILE_OBJECT,
@@ -629,15 +631,15 @@ def test_exact_acl_on_scratch_survives_repeated_repair_and_removal(tmp_path):
 
     before = [permissions(path) for path in (folder, child)]
     try:
-        provision.access.apply_entry(folder, identity, sid, fresh=True)
+        access.check_untouched(target, sid)
         for _ in range(2):
-            provision.access.apply_entry(folder, identity, sid)
+            access.grant(target, sid)
             assert has_entry(child, sid)
         with pytest.raises(OSError, match='pre-existing'):
-            provision.access.apply_entry(folder, identity, sid, fresh=True)
+            access.check_untouched(target, sid)
         assert has_entry(child, sid)
     finally:
-        provision.access.apply_entry(folder, identity, sid, remove=True)
+        access.revoke(target, sid)
     assert not has_entry(child, sid) and not has_entry(folder, sid)
     for (flags, entries), path in zip(before, (folder, child), strict=True):
         after_flags, after_entries = permissions(path)
@@ -652,16 +654,16 @@ def test_private_root_inherits_access_without_site_grants(tmp_path, monkeypatch)
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local'))
     runtime_root, _, site = runtime(tmp_path / 'home', 'first')
     tree = PrivateCopy(runtime_root)
-    with tree.replacement(provision.access.identity(runtime_root), None) as staged:
+    with tree.replacement(access.identity(runtime_root), None) as staged:
         staged.rename(tree.root)
-    sid = provision.profiles.decoder_profile_sid('DaecoreTest.' + uuid4().hex)
-    bound = provision.access.identity(tree.root)
+    sid = windows_launcher.decoder_profile_sid('DaecoreTest.' + uuid4().hex)
+    target = access.Target(tree.root, access.identity(tree.root))
     try:
-        provision.access.apply_entry(tree.root, bound, sid)
+        access.grant(target, sid)
         assert has_entry(tree.entry, sid)
         assert not any(has_entry(p, sid) for p in (site, site / tree.ENTRY, runtime_root))
     finally:
-        provision.access.apply_entry(tree.root, bound, sid, remove=True)
+        access.revoke(target, sid)
     assert not has_entry(tree.entry, sid)
 
 
@@ -703,7 +705,7 @@ def test_orphan_sweep_preserves_live_installation(installs):
         pool.sweep()
         assert orphan.lower() not in pool.profiles()
         assert not windows_decoder_profile.has_entry(pool.base / orphan / 'program',
-                                                     provision.profiles.decoder_profile_sid(orphan))
+                                                     windows_launcher.decoder_profile_sid(orphan))
         assert name.lower() in pool.profiles() and windows_decoder_profile.has_entry(base, state(owner)['sid'])
 
 

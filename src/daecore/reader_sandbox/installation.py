@@ -9,12 +9,12 @@ from pathlib import Path
 
 from daecore import file_probe, runtime_use
 from daecore._atomic_file import publish_bytes
-from daecore.document_extraction import windows_launcher as profiles
 from daecore.file_replace import held_by_another_program
 from daecore.held_lock import acquire_held_lock
 from daecore.private_files import control_directory, read_control_bytes
 from daecore.reader_sandbox import access
 from daecore.reader_sandbox.private_copy import PrivateCopy
+from daecore.reader_sandbox.profile import ReaderProfile
 from daecore.relay_support.runtime_selection import (
     installed_package_root,
     read_runtime_pointer,
@@ -39,19 +39,6 @@ def _move_tree(source, destination, expected):
             if delay is None or not held_by_another_program(exc):
                 raise
             time.sleep(delay)
-
-
-def _sid(name):
-    try:
-        return profiles.decoder_profile_sid(name)
-    except (ImportError, AttributeError) as error:
-        raise OSError('the selected core cannot manage Windows decoder profiles') from error
-
-
-def _check_storage(path, name):
-    if (not path.is_absolute() or '..' in path.parts or path.name.casefold() != 'ac'
-            or path.parent.name.casefold() != name.casefold() or path.parent.parent.name.casefold() != 'packages'):
-        raise OSError('unexpected decoder profile storage path')
 
 
 def _layout(home, runtime):
@@ -83,8 +70,8 @@ class Installation:
         self.pool = runtime_use.runtime_control_directory(self.home)
         self.receipt = self.pool / _RECEIPT
 
-    def _profile_name(self, installation):
-        return self._profile_prefix + installation
+    def _profile(self, state):
+        return ReaderProfile(self._profile_prefix + state['installation'])
 
     @contextmanager
     def _locked(self, *, create=False):
@@ -118,12 +105,12 @@ class Installation:
 
         if (not isinstance(state, dict) or Path(state['home']) != self.home
                 or not re.fullmatch(r'[0-9a-f]{32}', state.get('installation', ''))
-                or state.get('sid') != _sid(self._profile_name(state['installation']))
+                or state.get('sid') != self._profile(state).sid
                 or state.get('access_mask') != access.READ_EXECUTE
                 or state.get('phase') not in {'active', 'removing', 'relocating'}):
             raise OSError('decoder provisioning receipt does not identify this installation')
-        if state['storage'] is not None:
-            _check_storage(Path(state['storage']['path']), self._profile_name(state['installation']))
+        if state['storage'] is not None and not self._profile(state).owns(Path(state['storage']['path'])):
+            raise OSError('unexpected decoder profile storage path')
         for name, record in state['runtimes'].items():
             root = self.home / 'runtime' / name
             if (root.name != name or not runtime_use.is_managed_runtime_location(root)
@@ -157,11 +144,7 @@ class Installation:
 
     @contextmanager
     def _storage(self, state):
-        storage = access.storage_folder(state['sid'])
-        _check_storage(storage, self._profile_name(state['installation']))
-        with control_directory(storage):
-            binding = {'path': str(storage), 'identity': access.identity(storage),
-                       'profile_folder': access.identity(storage.parent)}
+        with self._profile(state).storage() as binding:
             previous = state['storage']
             if previous != binding:
                 if previous is not None and previous['path'] != binding['path']:
@@ -171,7 +154,7 @@ class Installation:
                 self._forget_levels(state)
                 state['storage'] = binding
                 self._save(state)
-            yield storage, binding['identity']
+            yield binding
 
     def _forget_levels(self, state):
         """A level counts only for the storage folder it was measured with."""
@@ -187,7 +170,7 @@ class Installation:
     @staticmethod
     def _revoke(tree, record, sid):
         if tree.present(record['tree']):
-            access.apply_entry(tree.root, record['tree'], sid, remove=True)
+            access.revoke(access.Target(tree.root, record['tree']), sid)
 
     def _manifest_path(self, record):
         return self.pool / ('decoder-tree-' + record['enrollment'] + '.json')
@@ -209,7 +192,7 @@ class Installation:
     def _program(self, base, tree, state, enrollment):
         from daecore.document_extraction.level_probe import ProbeProgram
 
-        return ProbeProgram(base, tree.entry, (tree.root,), self._profile_name(state['installation']),
+        return ProbeProgram(base, tree.entry, (tree.root,), self._profile(state).name,
                             Path(state['storage']['path']), enrollment)
 
     def _finish_tree_swap(self, tree, record, state):
@@ -227,7 +210,7 @@ class Installation:
                 current = None
             if current == record['tree']:
                 if tree.present(prior_id, path=previous):
-                    access.apply_entry(previous, prior_id, state['sid'], remove=True)
+                    access.revoke(access.Target(previous, prior_id), state['sid'])
                     with tree.work() as payload:
                         _move_tree(previous, payload / 'previous', prior_id)
             else:
@@ -278,16 +261,15 @@ class Installation:
             if installation is None or (state is not None and state['installation'] != installation):
                 raise OSError('decoder installation has no matching Daecore home identity')
             if state is None:
-                name = self._profile_name(installation)
-                sid = _sid(name)
-                if access.profile_exists(name, sid):
+                profile = self._profile(dict(installation=installation))
+                if profile.registered():
                     raise OSError('new decoder profile name already exists')
-                state = dict(installation=installation, home=str(self.home), sid=sid, phase='active',
+                state = dict(installation=installation, home=str(self.home), sid=profile.sid, phase='active',
                              access_mask=access.READ_EXECUTE, storage=None, runtimes={}, bases={})
             if state['phase'] != 'active':
                 raise OSError('decoder profile removal is pending')
             before = json.dumps(state, sort_keys=True)
-            name, sid = self._profile_name(state['installation']), state['sid']
+            profile, sid = self._profile(state), state['sid']
             prior = state['runtimes'].get(runtime.name)
             if prior and (prior['enrollment'] != enrollment or prior['identity'] != runtime_id
                           or prior['base'] != str(base)):
@@ -299,8 +281,9 @@ class Installation:
             record.pop('retiring', None)
             state['runtimes'][runtime.name] = record
             base_id = access.identity(base)
+            interpreter = access.Target(base, base_id, interpreter=True)
             if str(base) not in state['bases']:
-                access.apply_entry(base, base_id, sid, fresh=True, interpreter=True)
+                access.check_untouched(interpreter, sid)
                 state['bases'][str(base)] = base_id
             elif state['bases'][str(base)] != base_id:
                 raise OSError('decoder base interpreter was rebound')
@@ -321,7 +304,7 @@ class Installation:
                     if len(metadata) > _MANIFEST_BYTES:
                         raise OSError('private decoder manifest exceeds its read bound')
                     publish_bytes(manifest_path, metadata)
-            if not access.profile_exists(name, sid):
+            if not profile.registered():
                 if state['storage'] is not None:
                     previous = Path(state['storage']['path'])
                     if previous.parent.exists():
@@ -331,12 +314,11 @@ class Installation:
                         state['storage'] = None
                         self._save(state)
                 # The OS can name the storage directory only after creating the profile.
-                profiles.create_decoder_profile(name)
-            with self._storage(state) as (storage, object_id):
-                access.restrict_storage(storage, object_id, sid)
-            access.restrict_registry(name, sid)
-            access.apply_entry(base, base_id, sid, interpreter=True)
-            access.apply_entry(tree.root, record['tree'], sid)
+                profile.create()
+            with self._storage(state) as storage:
+                profile.close_storage(storage)
+            access.grant(interpreter, sid)
+            access.grant(access.Target(tree.root, record['tree']), sid)
             return self._program(base_exe, tree, state, enrollment)
 
     def retiring(self, runtime, destination):
@@ -363,8 +345,8 @@ class Installation:
             self._manifest_path(prior).unlink(missing_ok=True)
             del state['runtimes'][runtime.name]
             if all(item['base'] != prior['base'] for item in state['runtimes'].values()):
-                access.apply_entry(Path(prior['base']), state['bases'][prior['base']], state['sid'],
-                                   remove=True, interpreter=True)
+                access.revoke(access.Target(Path(prior['base']), state['bases'][prior['base']], interpreter=True),
+                              state['sid'])
                 del state['bases'][prior['base']]
             self._save(state)
 
@@ -412,9 +394,9 @@ class Installation:
                     RuntimeLevel(self.home, runtime).discard()
             self._manifest_path(record).unlink(missing_ok=True)
         for base, identity in state['bases'].items():
-            access.apply_entry(Path(base), identity, state['sid'], remove=True, interpreter=True)
-        name, sid = self._profile_name(state['installation']), state['sid']
-        if access.profile_exists(name, sid):
+            access.revoke(access.Target(Path(base), identity, interpreter=True), state['sid'])
+        profile = self._profile(state)
+        if profile.registered():
             try:
                 with self._storage(state):
                     pass  # Release directory handles before Windows deletes the profile.
@@ -424,9 +406,7 @@ class Installation:
                 folder = Path(state['storage']['path']).parent
                 if folder.exists() and access.identity(folder) != state['storage']['profile_folder']:
                     raise OSError('decoder profile folder was rebound') from None
-            profiles.delete_decoder_profile(name)
-        if access.profile_exists(name, sid):
-            raise OSError('decoder profile removal is incomplete')
+            profile.delete()
         if state['storage'] is not None:
             folder = Path(state['storage']['path']).parent
             try:

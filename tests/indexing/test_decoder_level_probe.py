@@ -21,13 +21,13 @@ from tests.indexing.test_windows_decoder_launcher import runtime as runtime
 def test_real_level_with_paired_controls(tmp_path, request):
     if sys.platform == 'win32':
         from daecore.document_extraction import windows_launcher
-        from daecore.reader_sandbox import access
+        from daecore.reader_sandbox import access, profile
 
         name, base, entry, site = request.getfixturevalue('runtime')
         sid = windows_launcher.decoder_profile_sid(name)
-        storage = access.storage_folder(sid)
-        access.restrict_storage(storage, access.identity(storage), sid)
-        access.restrict_registry(name, sid)
+        storage = profile.storage_folder(sid)
+        profile.restrict_folder(storage, access.identity(storage), sid)
+        profile.restrict_registry(name, sid)
         program = level_probe.ProbeProgram(base, entry, (site,), name, storage)
     elif sys.platform in ('linux', 'darwin'):
         import daecore_core
