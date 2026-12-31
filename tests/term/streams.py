@@ -13,6 +13,7 @@ boundary, verb shape tests) exercises the same three capability points:
 from __future__ import annotations
 
 import io
+import sys
 
 
 class ColorTTY(io.StringIO):
@@ -20,6 +21,27 @@ class ColorTTY(io.StringIO):
 
     def isatty(self) -> bool:
         return True
+
+
+class _SameTerminal(ColorTTY):
+    """Another stream that writes to ``terminal``."""
+
+    def __init__(self, terminal: ColorTTY) -> None:
+        super().__init__()
+        self._terminal = terminal
+
+    def write(self, text: str) -> int:
+        return self._terminal.write(text)
+
+
+def one_terminal(monkeypatch) -> ColorTTY:
+    """Make stdout and stderr two streams of one animated terminal, as they are for a person. Returns its screen."""
+    screen = ColorTTY()
+    for name, value in (('FORCE_COLOR', '1'), ('NO_COLOR', ''), ('COLUMNS', '100')):
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(sys, 'stdout', screen)
+    monkeypatch.setattr(sys, 'stderr', _SameTerminal(screen))
+    return screen
 
 
 class PlainTTY(io.StringIO):

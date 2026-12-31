@@ -74,15 +74,9 @@ def serving_vectors_compatible(serving, contract: BuildSemanticContract, *, for_
 
 
 def _erasure_admitted_batches(root_config: Config, store, batches):
-    """Drop records the permanent erasure authority fences from projection.
+    """Drop erased records, so a store that was replaced or put back cannot publish an erased memory again.
 
-    A projection built from an intact canonical store never sees a refusal —
-    completed erasures already deleted their rows — so this seam exists for
-    the state it must make impossible: a canonical store replaced or replayed
-    around the ordinary admission gates must still fail to republish erased
-    memory through the index. An unreadable or rolled-back ledger fails the
-    build rather than serving markers as absent.
-    """
+    A ledger that cannot be read, or an older one put back, fails the build."""
     from daecore.memory.canonical.erasure_ledger import (
         daecore_home_for,
         erasure_admission,
@@ -351,7 +345,8 @@ def open_candidate(
         and serving_can_seed(serving, serving_path, target_encryption_key)
     )
     if seeded:
-        _connections.snapshot_index_copy(serving_path, candidate_path)
+        with term.loading('Copying the index', stream=sys.stderr):
+            _connections.snapshot_index_copy(serving_path, candidate_path)
     return connections.enter_context(
         closing(_connections.open_db(candidate_path, encryption_key=target_encryption_key)),
     ), seeded

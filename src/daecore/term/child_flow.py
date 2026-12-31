@@ -98,11 +98,13 @@ def waiting(label: str, *, stream=None):
         yield _Wait(shown)
 
 
-def loading(label: str, *, flow):
-    """Show the shared loader beside ``label`` in ``flow`` while the body runs.
+def loading(label: str, *, flow=None, stream=None):
+    """Show the shared loader beside ``label`` in ``flow`` while the body runs. Work that several commands share
+    names its ``stream`` instead, and shows in the flow open there.
 
-    It leaves no row: the command reports the outcome, a failure included,
-    so nothing is told twice. Without a flow, as under ``--json``, it shows
-    nothing.
+    It leaves no row: the command reports the outcome, a failure included, so nothing is told twice. Without a
+    flow, as under ``--json`` or in the background service, it shows nothing.
     """
+    if flow is None and stream is not None:
+        flow = _active_lifecycle_flow(stream)
     return nullcontext() if flow is None else flow.showing(label)

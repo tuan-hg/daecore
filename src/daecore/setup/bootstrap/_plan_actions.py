@@ -141,13 +141,12 @@ def apply_refresh(
     refresh_args = argparse.Namespace(full=False, dry_run=False, verbose=False,
                                       workspace_root=None, delta=False, sources=None,
                                       rebuild_global=True)
-    with term.suspend_live_output(stream=sys.stderr):
-        return _safe_call(
-            lambda args: opts.commands.refresh(
-                args, config_override=plan.runtime_config.config, connected=True,
-                workspace_config_overrides=dict(plan.workspace_configs), registry_override=plan.registry,
-            ), refresh_args,
-        )
+    return _safe_call(
+        lambda args: opts.commands.refresh(
+            args, config_override=plan.runtime_config.config, connected=True,
+            workspace_config_overrides=dict(plan.workspace_configs), registry_override=plan.registry,
+        ), refresh_args,
+    )
 
 
 

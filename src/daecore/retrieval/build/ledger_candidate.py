@@ -84,6 +84,7 @@ def build_ledger_candidate(root_config: Config, request: CandidateRequest, *, ca
                                checkpoint=checkpoint)
         files.apply_policies()
         files.settle(embedded)
+        stack.enter_context(term.loading('Saving the index', stream=sys.stderr))
         checkpoint()
         files.account_for_losses()
         files.seal()

@@ -243,7 +243,7 @@ def _index(plan, registry, out) -> dict:
     config, workspace_id = load_config(), plan.entry.workspace_id
     pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
     # As refresh does: Daecore's own update pauses at its next save point, and the build waits for the index.
-    with term.suspend_live_output(stream=out), manual_build_priority('workspace add'):
+    with manual_build_priority('workspace add'):
         return wait_for_manual_build(
             lambda: rebuild_index(config, registry, workspace_id=workspace_id,
                                   workspace_config_overrides={workspace_id: plan.approval},
@@ -283,8 +283,7 @@ def _apply_reattach(plan, flow, out) -> Outcome:
     flow.stage('apply', 'Moving the workspace', detail=plan.new_root)
     try:
         pin_gpu_reserve_mb(load_config().resources.gpu_reserve_mb)
-        with term.suspend_live_output(stream=out):
-            stats = run_reattach(plan, build_corpus=intake.rebuild_registered_workspace)
+        stats = run_reattach(plan, build_corpus=intake.rebuild_registered_workspace)
     except ReattachRefused as exc:
         term.step('fail', 'The move was refused', detail=str(exc), stream=out)
         return Outcome(exit_codes.FAILED, str(exc), {}, 'nothing was moved')

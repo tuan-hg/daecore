@@ -124,10 +124,12 @@ class LeasedBuild:
             for ws, _ in approved:
                 self._approvals[ws.workspace_id].validate(ws.entry)
 
-        switch = ledger_publication.publish_ledger_candidate(
-            self._config, candidate_path=acquired.target, target_encryption_key=request.target_encryption_key, now=now,
-            built=None if acquired.adopted else built['build_id'], approved=approved, precommit_validator=before_switch,
-            after_switch=lambda basis, outcomes: finish_publication(basis, outcomes, plan.unavailable))
+        with term.loading('Checking the index', stream=sys.stderr):
+            switch = ledger_publication.publish_ledger_candidate(
+                self._config, candidate_path=acquired.target, target_encryption_key=request.target_encryption_key, now=now,
+                built=None if acquired.adopted else built['build_id'], approved=approved,
+                precommit_validator=before_switch,
+                after_switch=lambda basis, outcomes: finish_publication(basis, outcomes, plan.unavailable))
         mode = 'workspace' if request.scope else 'full' if request.reuse_inference_artifacts else 'cold'
         result = results.publication_result({**built, **switch}, mode=mode, unavailable_workspaces=plan.unavailable)
         if request.scope is not None:

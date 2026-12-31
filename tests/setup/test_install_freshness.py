@@ -85,6 +85,34 @@ def _passages(config) -> dict[str, list]:
     return found
 
 
+def test_an_index_repair_shows_its_progress_in_the_terminal(corpus, install_commands, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from daecore.setup.bootstrap import _plan_actions
+    from tests._helpers.watching import wait_for
+    from tests.term.shape import redrawn
+    from tests.term.streams import one_terminal
+
+    plan = prepare(corpus)
+    screen = one_terminal(monkeypatch)
+
+    def refresh(_args, **_options):
+        with term.Progress('Indexing files', 2, stream=sys.stderr) as bar:
+            bar.update(1)
+            wait_for(lambda: 'Indexing files...' in '\n'.join(redrawn(screen)), timeout=8)
+        return 0
+
+    try:
+        with term.lifecycle('Setting up', stream=sys.stdout) as flow:
+            flow.stage('apply', 'Indexing workspaces')
+            assert _plan_actions.apply_refresh(plan.refresh, SimpleNamespace(
+                commands=SimpleNamespace(refresh=refresh))) == 0
+            flow.finish('complete')
+    finally:
+        plan.close()
+
+
 def test_a_locked_folder_alone_asks_for_no_repair(locked_index, install_commands):
     project, _config = locked_index
     plan = prepare(project)

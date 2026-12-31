@@ -1,0 +1,1 @@
+Fixed `daecore add` and an index repair in `daecore setup` showing nothing on a terminal while they build the index. Both now name each step and how long it has run, such as copying, saving and checking the index, and so do `daecore refresh` and other commands that build it.
