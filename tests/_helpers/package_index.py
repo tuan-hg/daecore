@@ -46,7 +46,8 @@ def package_index(folder: Path):
         def _answer(self, *, body):
             section, _, name = self.path.strip('/').partition('/')
             if section == 'simple':
-                self._send(200, index.page(name), {'Content-Type': 'text/html'}, body)
+                # uv may use a page again for ten minutes, as it may with PyPI's.
+                self._send(200, index.page(name), {'Content-Type': 'text/html', 'Cache-Control': 'max-age=600'}, body)
                 return
             data = (index.folder / name).read_bytes()
             wanted = re.fullmatch(r'bytes=(\d+)-(\d*)', self.headers.get('Range', '')) if index.sends_parts else None

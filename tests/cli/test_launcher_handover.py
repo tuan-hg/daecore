@@ -9,6 +9,8 @@ from types import SimpleNamespace
 import pytest
 
 import _daecore_entry as entry
+from tests._helpers.package_index import package_index
+from tests._helpers.wheels import minimal_wheel
 
 RUNNING = entry.RuntimeSelection(Path('C:/home/runtime/daecore-1'), True)
 FRESH = entry.RuntimeSelection(None, False)
@@ -62,11 +64,11 @@ def test_the_mcp_command_never_stages():
     assert entry.handover_route('daecore-mcp', ['update'], FRESH) is None
 
 
-@pytest.mark.parametrize(('version', 'tail'), [
-    (None, ['--prerelease', 'disallow', 'daecore']),
-    ('0.3.0', ['daecore==0.3.0']),
+@pytest.mark.parametrize(('version', 'refresh', 'tail'), [
+    (None, ['--refresh-package', 'daecore'], ['--prerelease', 'disallow', 'daecore']),
+    ('0.3.0', [], ['daecore==0.3.0']),
 ])
-def test_staging_runs_from_a_private_folder(tmp_path, monkeypatch, version, tail):
+def test_staging_runs_from_a_private_folder(tmp_path, monkeypatch, version, refresh, tail):
     seen = {}
 
     def run(command, **kwargs):
@@ -77,7 +79,7 @@ def test_staging_runs_from_a_private_folder(tmp_path, monkeypatch, version, tail
     assert entry.stage_release('seed-uv', version, tmp_path) is None
     assert seen['command'] == [
         'seed-uv', 'pip', 'install', '--python', sys.executable, '--no-deps', '--only-binary', 'daecore',
-        '--resolution', 'highest', '--refresh-package', 'daecore', '--target', str(tmp_path / 'release'), *tail,
+        '--resolution', 'highest', *refresh, '--target', str(tmp_path / 'release'), *tail,
     ]
     assert (seen['cwd'] / 'uv.toml').read_text(encoding='utf-8') == ''
     assert seen['cwd'].is_relative_to(tmp_path)
@@ -86,6 +88,38 @@ def test_staging_runs_from_a_private_folder(tmp_path, monkeypatch, version, tail
 def test_staging_reports_why_it_failed(tmp_path, monkeypatch):
     monkeypatch.setattr(entry.subprocess, 'run', lambda *_a, **_k: SimpleNamespace(returncode=2, stderr='no route\n'))
     assert entry.stage_release('seed-uv', None, tmp_path) == 'no route'
+
+
+def test_setup_finds_its_own_version_whichever_index_page_names_it(tmp_path, monkeypatch):
+    """PyPI's servers can disagree for minutes after a release, so one page names it and the next does not."""
+    uv, served, hidden = entry.seed_uv(), tmp_path / 'served', tmp_path / 'hidden'
+    hidden.mkdir()
+    minimal_wheel(served, 'daecore', '1.0.0')
+    monkeypatch.setenv('UV_CACHE_DIR', str(tmp_path / 'cache'))
+
+    def stage(name, version):
+        staging = tmp_path / name
+        staging.mkdir()
+        problem = entry.stage_release(uv, version, staging)
+        assert problem is None, problem
+        assert (staging / 'release' / f'daecore-{version}.dist-info').is_dir()
+
+    with package_index(served) as index:
+        monkeypatch.setenv('UV_DEFAULT_INDEX', index.url)
+        stage('installer', '1.0.0')
+        released = minimal_wheel(served, 'daecore', '2.0.0')
+        stage('only-the-new-page-names-it', '2.0.0')
+        released.rename(hidden / released.name)
+        stage('only-the-page-already-read-names-it', '2.0.0')
+
+
+def test_a_lost_connection_is_not_tried_twice(tmp_path, monkeypatch):
+    calls = []
+    lost = 'error: error sending request for url (https://pypi.org/simple/daecore/)\n'
+    monkeypatch.setattr(entry.subprocess, 'run',
+                        lambda command, **_k: calls.append(command) or SimpleNamespace(returncode=2, stderr=lost))
+    assert entry.stage_release('seed-uv', '0.3.0', tmp_path) == lost.strip()
+    assert len(calls) == 1
 
 
 def _handover_file(path: Path, exit_code: int) -> None:

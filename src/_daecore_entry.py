@@ -2114,6 +2114,9 @@ def stage_release(uv: str, version: str | None, staging: Path) -> str | None:
     settings and uv's index variables still apply. Without a version this asks for the
     newest stable release; the launcher compares no versions, because that release's
     handover decides whether there is anything to do.
+
+    PyPI's servers can disagree for minutes after a release. A named version is therefore
+    looked up first in the page uv already has, which often installed this very command.
     """
     settings = staging / 'settings'
     settings.mkdir()
@@ -2122,17 +2125,21 @@ def stage_release(uv: str, version: str | None, staging: Path) -> str | None:
         '[project]\nname = "daecore-staging"\nversion = "0"\n[tool.uv.workspace]\nmembers = []\n',
         encoding='utf-8',
     )
-    done = subprocess.run(
-        [uv, 'pip', 'install', '--python', sys.executable, '--no-deps', '--only-binary', 'daecore',
-         '--resolution', 'highest', '--refresh-package', 'daecore', '--target', str(staging / 'release'),
-         *(('--prerelease', 'disallow', 'daecore') if version is None else (f'daecore=={version}',))],
-        cwd=settings, env=child_environment(), stdin=subprocess.DEVNULL, capture_output=True, text=True,
-        encoding='utf-8', errors='replace', check=False,
-        **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}),
-    )
-    if done.returncode:
-        return done.stderr.strip() or f'uv exited {done.returncode}'
-    return None
+    ask_again = ('--refresh-package', 'daecore')
+    for refresh in (ask_again,) if version is None else ((), ask_again):
+        done = subprocess.run(
+            [uv, 'pip', 'install', '--python', sys.executable, '--no-deps', '--only-binary', 'daecore',
+             '--resolution', 'highest', *refresh, '--target', str(staging / 'release'),
+             *(('--prerelease', 'disallow', 'daecore') if version is None else (f'daecore=={version}',))],
+            cwd=settings, env=child_environment(), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            encoding='utf-8', errors='replace', check=False,
+            **({'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}),
+        )
+        if not done.returncode:
+            return None
+        if unreachable_server(done.stderr) is not None:
+            break
+    return done.stderr.strip() or f'uv exited {done.returncode}'
 
 
 def console_handoff_kwargs() -> dict:
