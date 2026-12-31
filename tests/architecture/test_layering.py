@@ -82,11 +82,6 @@ LEAF_FOUNDATIONS = {
 # justified by a live edge (the reverse check enforces it); the comment names
 # the load-bearing dependency, not every file.
 ALLOWED: dict[str, set[str]] = {
-    # Serving and installation both activate the selected runtime's measured document reader.
-    "(root):decoder_activation": {"document_extraction"},
-    # Runtime access enrollment journals its grants and operates the native decoder profile.
-    "(root):decoder_installation": {"_atomic_file", "decoder_tree", "document_extraction"},
-    "(root):decoder_tree": {"operation_files"},
     # Shared root helpers that reach managed work are not leaves. Every
     # module-level caller declares the dependency below.
     "(root):corpus_pause": {"_atomic_file"},
@@ -192,6 +187,9 @@ ALLOWED: dict[str, set[str]] = {
     },
     # Event continuity publishes its own bounded assurance provider.
     "observability": {"assurance"},
+    # Setting up the document reader's sandbox journals each grant, publishes the reader's private copy
+    # and operates its Windows profile.
+    "reader_sandbox": {"_atomic_file", "document_extraction", "operation_files"},
     # Read models compose persisted source state; observers never own syncing.
     "status": {"sync", "observability", "request_deadline"},  # One stop covers every memory-health section.
     # operations: resource posture rewrites a refresh that does not fit the

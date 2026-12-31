@@ -210,7 +210,7 @@ class _FencedMove:
         ):
             self.fence.operation_context.require(authority, effect)
         if sys.platform == 'win32':
-            from daecore.decoder_installation import Installation
+            from daecore.reader_sandbox.installation import Installation
 
             Installation(self.plan.source).uninstall(relocating=True)
         self.fence.release_home_local_daemon_lock()

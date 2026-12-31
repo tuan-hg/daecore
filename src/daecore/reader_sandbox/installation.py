@@ -9,12 +9,12 @@ from pathlib import Path
 
 from daecore import file_probe, runtime_use
 from daecore._atomic_file import publish_bytes
-from daecore.decoder_tree import DecoderTree
-from daecore.document_extraction import windows_access as access
 from daecore.document_extraction import windows_launcher as profiles
 from daecore.file_replace import held_by_another_program
 from daecore.held_lock import acquire_held_lock
 from daecore.private_files import control_directory, read_control_bytes
+from daecore.reader_sandbox import access
+from daecore.reader_sandbox.private_copy import PrivateCopy
 from daecore.relay_support.runtime_selection import (
     installed_package_root,
     read_runtime_pointer,
@@ -199,7 +199,7 @@ class Installation:
                 raise OSError('document reader installation is unavailable')
             enrollment, identity, base = _layout(self.home, runtime)
             record = state['runtimes'].get(runtime.name)
-            tree = DecoderTree(runtime)
+            tree = PrivateCopy(runtime)
             if (not record or 'retiring' in record or record['enrollment'] != enrollment or record['identity'] != identity
                     or record['base'] != str(base.parent) or not tree.present(record['tree'])
                     or access.identity(base.parent) != state['bases'][record['base']] or not state['storage']):
@@ -292,7 +292,7 @@ class Installation:
             if prior and (prior['enrollment'] != enrollment or prior['identity'] != runtime_id
                           or prior['base'] != str(base)):
                 raise OSError('decoder runtime enrollment was rebound')
-            tree = DecoderTree(runtime)
+            tree = PrivateCopy(runtime)
             record = prior or dict(enrollment=enrollment, identity=runtime_id, base=str(base), tree=None)
             self._finish_tree_swap(tree, record, state)
             tree.present(record['tree'])
@@ -347,7 +347,7 @@ class Installation:
             prior = state['runtimes'][runtime.name]
             if runtime.parent != self.home / 'runtime' or access.identity(runtime) != prior['identity']:
                 raise OSError('decoder retirement target changed')
-            self._finish_tree_swap(DecoderTree(runtime), prior, state)
+            self._finish_tree_swap(PrivateCopy(runtime), prior, state)
             prior['retiring'] = str(destination)
             self._save(state)
 
@@ -372,7 +372,7 @@ class Installation:
         with control_directory(path):
             if access.identity(path) != record['identity']:
                 raise OSError('decoder removal target was rebound')
-            self._revoke(DecoderTree(path), record, sid)
+            self._revoke(PrivateCopy(path), record, sid)
 
     def uninstall(self, *, relocating=False):
         """Revoke access while the control receipt still exists, even when runtime deletion is deferred."""
@@ -399,11 +399,11 @@ class Installation:
                     pass  # The runtime-prune rename never happened.
                 else:
                     runtime = destination
-            self._finish_tree_swap(DecoderTree(runtime), record, state)
+            self._finish_tree_swap(PrivateCopy(runtime), record, state)
             self._revoke_runtime(runtime, record, state['sid'])
             if state['phase'] == 'relocating' and runtime.parent == self.home / 'runtime':
                 # Copies get different file identities. The selected home will build and measure its own tree.
-                tree = DecoderTree(runtime)
+                tree = PrivateCopy(runtime)
                 with control_directory(runtime):
                     if tree.present(record['tree']):
                         remove_control_tree(tree.root)

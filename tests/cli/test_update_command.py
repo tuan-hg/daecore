@@ -909,9 +909,9 @@ class CmdUpdateFlowTests:
         assert 'Checking the installed version' not in '\n'.join(visible)
 
     def _assert_bare_published_same_version(self, out, offered='1.2.3'):
-        from daecore import decoder_activation
         from daecore.daemon import candidate_checks
         from daecore.daemon.update import ownership as update_ownership
+        from daecore.reader_sandbox import activation as reader_activation
 
         plan = _plan(offered, current='1.2.3')
         active = Path('C:/u/.daecore/runtime/daecore-1.2.3')
@@ -941,7 +941,7 @@ class CmdUpdateFlowTests:
                  return_value=(True, ''),
              ), \
              mock.patch.object(candidate_checks, 'validate_runtime_candidate'), \
-             mock.patch.object(decoder_activation, 'enroll_reader', wraps=decoder_activation.enroll_reader) as enroll, \
+             mock.patch.object(reader_activation, 'enroll_reader', wraps=reader_activation.enroll_reader) as enroll, \
              mock.patch.object(installed_runtime, 'connections_current', return_value=True), \
              mock.patch.object(update_reconcile, 'remaining_reconcile_rules', return_value=[]), \
              mock.patch.object(runtime_change, 'assurance_intent_pending', return_value=False), \

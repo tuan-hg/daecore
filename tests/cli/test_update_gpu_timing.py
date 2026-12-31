@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from daecore import decoder_activation, package_install, paths
+from daecore import package_install, paths
 from daecore.cli.commands.update import command as update
 from daecore.cli.commands.update import hardware as update_hardware
 from daecore.cli.commands.update import installed_runtime
@@ -26,6 +26,7 @@ from daecore.daemon import (
 )
 from daecore.daemon.update import convergence, dispatch, journal, state
 from daecore.inference import accelerator, profile, speed_check
+from daecore.reader_sandbox import activation as reader_activation
 from daecore.runtime_contracts import ONNX_RUNTIME_VERSION
 from tests._helpers.gpu_timing import gpu_timing, simulate_timing_device
 from tests._helpers.runtime_targets import make_runtime_target
@@ -160,7 +161,7 @@ def laptop(tmp_path, monkeypatch):
     monkeypatch.setattr(accelerator, 'ensure_runtime_provider', install)
     monkeypatch.setattr(speed_check, 'stage_models', stage_the_models)
     monkeypatch.setattr(speed_check, 'time_device', measure)
-    monkeypatch.setattr(decoder_activation, 'enroll_reader', lambda _target: nullcontext())
+    monkeypatch.setattr(reader_activation, 'enroll_reader', lambda _target: nullcontext())
     lab.serve = serve
     lab.run = lambda: update.cmd_update(Namespace())
     serve()

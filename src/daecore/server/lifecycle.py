@@ -415,7 +415,7 @@ class ServingContext:
             yield not self._closed and self._frozen_reads is None and epoch == self._read_effect_epoch
 
     def activate_document_reader(self, *, daemon):
-        from daecore.decoder_activation import activate_selected
+        from daecore.reader_sandbox.activation import activate_selected
 
         self._decoder.enter_context(activate_selected(daemon=daemon))
 

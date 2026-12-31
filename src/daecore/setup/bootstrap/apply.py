@@ -78,7 +78,7 @@ class _InstallApplication:
         if problem is not None:
             self.flow.finish('failed', title=UNFINISHED, detail=problem)
             return InstallResult(1, steps=tuple(self.results))
-        from daecore.decoder_activation import enroll_reader
+        from daecore.reader_sandbox.activation import enroll_reader
 
         with enroll_reader():
             self._apply_steps()

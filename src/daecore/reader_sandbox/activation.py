@@ -29,7 +29,7 @@ def _store(stack, root, runtime, *, first):
 
 def _program(store, *, first=False, repair=False):
     if sys.platform == 'win32':
-        from daecore.decoder_installation import Installation
+        from daecore.reader_sandbox.installation import Installation
 
         install = Installation(store.home)
         if first or repair:

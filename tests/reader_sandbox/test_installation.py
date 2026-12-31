@@ -12,8 +12,8 @@ from uuid import uuid4
 
 import pytest
 
-from daecore import decoder_installation as provision
-from daecore.decoder_tree import DecoderTree
+from daecore.reader_sandbox import installation as provision
+from daecore.reader_sandbox.private_copy import PrivateCopy
 from daecore.runtime_enrollment import enroll_runtime, prepare_process_names
 from daecore.runtime_use import RUNTIME_USE_RECORD
 from tests.setup.test_uninstall import fake_home as fake_home
@@ -34,7 +34,7 @@ def runtime(home, name, version='3.14.10'):
     for package in ('daecore', 'pypdfium2', 'pypdfium2_cfg', 'pypdfium2_raw', 'lxml', 'unrelated'):
         (site / package).mkdir(parents=True)
         (site / package / '__init__.py').write_bytes(b'')
-    entry = site / DecoderTree.ENTRY
+    entry = site / PrivateCopy.ENTRY
     entry.parent.mkdir()
     entry.write_bytes(b'# scratch entry\n')
     (root / 'pyvenv.cfg').write_text(f'home = {base}\n', encoding='utf-8')
@@ -180,7 +180,7 @@ def test_selection_repair_rollback_and_retirement(installs):
     with installs() as (owner, name, pool):
         first, base, site = runtime(owner.home, 'first')
         owner.select(first, first=True)
-        private = DecoderTree(first).root
+        private = PrivateCopy(first).root
         sid = state(owner)['sid']
         assert name.lower() in pool.profiles()
         assert not has_entry(profile_storage(sid), sid)
@@ -193,7 +193,7 @@ def test_selection_repair_rollback_and_retirement(installs):
         second, _, site2 = runtime(owner.home, 'second')
         (first.parent / 'current').write_text(str(second))
         assert owner.select(None, full=False) is not None
-        assert has_entry(DecoderTree(second).root / 'lxml', sid) and not has_entry(site2, sid)
+        assert has_entry(PrivateCopy(second).root / 'lxml', sid) and not has_entry(site2, sid)
         third, new_base, _ = runtime(owner.home, 'third', '3.14.11')
         owner.select(third)
         assert has_entry(new_base / 'python.exe', sid)
@@ -257,14 +257,14 @@ def test_interrupted_change_recovers_from_durable_intent(installs, monkeypatch, 
             recovered.select(root)
         elif detaches:
             destination = Path(state(owner)['runtimes'][root.name]['retiring'])
-            assert not root.exists() and DecoderTree(destination).entry.is_file()
+            assert not root.exists() and PrivateCopy(destination).entry.is_file()
             if phase == 'detached-uninstall':
-                assert has_entry(DecoderTree(destination).entry, sid)
+                assert has_entry(PrivateCopy(destination).entry, sid)
                 recovered.uninstall()
                 assert not recovered.receipt.exists()
             else:
                 recovered.retire(root, destination)
-            assert not has_entry(DecoderTree(destination).entry, sid)
+            assert not has_entry(PrivateCopy(destination).entry, sid)
         else:
             recovered.uninstall()
         assert has_entry(base, sid) == (phase == 'grant')
@@ -293,7 +293,7 @@ def test_source_cache_link_has_a_private_copy_and_no_grant(installs):
         cached.write_bytes(b'shared wheel bytes')
         os.link(cached, link)
         owner.select(root, first=True)
-        private = DecoderTree(root).root / 'lxml' / 'linked'
+        private = PrivateCopy(root).root / 'lxml' / 'linked'
         sid = state(owner)['sid']
         assert link.samefile(cached) and not private.samefile(cached)
         assert private.read_bytes() == cached.read_bytes() and private.stat().st_nlink == 1
@@ -365,7 +365,7 @@ def test_start_restores_the_selected_private_tree(installs, damage):
 
     with installs() as (owner, _, _):
         root, _, site = runtime(owner.home, 'first')
-        tree = DecoderTree(root)
+        tree = PrivateCopy(root)
         owner.select(root, first=True)
         if damage == 'missing_tree':
             assert tree.root.resolve(strict=True) == root.resolve(strict=True) / 'decoder'
@@ -377,7 +377,7 @@ def test_start_restores_the_selected_private_tree(installs, damage):
             (tree.root / 'unexpected.dll').write_bytes(b'foreign')
         (root.parent / 'current').write_text(str(root))
         assert owner.select(None, full=False) is not None
-        assert tree.entry.read_bytes() == (site / DecoderTree.ENTRY).read_bytes()
+        assert tree.entry.read_bytes() == (site / PrivateCopy.ENTRY).read_bytes()
         assert not (tree.root / 'unexpected.dll').exists()
         sid = state(owner)['sid']
         assert has_entry(tree.entry, sid) and not has_entry(site, sid)
@@ -386,7 +386,7 @@ def test_start_restores_the_selected_private_tree(installs, damage):
 def test_interrupted_tree_publication_rebuilds_from_the_receipt(installs, monkeypatch):
     with installs() as (owner, _, _):
         root, _, site = runtime(owner.home, 'first')
-        tree = DecoderTree(root)
+        tree = PrivateCopy(root)
         rename = Path.rename
 
         def interrupt(source, dest):
@@ -402,7 +402,7 @@ def test_interrupted_tree_publication_rebuilds_from_the_receipt(installs, monkey
         assert not tree.root.exists()
         (root.parent / 'current').write_text(str(root))
         assert owner.select(None, full=False) is not None
-        assert tree.entry.read_bytes() == (site / DecoderTree.ENTRY).read_bytes()
+        assert tree.entry.read_bytes() == (site / PrivateCopy.ENTRY).read_bytes()
 
 
 @pytest.mark.parametrize('permanent', [False, True])
@@ -410,9 +410,9 @@ def test_tree_swap_survives_windows_sharing_errors(installs, monkeypatch, perman
     with installs() as (owner, _, _):
         root, _, site = runtime(owner.home, 'first')
         owner.select(root, first=True)
-        tree = DecoderTree(root)
+        tree = PrivateCopy(root)
         original = tree.entry.read_bytes()
-        (site / DecoderTree.ENTRY).write_bytes(b'changed')
+        (site / PrivateCopy.ENTRY).write_bytes(b'changed')
         rename = Path.rename
         blocked = set()
 
@@ -439,7 +439,7 @@ def test_failed_reader_rollback_survives_until_the_next_repair(installs, monkeyp
     with installs() as (owner, _, _):
         root, _, site = runtime(owner.home, 'first')
         owner.select(root, first=True)
-        tree = DecoderTree(root)
+        tree = PrivateCopy(root)
         original = tree.entry.read_bytes()
         (site / tree.ENTRY).write_bytes(b'new reader')
         rename = Path.rename
@@ -465,9 +465,9 @@ def test_refused_replacement_rename_leaves_the_published_grant(installs, monkeyp
     with installs() as (owner, _, _):
         root, _, site = runtime(owner.home, 'first')
         owner.select(root, first=True)
-        tree = DecoderTree(root)
+        tree = PrivateCopy(root)
         sid = state(owner)['sid']
-        (site / DecoderTree.ENTRY).write_bytes(b'changed')
+        (site / PrivateCopy.ENTRY).write_bytes(b'changed')
         rename = Path.rename
         def interrupt(path, dest):
             if path == tree.root:
@@ -651,7 +651,7 @@ def test_private_root_inherits_access_without_site_grants(tmp_path, monkeypatch)
 
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local'))
     runtime_root, _, site = runtime(tmp_path / 'home', 'first')
-    tree = DecoderTree(runtime_root)
+    tree = PrivateCopy(runtime_root)
     with tree.replacement(provision.access.identity(runtime_root), None) as staged:
         staged.rename(tree.root)
     sid = provision.profiles.decoder_profile_sid('DaecoreTest.' + uuid4().hex)
@@ -671,7 +671,7 @@ def test_rebound_folder_is_preserved_and_receipt_survives(installs):
     with installs() as (owner, _, _):
         root, _, _ = runtime(owner.home, 'first')
         owner.select(root, first=True)
-        original = DecoderTree(root).root
+        original = PrivateCopy(root).root
         aside = root / 'aside'
         original.rename(aside)
         original.mkdir()
@@ -747,14 +747,14 @@ def test_uninstall_releases_access_before_runtime_disposal(installs, fake_home, 
         receipt = owner.receipt.read_bytes()
         assert cmd_uninstall(args) == exit_codes.OK
         assert owner.receipt.read_bytes() == receipt and name.lower() in pool.profiles()
-        assert has_entry(base, sid) and has_entry(DecoderTree(root).entry, sid)
+        assert has_entry(base, sid) and has_entry(PrivateCopy(root).entry, sid)
         args.dry_run = False
         assert cmd_uninstall(args) == finished
         assert name.lower() not in pool.profiles() and not owner.receipt.exists()
         assert not has_entry(base, sid)
         assert root.exists() == deferred
         if deferred:
-            assert not has_entry(site / 'pypdfium2', sid) and not has_entry(DecoderTree(root).entry, sid)
+            assert not has_entry(site / 'pypdfium2', sid) and not has_entry(PrivateCopy(root).entry, sid)
 
 
 def test_provisioned_reader_grants_decode_and_storage_denies(installs, tmp_path_factory, monkeypatch):
@@ -784,9 +784,9 @@ def test_provisioned_reader_grants_decode_and_storage_denies(installs, tmp_path_
         if not service.samefile(base / 'python.exe'):
             assert (base / 'daecore-check' / 'python3.dll').samefile(base / 'python3.dll')
         entry = site / 'daecore' / 'document_extraction' / 'entry.py'
-        from daecore.decoder_activation import activate_selected
         from daecore.document_extraction import extract_document
         from daecore.file_hash import sha256_file
+        from daecore.reader_sandbox.activation import activate_selected
 
         (root.parent / 'current').write_text(str(root))
         assert document_reader.probe(root, vars(extracted_documents))['level'] == 'moment'
@@ -806,7 +806,7 @@ def test_provisioned_reader_grants_decode_and_storage_denies(installs, tmp_path_
             'level': 'held', 'protections': dict.fromkeys(document_reader.PROTECTIONS, 'denied'),
             'formats': dict.fromkeys(('pdf', 'docx', 'pptx', 'html'), True),
         }
-        tree = DecoderTree(root)
+        tree = PrivateCopy(root)
         layout = name, base / 'python.exe', entry, site
         replies = {}
         for confined in (False, True):

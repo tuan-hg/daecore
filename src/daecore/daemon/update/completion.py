@@ -40,7 +40,7 @@ def _cleanup_committed(journal: update_journal.Journal):
         except OSError as exc:
             notes.append(f'runtime outcome could not be published: {exc}')
         if state['decision'] == 'rollback' and old is not None:
-            from daecore.decoder_activation import enroll_reader
+            from daecore.reader_sandbox.activation import enroll_reader
 
             with enroll_reader(old, warn=update_progress.warn):
                 pass

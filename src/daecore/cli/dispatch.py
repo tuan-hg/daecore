@@ -386,7 +386,7 @@ def _dispatch_parsed(args) -> int:
                            (args.cmd == 'sync' and not args.sync_action and args.sync_mode != 'off') or
                            (args.cmd == 'memory' and args.memory_cmd in {'import', 'restore'}))
         if reads_documents and not getattr(args, 'dry_run', False):
-            from daecore.decoder_activation import activate_selected
+            from daecore.reader_sandbox.activation import activate_selected
 
             with activate_selected(daemon=False):
                 result = handler(args)

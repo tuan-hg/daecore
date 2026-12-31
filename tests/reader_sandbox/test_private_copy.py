@@ -12,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from daecore import decoder_tree
-from daecore.decoder_tree import DecoderTree
 from daecore.document_formats import READER_PACKAGES
+from daecore.reader_sandbox import private_copy
+from daecore.reader_sandbox.private_copy import PrivateCopy
 
 
 def identity(path):
@@ -28,10 +28,10 @@ def installed(tmp_path):
     for name in ('lxml', 'pypdfium2', 'pypdfium2_cfg', 'pypdfium2_raw', 'unrelated'):
         (site / name).mkdir(parents=True)
         (site / name / '__init__.py').write_bytes(name.encode())
-    entry = site / DecoderTree.ENTRY
+    entry = site / PrivateCopy.ENTRY
     entry.parent.mkdir(parents=True)
     entry.write_bytes(b'# first\n')
-    return DecoderTree(runtime), site
+    return PrivateCopy(runtime), site
 
 
 def publish(tree):
@@ -48,8 +48,8 @@ def test_private_copy_is_content_checked_exact_and_idempotent(tmp_path):
     cache.mkdir()
     (cache / 'unused.pyc').write_bytes(b'cache')
     bound = publish(tree)
-    assert tree.entry.read_bytes() == (site / DecoderTree.ENTRY).read_bytes()
-    assert not tree.entry.samefile(site / DecoderTree.ENTRY)
+    assert tree.entry.read_bytes() == (site / PrivateCopy.ENTRY).read_bytes()
+    assert not tree.entry.samefile(site / PrivateCopy.ENTRY)
     assert not (tree.root / 'unrelated').exists() and not (tree.root / 'lxml' / '__pycache__').exists()
     assert not (tree.root / 'cryptography').exists() and not (tree.root / '_cffi_backend.cp314-win_amd64.pyd').exists()
     with tree.replacement(identity(tree.runtime), bound) as stage:
@@ -59,7 +59,7 @@ def test_private_copy_is_content_checked_exact_and_idempotent(tmp_path):
     os.utime(tree.entry, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
     (tree.root / 'surprise.dll').write_bytes(b'stale')
     with tree.replacement(identity(tree.runtime), bound) as stage:
-        assert (stage / DecoderTree.ENTRY).read_bytes() == b'# first\n'
+        assert (stage / PrivateCopy.ENTRY).read_bytes() == b'# first\n'
         assert not (stage / 'surprise.dll').exists()
         assert tree.entry.read_bytes() == b'# other\n'  # The old name survives until the replacement is complete.
 
@@ -82,7 +82,7 @@ def test_start_checks_metadata_without_opening_package_contents(tmp_path, monkey
     bound = publish(tree)
     manifest = tree.manifest()
     with monkeypatch.context() as guard:
-        guard.setattr(decoder_tree, 'open_checked_regular', lambda *_: pytest.fail('startup read file contents'))
+        guard.setattr(private_copy, 'open_checked_regular', lambda *_: pytest.fail('startup read file contents'))
         with tree.replacement(identity(tree.runtime), bound, manifest=manifest) as stage:
             assert stage is None
     # A different file object with the same size and write times still invalidates the manifest.
@@ -133,13 +133,13 @@ def test_hardlink_in_private_tree_refuses_before_replacement(tmp_path):
 @pytest.fixture
 def watch_opens(monkeypatch):
     """Call back with each opened file, and whether the checked read on the calling thread opened it."""
-    real = decoder_tree.open_checked_regular
+    real = private_copy.open_checked_regular
 
     def install(callback):
         def opened(path):
             callback(path, threading.current_thread() is threading.main_thread())
             return real(path)
-        monkeypatch.setattr(decoder_tree, 'open_checked_regular', opened)
+        monkeypatch.setattr(private_copy, 'open_checked_regular', opened)
     return install
 
 
@@ -176,7 +176,7 @@ def test_a_file_that_cannot_be_opened_early_is_still_copied(tmp_path, watch_open
 
     watch_opens(refused)
     publish(tree)
-    assert tree.entry.read_bytes() == (site / DecoderTree.ENTRY).read_bytes()
+    assert tree.entry.read_bytes() == (site / PrivateCopy.ENTRY).read_bytes()
 
 
 @pytest.mark.parametrize('copied', [False, True], ids=['installed-file', 'private-copy'])
@@ -211,7 +211,7 @@ def test_an_unsafe_installed_reader_is_never_copied(tmp_path, damage, refusal):
     tree, site = installed(tmp_path)
     package = site / 'lxml'
     if damage == 'entry missing':
-        (site / DecoderTree.ENTRY).unlink()
+        (site / PrivateCopy.ENTRY).unlink()
     else:
         shutil.rmtree(package)
     if damage == 'junction':
@@ -261,7 +261,7 @@ def test_real_reader_tree_copy_size_and_time(tmp_path, reader_cache, cache_links
         os.link(program / 'document_extraction' / 'entry.py', tmp_path / 'link-control')
     shutil.copytree(cache, site, copy_function=copy)
     shutil.copytree(program, site / 'daecore', copy_function=copy, ignore=shutil.ignore_patterns('probe.py'))
-    tree = DecoderTree(root)
+    tree = PrivateCopy(root)
     assert (site / tree.ENTRY).samefile(program / 'document_extraction' / 'entry.py') == cache_links
     start = time.perf_counter()
     publish(tree)

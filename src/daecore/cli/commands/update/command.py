@@ -116,7 +116,7 @@ def _begin(needs: UpdateNeeds, screen: UpdateScreen) -> term.LifecycleFlow:
 
 def _keep_runtime(needs: UpdateNeeds, lock, screen: UpdateScreen, *, timed: bool) -> int:
     """Nothing to install: bring back in step what fell behind, or say that nothing did."""
-    from daecore.decoder_activation import enroll_reader
+    from daecore.reader_sandbox.activation import enroll_reader
 
     installed = needs.installed
     if installed.runtime and not installed.data_pending:

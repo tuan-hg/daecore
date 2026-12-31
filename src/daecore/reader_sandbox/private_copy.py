@@ -104,7 +104,7 @@ def _copied_to(destination):
 def _installed_inventory(site, describe=_hashed):
     inventory = _inventory(site, describe, source=True)
     if (not all(Path(name) in inventory for name in _required_packages())
-            or inventory.get(DecoderTree.ENTRY) is None):
+            or inventory.get(PrivateCopy.ENTRY) is None):
         raise OSError('decoder entry or required reader package is missing')
     return inventory
 
@@ -125,7 +125,7 @@ def _open_ahead(root, *, source=False):
             pass
 
 
-class DecoderTree:
+class PrivateCopy:
     ENTRY = Path('daecore/document_extraction/entry.py')
 
     def __init__(self, runtime):

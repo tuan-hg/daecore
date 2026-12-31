@@ -93,7 +93,7 @@ class RemovalExecution:
     def _remove_document_reader(self) -> bool:
         if os.name != 'nt' or self.dry_run:
             return True
-        from daecore.decoder_installation import Installation
+        from daecore.reader_sandbox.installation import Installation
 
         self.starting('Removing the document reader')
         try:

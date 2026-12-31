@@ -68,7 +68,7 @@ def open_session(tmp_path, spawn):
 def supply_program(monkeypatch, select):
     """Supply the platform enrollment's outcome without registering a profile or entering an OS sandbox."""
     if sys.platform == 'win32':
-        from daecore.decoder_installation import Installation
+        from daecore.reader_sandbox.installation import Installation
 
         monkeypatch.setattr(Installation, 'select', lambda self, root, *, first, full: select(root, first, not full))
         monkeypatch.setattr(Installation, 'program', lambda self, root: select(root, False, False))

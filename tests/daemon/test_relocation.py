@@ -691,7 +691,7 @@ def test_fenced_relocation_moves_active_home_and_clears_barrier(
     reports = []
     decoder_releases = []
     if os.name == 'nt':
-        from daecore.decoder_installation import Installation
+        from daecore.reader_sandbox.installation import Installation
 
         remove = Installation.uninstall
         def release(installation, **kwargs):

@@ -17,7 +17,6 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import (
-    decoder_activation,
     exit_codes,
     package_build,
     package_install,
@@ -42,6 +41,7 @@ from daecore.daemon.maintenance import events
 from daecore.daemon.update import dispatch, journal
 from daecore.daemon.update import state as update_state
 from daecore.inference import accelerator, hardware, profile
+from daecore.reader_sandbox import activation as reader_activation
 from tests._helpers.execution_profile import write_execution_profile
 from tests._helpers.gpu_timing import gpu_timing, simulate_timing_device
 from tests._helpers.runtime_targets import make_runtime_target
@@ -150,7 +150,7 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime_change, 'assurance_intent_pending', lambda: False)
     monkeypatch.setattr(runtime_change, 'reconcile_assurance_intents', lambda: None)
     monkeypatch.setattr(events, 'emit_maintenance_event', lambda **event: daecore.events.append(event))
-    monkeypatch.setattr(decoder_activation, 'enroll_reader',
+    monkeypatch.setattr(reader_activation, 'enroll_reader',
                         lambda target: daecore.enrolled.append(target) or contextlib.nullcontext())
     yield daecore
     profile.invalidate_cache()

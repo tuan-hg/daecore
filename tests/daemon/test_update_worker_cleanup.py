@@ -15,8 +15,8 @@ import _daecore_entry
 from daecore import relay_payload, runtime_enrollment
 from daecore.daemon import runtime
 from daecore.daemon.update import convergence, transaction
-from daecore.document_extraction import windows_access
 from daecore.operations.errors import OperationAuthorityError
+from daecore.reader_sandbox import access
 from daecore.relay_support import windows_images
 from daecore.subprocesses import no_window_kwargs
 from tests._helpers.relay_install import bundled_runtime
@@ -24,8 +24,8 @@ from tests._helpers.runtime_targets import site_packages
 from tests.daemon.test_process_names import _copy_windows_python
 from tests.daemon.test_update_transaction import installation as installation
 from tests.filesystem._native import checker_program
-from tests.setup.test_decoder_provision import installs as installs
-from tests.setup.test_decoder_provision import runtime as reader_runtime
+from tests.reader_sandbox.test_installation import installs as installs
+from tests.reader_sandbox.test_installation import runtime as reader_runtime
 
 pytestmark = pytest.mark.skipif(sys.platform != 'win32', reason='managed Windows interpreter images')
 
@@ -74,7 +74,7 @@ def _check_interpreter(base):
     result = subprocess.run([selected, '-I', '-S', '-c', "print('ready')"], capture_output=True,
                             text=True, timeout=15, **no_window_kwargs())
     assert result.returncode == 0 and result.stdout.strip() == 'ready', result.stderr
-    assert list(windows_access.descendants(base, interpreter=True))
+    assert list(access.descendants(base, interpreter=True))
 
 
 @pytest.mark.parametrize('installation', ['bundled'], indirect=True)
@@ -135,7 +135,7 @@ def test_reader_accepts_the_remaining_images_on_upgrade_and_rollback(installs, r
         folder = _old_folder(base, linked=linked)
         try:
             with pytest.raises(OSError, match='unexpected decoder access link'):
-                list(windows_access.descendants(base, interpreter=True))
+                list(access.descendants(base, interpreter=True))
             # With a linked worker, pythonw loads the same DLLs without running the file being removed.
             image = base / 'python.exe'
             if image.samefile(folder / 'Daecore.exe'):

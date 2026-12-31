@@ -204,7 +204,7 @@ def _release_detached_runtime(home, path, destination, pin):
     from daecore.inference.model.cache import release_retired_runtime_lease
 
     if os.name == 'nt':
-        from daecore.decoder_installation import Installation
+        from daecore.reader_sandbox.installation import Installation
 
         Installation(home).retire(path, destination)
     release_retired_runtime_lease(path, detached=destination, pin=pin)
@@ -282,7 +282,7 @@ def _retire_runtime_group(home, group, *, deadline):
                         or runtime_use.runtime_directory_identity(path) != (device, inode)):
                     raise WorkError('runtime selection or recovery dependencies changed before retirement')
                 if os.name == 'nt':
-                    from daecore.decoder_installation import Installation
+                    from daecore.reader_sandbox.installation import Installation
 
                     Installation(home).retiring(path, destination)
                 path.rename(destination)

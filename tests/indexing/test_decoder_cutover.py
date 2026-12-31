@@ -7,10 +7,10 @@ from threading import Event
 
 import pytest
 
-from daecore import decoder_activation as activation
 from daecore.document_extraction import decode, extract_document, level, session
 from daecore.file_hash import sha256_file
 from daecore.file_read import ReadFailed
+from daecore.reader_sandbox import activation
 from tests._helpers.decoder_program import Program, runtime, supply_program
 
 

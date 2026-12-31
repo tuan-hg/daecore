@@ -42,6 +42,7 @@ PURPOSE_ONLY = (
     'memory/canonical',
     'memory/records',
     'observability',
+    'reader_sandbox',
     'relay_support',
     'retrieval/assurance_provider',
     'sentinel',

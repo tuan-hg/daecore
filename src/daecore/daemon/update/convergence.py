@@ -285,7 +285,7 @@ def converge(config, journal: update_journal.Journal, fence, *, next_phase, held
     next_phase('cutover_to_reopen')
     record = _prepare_profile(journal)
     _prepare_models(config, journal, record)
-    from daecore.decoder_activation import enroll_reader
+    from daecore.reader_sandbox.activation import enroll_reader
 
     # A cold candidate can need documents before the runtime pointer flips. Use its own packages and pin.
     with ExitStack() as reader:
