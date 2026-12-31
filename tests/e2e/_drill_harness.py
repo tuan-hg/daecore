@@ -127,18 +127,13 @@ def control_root(home: Path) -> Path:
 def drill_env(home: Path, *, crash_at: str | None = None, starts_service: bool = False) -> dict[str, str]:
     """A child environment that cannot reach the operator's installation.
 
-    Only the explicit test lease is forwarded. Other `DAECORE_*` values
-    are dropped rather than overridden: one inherited
-    from the developer's shell would silently change what the drill exercises,
-    and could point a child at a real installation. The control plane lives
-    outside `DAECORE_HOME` by design, so it needs its own redirect or a drill
-    would write user-wide state.
+    Of the ``DAECORE_*`` values only the test lease is forwarded: any other one in the developer's shell could change
+    what the drill exercises, or point the child at a real installation. The control plane lives outside
+    ``DAECORE_HOME``, so it is redirected too.
 
-    ``starts_service`` is for a drill that starts a real service in a new home and is not
-    about key custody. A service refuses to provision without a key provider. Windows has
-    its user key store on every machine, but a Linux or macOS machine with no desktop
-    session has none, so there the drill authorizes the machine-derived key, as an admitted
-    test may.
+    ``starts_service`` is for a drill that starts a real service in a new home and is not about key custody. A service
+    refuses to provision without a key provider, and only Windows has one on every machine. Elsewhere the drill
+    authorizes the machine-derived key, as an admitted test may.
     """
     env = {k: v for k, v in os.environ.items() if not k.startswith('DAECORE_')}
     env['DAECORE_TEST_LAUNCH'] = os.environ['DAECORE_TEST_LAUNCH']
@@ -146,6 +141,9 @@ def drill_env(home: Path, *, crash_at: str | None = None, starts_service: bool =
         value for value in (SRC, env.get('PYTHONPATH')) if value
     )
     env['DAECORE_HOME'] = str(home)
+    # The per-test fixture that turns the real credential store off comes too late for a drill that a module or
+    # session fixture starts. On a hosted Mac the first call to the Keychain then never returns.
+    env['PYTHON_KEYRING_BACKEND'] = 'keyring.backends.null.Keyring'
     # Home isolation must include the TCP endpoint: the default port may belong
     # to the operator's live daemon, which this child must never probe or stop.
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
@@ -177,8 +175,10 @@ def run_driver(
     The child is a process entry, so it installs the operation hooks first, as every Daecore process
     does when it starts. ``starts_service`` is passed to :func:`drill_env`.
     """
+    # A driver that hangs prints where each of its threads stopped, instead of only running out of time.
+    watchdog = f'import faulthandler\nfaulthandler.dump_traceback_later({timeout - 5:.0f}, exit=True)\n'
     return subprocess.run(
-        [sys.executable, '-c', PROCESS_START + driver, str(home), *argv],
+        [sys.executable, '-c', watchdog + PROCESS_START + driver, str(home), *argv],
         env=drill_env(home, crash_at=crash_at, starts_service=starts_service),
         capture_output=True,
         text=True,
