@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -19,6 +20,7 @@ from daecore.memory.native_providers import SOURCE_CLAUDE
 from daecore.server.lifecycle import ServingContext, get_context
 from daecore.sync.consent import grant_install_sources
 from tests._helpers.serving_index import config_for_index
+from tests._helpers.two_workspaces import two_workspace_service
 
 
 def _grant(root):
@@ -216,6 +218,23 @@ def test_stop_during_emitter_start_keeps_ownership_until_retry(running, monkeypa
             release.set()
     serving.close(timeout=5)
     assert not observer.is_alive() and not observer.emitters
+
+
+def test_the_tick_goes_on_to_watch_the_workspaces_whose_folders_it_checked(tmp_path, monkeypatch):
+    """With the real settings observer: a stand-in can keep a method the tick calls after the observer lost it."""
+    with two_workspace_service(tmp_path, monkeypatch) as service:
+        monkeypatch.setattr('daecore.server.lifecycle.get_context', lambda: service.serving)
+        monkeypatch.setattr(stop, 'shutdown_daemon_if_lifecycle_fenced', lambda _pidfile: False)
+        # The first tick asks for the checks. Only a later one, which has the observer, takes in their answers.
+        stopped = watch.start_lifecycle_watcher(tmp_path / 'daemon.pid', listener_failed=threading.Event())
+        try:
+            deadline = time.monotonic() + 30
+            while service.watched < 2 and time.monotonic() < deadline:
+                time.sleep(.05)
+        finally:
+            stopped.set()
+        assert service.watchers.snapshot()['corpus']['state'] == 'active'
+        assert service.watched == 2
 
 
 @pytest.mark.usefixtures('isolated_daecore_home')

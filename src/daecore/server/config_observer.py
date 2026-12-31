@@ -81,6 +81,10 @@ class ConfigObserver:
         elif payload is not None:
             self._handle_stable_payload(payload)
 
+    def dispatch_scope(self, scope: str) -> None:
+        """Bring one workspace, or every workspace, up to the settings: the daemon's tick calls this for a returned one."""
+        self._dispatch.queue(scope)
+
     def start(self, registry) -> None:
         """Compare the index with the settings this service started with, then take in the file as it is now.
 
