@@ -36,10 +36,11 @@ Establish which boundary failed before changing anything:
   setup. A saved memory can be committed while search publication is pending.
   Use `inspect` for a known id, `browse` first for exact text or chronology,
   and `fetch_stats` for counts. Recall's suggested browse listing cannot apply
-  the question's meaning; an empty result is not proof of absence. Continue any
-  returned cursor before treating a listing as exhausted. Check pending
-  publication and source state before repair; an empty result alone does not
-  justify saving again, reinstalling or rebuilding.
+  the question's meaning; an empty result means no such record exists, not that
+  the question has no answer. Continue any returned cursor before treating a
+  listing as exhausted. Check pending publication and source state before
+  repair; an empty result alone does not justify saving again, reinstalling or
+  rebuilding.
 
 For a failed Daecore tool result, read its `outcome` and `error` object:
 `refused` means the request must change; `error` means Daecore failed. Follow

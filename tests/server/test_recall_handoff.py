@@ -11,7 +11,8 @@ from daecore.storage.index.text_match import QueryLimits, TextMatcher, compile_q
 _REASON = re.compile(r"(?:Nothing matched by relevance|No result reached the relevance threshold|Relevance is "
                      r"unconfirmed|Recall shows only its best results)\. This lists (?:records whose text "
                      r"contains all these words|memories that name this file(?: and contain all these words)?); "
-                     r"it cannot apply the question's meaning, so an empty result is not proof\.")
+                     r"it cannot apply the question's meaning, so an empty result means no such record exists, not that the "
+                     r"question has no answer\.")
 
 
 def _browse_arguments(call: dict) -> dict:
@@ -196,4 +197,4 @@ def test_handoff_names_a_listing_and_discloses_the_lost_semantic_constraint():
     assert _browse_arguments(call)['query']['where'] == {
         'contains': 'BM25 MemoryStore', 'match': 'all', 'id_prefix': ['mem_'],
         'recorded_from': '2026-09-01', 'recorded_to': '2026-09-30'}
-    assert 'count' not in call['reason'] and call['reason'].endswith('an empty result is not proof.')
+    assert 'count' not in call['reason'] and call['reason'].endswith('not that the question has no answer.')

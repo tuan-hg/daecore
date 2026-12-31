@@ -226,7 +226,7 @@ class RecallSurfaceTests(unittest.TestCase):
         (handoff,) = json.loads(body)['next']
         self.assertEqual((handoff['tool'], handoff['arguments']), (
             'browse', {'query': {'where': {'contains': 'topic evidence', 'match': 'all'}}, 'workspaces': 'all'}))
-        self.assertTrue(handoff['reason'].endswith('an empty result is not proof.'))
+        self.assertTrue(handoff['reason'].endswith('not that the question has no answer.'))
         self.assertNotIn('corpus_size_in_zone', body)
         self.assertNotIn('metadata: ', body)
         self.assertNotIn('inspect(id)', body)

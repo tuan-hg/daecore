@@ -27,11 +27,28 @@ class BrowseReadPage(TypedDict):
     next: NotRequired[str]
 
 
+def _missing_words(filters: Filters) -> str:
+    """What a complete listing without a match shows about its words: which records it read, and that none holds them."""
+    searched = [name for wanted, name in (
+        (filters.wants_memory, {'current': 'current memory', 'retired': 'retired memory'}.get(filters.state, 'memory')),
+        (filters.wants_corpus, 'indexed passage'),
+        (filters.wants_documents, 'indexed document'),
+    ) if wanted]
+    *others, last = searched
+    first = filters.query.parts[0]
+    words = ({'all': 'all these words', 'any': 'any of these words', 'phrase': 'this phrase'}[filters.query.mode]
+             if len(filters.query.parts) > 1 else 'this identifier' if first.identifier else 'this word')
+    # Another condition can be what left a record out, so then the words alone are not called missing.
+    narrowed = set(filters.public) - {'contains', 'match', 'id_prefix', 'state'}
+    return (f'No {", ".join(others) + " or " if others else ""}{last} in this selection contains {words}'
+            f'{" and meets the other conditions" if narrowed else ""}.')
+
+
 def _no_match(filters: Filters, *, cursor: str | None, degraded: bool, unit: str = 'records') -> str | None:
-    """How to change a listing that matched nothing, or None when the page is not the end of one.
+    """What a listing that matched nothing shows and how to change it, or None when the page is not the end of one.
 
     A cursor continues the listing and a degraded page's notices say what it
-    could not read, so only a complete, empty listing gets this advice.
+    could not read, so only a complete, empty listing shows anything.
     """
     if cursor or degraded:
         return None
@@ -39,17 +56,23 @@ def _no_match(filters: Filters, *, cursor: str | None, degraded: bool, unit: str
     if filters.query is not None:
         # One identifier can contain several index words but remains one term;
         # changing all to any cannot relax it.
-        if len(filters.query.parts) > 1:
-            if filters.query.mode != 'any':
-                changes.append('try where.match: "any" for records containing any of those words')
-            changes.append('use fewer words in where.contains')
+        if len(filters.query.parts) == 1:
+            changes.append('try another spelling or name in where.contains')
+        elif filters.query.mode == 'any':
+            changes.append('try other words in where.contains')
         else:
-            changes.append('try another spelling in where.contains')
+            changes.append('try where.match: "any" for records containing any of those words')
+            changes.append('use fewer words in where.contains')
     if filters.wants_memory and filters.state != 'all':
         changes.append('if other memory revisions matter, set where.state: "all"')
     if not changes:
         changes.append('review where and remove a condition only if the task allows it')
-    return f'No {unit} matched this query. To change the listing, ' + '; '.join(changes) + '.'
+    # A link can be missing under a record that holds the words.
+    if filters.query is None or unit == 'links':
+        return f'No {unit} matched this query. To change the listing, ' + '; '.join(changes) + '.'
+    # Told only how to search on, agents did, and then answered with the nearest thing they found.
+    return (f'{_missing_words(filters)} To look further, {"; ".join(changes)}. '
+            'If nothing turns up, say so instead of answering with something similar.')
 
 
 def link_item(row) -> dict:

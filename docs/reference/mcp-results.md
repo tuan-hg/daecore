@@ -390,8 +390,11 @@ topic's saved versions from the oldest:
 }
 ```
 
-- **An empty listing is not absence.** It carries a `no_match` notice that
-  suggests changes to the query.
+- **An empty listing speaks for what it searched.** Its `no_match` notice says
+  that no memory or passage in the selection contains the words, and suggests
+  how to look further. The subject can still have another name, or be in a file
+  that isn't indexed. A page that returns a `cursor` has more to read, even when
+  it is empty.
 - **Where selectors go.** Browse and statistics take `id_prefix`,
   `recorded_from` and `recorded_to` inside `where`; recall takes them at the
   top level.

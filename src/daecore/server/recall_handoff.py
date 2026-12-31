@@ -183,7 +183,7 @@ def recall_next(query: str, *, workspaces: str | list[str], id_prefix: tuple[str
               'memories that name this file' + (' and contain all these words' if contains is not None else ''))
     return {'tool': 'browse', 'arguments': arguments,
             'reason': (f"{_LEADS[state]} This lists {listed}; it cannot apply the question's meaning, so an "
-                       'empty result is not proof.')}
+                       'empty result means no such record exists, not that the question has no answer.')}
 
 
 __all__ = ['recall_next']

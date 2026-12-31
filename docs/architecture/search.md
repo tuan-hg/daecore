@@ -477,6 +477,11 @@ limited amount of checking and some records may be unreadable. To get everything
 the returned cursor with the same options. If a cursor is refused as stale, start the
 listing again.
 
+**Nothing found.** Unlike recall, a complete listing can show that words are missing. Its
+reply then says that none of the records it searched contains them, and what to try next.
+The thing itself can still have another name. If nothing turns up, the reply asks the agent
+to say so instead of answering with something similar.
+
 ### What a date means
 
 Each record has a `recorded_at` date, and `time_basis` says where it comes from:
