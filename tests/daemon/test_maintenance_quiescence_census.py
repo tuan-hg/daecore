@@ -15,11 +15,14 @@ ROOT = Path(__file__).resolve().parents[2]
 _MUTATION_UNITS = {
     # A directory key spans every module in the package, so the name-set
     # contract also catches a stray registration added in a sibling module.
-    # The daemon process's service loops live in its services.py.
+    # The daemon process's service loops live in its services.py. Putting the
+    # workspace list back enters the unit of the service's other writes to that
+    # file, so it is a second admission site, not a new lane.
     "src/daecore/daemon_process": {
         "daemon-scheduler",
         "package-convergence",
         "assurance-monitor",
+        "workspace-availability",
     },
     "src/daecore/server/index_rebuilds.py": {
         "automatic-index-build",
