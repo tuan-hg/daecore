@@ -1,1 +1,1 @@
-Improved how long `daecore refresh` and other commands that copy the search index take. Daecore now notes which stored texts the copy uses in the order in which they are kept, so the disk has far less to rewrite. It also reads all the data of the finished copy once to check it instead of three times. A copy that an earlier run left behind is still checked again before it is used.
+Improved how long `daecore refresh` and other commands that copy the search index take. They rewrite far less on the disk, and read a finished copy in full only once to check it.
