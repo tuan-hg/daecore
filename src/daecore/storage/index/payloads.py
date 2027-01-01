@@ -134,6 +134,20 @@ def shared_catalog_path(index: Path) -> Path:
     return base.with_name(base.name + f'.objects-{uuid.uuid4().hex}.enc')
 
 
+def _read_binding(conn, declared: str) -> tuple[str, str, str]:
+    """The catalog's place, its identity and this index's root in it. ``declared`` is the table's own definition."""
+    from daecore.sqlite_identity import sql_contract_tokens
+
+    if sql_contract_tokens(declared) != sql_contract_tokens(BINDING_DDL):
+        raise SchemaMismatchError('Index shared-payload binding is malformed; rebuild the search index.')
+    row = conn.execute('SELECT catalog,catalog_identity,root FROM shared_payloads WHERE id=1').fetchone()
+    if row is None:
+        raise SchemaMismatchError('Index shared-payload binding is missing; rebuild the search index.')
+    if not isinstance(row[0], str) or not row[0]:
+        raise SchemaMismatchError('Index shared-payload location is invalid.')
+    return tuple(row)
+
+
 class IndexPayloads:
     """One generation connection's payload owner; no global data or cache."""
 
@@ -153,42 +167,42 @@ class IndexPayloads:
         self.path = Path(path).resolve()
         try:
             present = conn.execute("SELECT sql FROM sqlite_master WHERE name='shared_payloads'").fetchone()
-            if present is None:
-                if not initialize or readonly:
-                    raise SchemaMismatchError('Index has no shared-payload binding; rebuild the search index.')
-                catalog_path = shared_catalog_path(self.path)
-                identity, root_id = uuid.uuid4().hex, uuid.uuid4().hex
-                if before_create is not None:
-                    before_create(catalog_path, identity, root_id)
-                self.catalog = self._lifetime.enter_context(SharedObjects(
-                    catalog_path, key, create=True, deadline=deadline, new_identity=identity,
-                ))
-                self._lifetime.callback(self._root_lifetime.close)
-                self._root = self._root_lifetime.enter_context(self.catalog.create_root(self.path, identity=root_id))
-                conn.execute(BINDING_DDL)
-                conn.execute('INSERT INTO shared_payloads VALUES(1,?,?,?)',
-                             (path_locator(catalog_path, self.path.parent), self.catalog.identity, self.root.identity))
+            if present is not None:
+                self._open_bound(conn, present[0], key, deadline)
+            elif initialize and not readonly:
+                self._bind_new(conn, key, deadline, before_create)
             else:
-                from daecore.sqlite_identity import sql_contract_tokens
-
-                if sql_contract_tokens(present[0]) != sql_contract_tokens(BINDING_DDL):
-                    raise SchemaMismatchError('Index shared-payload binding is malformed; rebuild the search index.')
-                row = conn.execute('SELECT catalog,catalog_identity,root FROM shared_payloads WHERE id=1').fetchone()
-                if row is None:
-                    raise SchemaMismatchError('Index shared-payload binding is missing; rebuild the search index.')
-                locator, identity, root = row
-                if not isinstance(locator, str) or not locator:
-                    raise SchemaMismatchError('Index shared-payload location is invalid.')
-                catalog_path = (self.path.parent / locator).resolve()
-                self.catalog = self._lifetime.enter_context(SharedObjects(catalog_path, key, readonly=readonly, deadline=deadline))
-                self._lifetime.callback(self._root_lifetime.close)
-                if self.catalog.identity != identity:
-                    raise SchemaMismatchError('Index refers to a different shared retrieval catalog.')
-                self._root = self._root_lifetime.enter_context(self.catalog.root(root))
+                raise SchemaMismatchError('Index has no shared-payload binding; rebuild the search index.')
             self._root_identity = self.root.identity
         except BaseException:
             self._lifetime.close()
             raise
+
+    def _bind_new(self, conn, key: bytes, deadline: float | None, before_create) -> None:
+        """Create a catalog and bind this new index to it."""
+        catalog_path = shared_catalog_path(self.path)
+        identity, root_id = uuid.uuid4().hex, uuid.uuid4().hex
+        if before_create is not None:
+            before_create(catalog_path, identity, root_id)
+        self.catalog = self._lifetime.enter_context(SharedObjects(
+            catalog_path, key, create=True, deadline=deadline, new_identity=identity,
+        ))
+        self._lifetime.callback(self._root_lifetime.close)
+        self._root = self._root_lifetime.enter_context(self.catalog.create_root(self.path, identity=root_id))
+        conn.execute(BINDING_DDL)
+        conn.execute('INSERT INTO shared_payloads VALUES(1,?,?,?)',
+                     (path_locator(catalog_path, self.path.parent), self.catalog.identity, self.root.identity))
+
+    def _open_bound(self, conn, declared: str, key: bytes, deadline: float | None) -> None:
+        """Open the catalog that the index names, and take its root."""
+        locator, identity, root = _read_binding(conn, declared)
+        catalog_path = (self.path.parent / locator).resolve()
+        self.catalog = self._lifetime.enter_context(
+            SharedObjects(catalog_path, key, readonly=self._readonly, deadline=deadline))
+        self._lifetime.callback(self._root_lifetime.close)
+        if self.catalog.identity != identity:
+            raise SchemaMismatchError('Index refers to a different shared retrieval catalog.')
+        self._root = self._root_lifetime.enter_context(self.catalog.root(root))
 
     def _check(self, *, write: bool = False) -> None:
         if self._closed:
@@ -309,14 +323,19 @@ class IndexPayloads:
             if self._document is None:
                 crashpoint('search-text-catalog-committed')
             for atom, digest in atoms:
-                self._remember_durable([bytes.fromhex(digest)])
-                self._atoms[digest] = atom
-                self._atoms.move_to_end(digest)
-                pending = self._pending.pop(bytes.fromhex(digest), None)
-                if pending is not None:
-                    self._pending_bytes -= len(pending)
-                while len(self._atoms) > BATCH_ROWS * 2:
-                    self._atoms.popitem(last=False)
+                self._remember_atom(atom, digest)
+
+    def _remember_atom(self, atom: int, digest: str) -> None:
+        """Keep a saved text's identity ready. Its bytes need no staging any more."""
+        key = bytes.fromhex(digest)
+        self._remember_durable([key])
+        self._atoms[digest] = atom
+        self._atoms.move_to_end(digest)
+        pending = self._pending.pop(key, None)
+        if pending is not None:
+            self._pending_bytes -= len(pending)
+        while len(self._atoms) > BATCH_ROWS * 2:
+            self._atoms.popitem(last=False)
 
     def text_atom(self, text: str) -> tuple[int, str]:
         self._check(write=True)
@@ -442,10 +461,14 @@ def reference_batches(conn):
         optional = f' WHERE {column} IS NOT NULL' if table == 'documents' else ''
         cursor = conn.execute(f'SELECT {column} FROM {table}{optional}')
         while rows := cursor.fetchmany(BATCH_ROWS):
-            try:
-                yield [bytes.fromhex(row[0]) if hexadecimal else bytes(row[0]) for row in rows]
-            except (TypeError, ValueError) as exc:
-                raise SchemaMismatchError('Index contains an invalid shared-payload reference.') from exc
+            yield _reference_keys(rows, hexadecimal=hexadecimal)
+
+
+def _reference_keys(rows, *, hexadecimal: bool) -> list[bytes]:
+    try:
+        return [bytes.fromhex(row[0]) if hexadecimal else bytes(row[0]) for row in rows]
+    except (TypeError, ValueError) as exc:
+        raise SchemaMismatchError('Index contains an invalid shared-payload reference.') from exc
 
 
 def _within_budget(cursor):
@@ -453,11 +476,13 @@ def _within_budget(cursor):
     length, or of one row longer than that by itself, so a batch's size does not grow with the texts."""
     batch, size = [], 0
     for row in cursor:
-        if batch and (len(batch) == BATCH_ROWS or size + int(row[1] or 0) > READ_BYTES):
+        length = int(row[1] or 0)
+        full = len(batch) == BATCH_ROWS or size + length > READ_BYTES
+        if batch and full:
             yield batch
             batch, size = [], 0
         batch.append(row)
-        size += int(row[1] or 0)
+        size += length
     if batch:
         yield batch
 
@@ -468,6 +493,38 @@ def verify_payloads(conn) -> None:
     Only the referenced population is read, in batches bounded by row count and by text length. This never
     runs on the recall path and never admits damaged data as a missing result.
     """
+    owner = payloads(conn)
+    own_snapshot = not conn.in_transaction
+    if own_snapshot:
+        conn.execute('BEGIN')
+    try:
+        _verify_passage_texts(conn)
+        _verify_vectors(conn, owner)
+        _verify_keyword_pages(conn, owner)
+        _verify_documents(conn, owner)
+    except (TypeError, ValueError) as exc:
+        raise SchemaMismatchError('Index contains an invalid shared retrieval payload.') from exc
+    finally:
+        if own_snapshot:
+            conn.rollback()
+
+
+def _verify_passage_texts(conn) -> None:
+    inconsistent = conn.execute(
+        'SELECT 1 FROM chunks c LEFT JOIN chunk_search_atoms r ON r.chunk_id=c.id '
+        'LEFT JOIN search_atoms a ON a.atom_id=r.atom_id '
+        'WHERE a.atom_id IS NULL OR c.content_ref_bytes<>a.text_sha256_bytes '
+        'OR c.content_length<>a.content_length LIMIT 1',
+    ).fetchone()
+    if inconsistent:
+        raise SchemaMismatchError('Index passage text differs from its shared search identity.')
+    for rows in _within_budget(conn.execute('SELECT text_sha256_bytes,content_length FROM search_atoms')):
+        texts = read_text_payloads(conn, [row[0] for row in rows])
+        if any(len(text) != row[1] for text, row in zip(texts, rows, strict=True)):
+            raise SchemaMismatchError('Index text length differs from its shared payload.')
+
+
+def _verify_vectors(conn, owner: IndexPayloads) -> None:
     import numpy as np
 
     from daecore.storage.index.vector_encoding import (
@@ -477,51 +534,39 @@ def verify_payloads(conn) -> None:
         unpack_embeddings,
     )
 
-    owner = payloads(conn)
-    own_snapshot = not conn.in_transaction
-    if own_snapshot:
-        conn.execute('BEGIN')
-    try:
-        dimension = _vector_dimension(conn)
-        inconsistent = conn.execute(
-            'SELECT 1 FROM chunks c LEFT JOIN chunk_search_atoms r ON r.chunk_id=c.id '
-            'LEFT JOIN search_atoms a ON a.atom_id=r.atom_id '
-            'WHERE a.atom_id IS NULL OR c.content_ref_bytes<>a.text_sha256_bytes '
-            'OR c.content_length<>a.content_length LIMIT 1',
-        ).fetchone()
-        if inconsistent:
-            raise SchemaMismatchError('Index passage text differs from its shared search identity.')
-        for table, reference in (('search_atoms', 'text_sha256_bytes'),):
-            for rows in _within_budget(conn.execute(f'SELECT {reference},content_length FROM {table}')):
-                texts = read_text_payloads(conn, [row[0] for row in rows])
-                if any(len(text) != row[1] for text, row in zip(texts, rows, strict=True)):
-                    raise SchemaMismatchError('Index text length differs from its shared payload.')
-        cursor = conn.execute('SELECT v.embedding_ref,c.code FROM vec_chunks v LEFT JOIN vec_codes c ON c.rowid=v.rowid')
-        while rows := cursor.fetchmany(BATCH_ROWS):
-            values = owner.read(row[0] for row in rows)
-            matrix = unpack_embeddings([pack_embedding(value) for value in values], dimension)
-            if not np.isfinite(matrix).all():
-                raise SchemaMismatchError('Index contains non-finite shared vectors.')
-            codes = sign_codes(matrix, dimension)
-            if any(row[1] is not None and bytes(row[1]) != codes[i].tobytes() for i, row in enumerate(rows)):
-                raise SchemaMismatchError('Index discovery codes differ from their shared vectors.')
-        for rows in _within_budget(conn.execute('SELECT reference,length FROM lexical_pages')):
-            values = owner.read(row[0] for row in rows)
-            if any(len(value) != row[1] for value, row in zip(values, rows, strict=True)):
-                raise SchemaMismatchError('Index keyword page length differs from its shared payload.')
-        from daecore.documents.record_units import decode_record_units
+    dimension = _vector_dimension(conn)
+    cursor = conn.execute('SELECT v.embedding_ref,c.code FROM vec_chunks v LEFT JOIN vec_codes c ON c.rowid=v.rowid')
+    while rows := cursor.fetchmany(BATCH_ROWS):
+        values = owner.read(row[0] for row in rows)
+        matrix = unpack_embeddings([pack_embedding(value) for value in values], dimension)
+        if not np.isfinite(matrix).all():
+            raise SchemaMismatchError('Index contains non-finite shared vectors.')
+        _require_same_codes((row[1] for row in rows), sign_codes(matrix, dimension))
 
-        for (reference,) in conn.execute('SELECT record_units_ref_bytes FROM documents WHERE format=\'records\''):
-            decode_record_units(owner.read([bytes(reference)])[0])
-        for rows in _within_budget(conn.execute(
-                'SELECT text_sha256_bytes,text_length FROM documents WHERE text_sha256_bytes IS NOT NULL')):
-            values = owner.read(bytes(row[0]) for row in rows)
-            for value, row in zip(values, rows, strict=True):
-                if len(value) != row[1]:
-                    raise SchemaMismatchError('Index document text length differs from its shared payload.')
-                value.decode('utf-8')
-    except (TypeError, ValueError) as exc:
-        raise SchemaMismatchError('Index contains an invalid shared retrieval payload.') from exc
-    finally:
-        if own_snapshot:
-            conn.rollback()
+
+def _require_same_codes(stored, codes) -> None:
+    """``search_integrity_faults`` reports a vector that has no code."""
+    for value, code in zip(stored, codes, strict=True):
+        if value is not None and bytes(value) != code.tobytes():
+            raise SchemaMismatchError('Index discovery codes differ from their shared vectors.')
+
+
+def _verify_keyword_pages(conn, owner: IndexPayloads) -> None:
+    for rows in _within_budget(conn.execute('SELECT reference,length FROM lexical_pages')):
+        values = owner.read(row[0] for row in rows)
+        if any(len(value) != row[1] for value, row in zip(values, rows, strict=True)):
+            raise SchemaMismatchError('Index keyword page length differs from its shared payload.')
+
+
+def _verify_documents(conn, owner: IndexPayloads) -> None:
+    from daecore.documents.record_units import decode_record_units
+
+    for (reference,) in conn.execute('SELECT record_units_ref_bytes FROM documents WHERE format=\'records\''):
+        decode_record_units(owner.read([bytes(reference)])[0])
+    for rows in _within_budget(conn.execute(
+            'SELECT text_sha256_bytes,text_length FROM documents WHERE text_sha256_bytes IS NOT NULL')):
+        values = owner.read(bytes(row[0]) for row in rows)
+        for value, row in zip(values, rows, strict=True):
+            if len(value) != row[1]:
+                raise SchemaMismatchError('Index document text length differs from its shared payload.')
+            value.decode('utf-8')

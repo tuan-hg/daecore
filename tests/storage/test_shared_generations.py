@@ -12,6 +12,7 @@ import pytest
 
 from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index import key as index_key
+from daecore.storage.index.errors import SchemaMismatchError
 from daecore.storage.index.payloads import reference_batches, verify_payloads
 from daecore.storage.index.shared_generations import (
     RootCollection,
@@ -62,6 +63,20 @@ def _drain(catalog):
 
 def _expected(conn):
     return {reference for batch in reference_batches(conn) for reference in batch}
+
+
+@pytest.mark.parametrize(('damage', 'said'), [
+    ('UPDATE chunks SET content_length=content_length+1', 'passage text differs'),
+    ('UPDATE vec_codes SET code=zeroblob(length(code))', 'discovery codes differ'),
+    ('UPDATE lexical_pages SET length=length+1', 'keyword page length differs'),
+])
+def test_the_payload_check_refuses_each_kind_of_damage(generation, damage, said):
+    path, _, _ = generation
+    with closing(connections.open_db(path, encryption_key=KEY)) as conn:
+        verify_payloads(conn)
+        conn.execute(damage)
+        with pytest.raises(SchemaMismatchError, match=said):
+            verify_payloads(conn)
 
 
 def test_byte_bounded_withdrawal_acknowledges_only_the_settled_keys(generation):
