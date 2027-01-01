@@ -572,9 +572,9 @@ def test_health_proves_the_memory_plane_without_an_index(configured):
 
 def test_a_home_with_no_workspace_needs_no_index(configured):
     """A memory-only setup has no corpus to index, so its missing index is normal."""
-    from daecore.workspace.registry import registry_path
+    from tests._helpers.workspace_registry import forget_workspaces
 
-    registry_path().unlink()
+    forget_workspaces()
     packet, readiness = surfaces()
     assert 'index_missing' not in {notice['code'] for notice in packet.get('notices', ())}
     assert packet['outcome'] == 'healthy', json.dumps(packet)
@@ -587,9 +587,9 @@ def test_a_home_with_no_workspace_and_no_memory_serves_nothing(configured, monke
     memory unavailable too the whole health is unavailable."""
     from contextlib import nullcontext
 
-    from daecore.workspace.registry import registry_path
+    from tests._helpers.workspace_registry import forget_workspaces
 
-    registry_path().unlink()
+    forget_workspaces()
     monkeypatch.setattr(get_context(), 'inspection_store', lambda: nullcontext(None))
     packet, readiness = surfaces()
     assert (readiness['memory'], readiness['index']) == ('unavailable', 'missing')

@@ -348,9 +348,10 @@ def _finished(add: _Add) -> Outcome:
         outcome = Outcome(exit_codes.DISABLED, str(exc), {})
         term.step('fail', str(exc), stream=add.out)
     except Exception as exc:  # noqa: BLE001 - preserve the command's one result boundary
-        outcome = Outcome(exit_codes.FAILED, str(exc), {'fix': 'daecore add --help'})
-        term.step('fail', outcome.detail, stream=add.out)
-        term.fix_hint(outcome.payload['fix'], stream=add.out)
+        # An error with a repair of its own knows better than the help page, also when nothing helps.
+        fix = getattr(exc, 'repair', 'daecore add --help')
+        outcome = Outcome(exit_codes.FAILED, str(exc), {'fix': fix} if fix else {})
+        term.step('fail', getattr(exc, 'problem', outcome.detail), fix=fix, stream=add.out)
     done = 'complete' if add.preview else 'ready'
     status = {exit_codes.OK: done, exit_codes.PARTIAL: 'partial'}.get(outcome.code, 'failed')
     title = _MOVE_VERDICTS.get(status) if outcome.payload.get('change') == 'reattach' else None

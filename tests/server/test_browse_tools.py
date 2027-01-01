@@ -848,12 +848,12 @@ def test_an_unresolved_workspace_is_a_lane_not_read_never_a_count_of_zero(tmp_pa
 
 def test_a_fresh_home_is_a_memory_only_setup_with_nothing_unresolved(tmp_path):
     """A readable, empty registry selects no workspace without missing one."""
-    from daecore.workspace.registry import registry_path
+    from tests._helpers.workspace_registry import forget_workspaces
 
     server, _ = configured_server(_BASIC_TOML)
     tools = {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}
     serving_context().memory_store().remember('a durable observation about caching')
-    registry_path().unlink()
+    forget_workspaces()
 
     counted = _call(tools['fetch_stats'], ctx=_ctx('Codex'))
     assert counted['complete'] is True and counted['totals']['records'] == 1, counted

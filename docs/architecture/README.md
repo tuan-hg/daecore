@@ -162,6 +162,8 @@ it.
   edited file is invalid.
 - Operations that must check the active file exactly, such as update, refuse an
   invalid file instead.
+- A damaged or missing workspace registry is read from its last good copy, and
+  the running service puts it back by itself.
 - With no usable configuration, the error is reported rather than replacing your
   established settings with defaults.
 

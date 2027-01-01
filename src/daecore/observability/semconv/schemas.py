@@ -470,6 +470,9 @@ _REINDEX_EVENTS = {
     'config_restored': _schema({
         'revision': STR,
     }),
+    'workspace_list_restored': _schema({
+        'state': STR,
+    }),
     'config_rebuild_queued': _schema(
         {'scope': STR},
         optional={'trigger': STR},

@@ -2,9 +2,9 @@
 
 The service looks at ``<home>/daecore.toml`` once a second. It acts on a save only after the file has held still for
 two looks and reads back the same (:class:`~daecore.config.StableSaveDetector`), so a half-written file never applies.
-A valid save updates the recovery copy. Changed rules are then applied to the workspaces they concern, unless the
-index first needs a refresh. Settings that a running process cannot change wait for a restart or setup. An invalid or
-unavailable file is reported and changes nothing.
+A valid save updates the last good copies of the file and of the workspace list. Changed rules are then applied to
+the workspaces they concern, unless the index first needs a refresh. Settings that a running process cannot change
+wait for a restart or setup. An invalid or unavailable file is reported and changes nothing.
 """
 from __future__ import annotations
 
@@ -23,7 +23,6 @@ from daecore.config import (
     read_recovery_copy,
     recovery_copy_path,
     restore_validated_authority,
-    update_recovery_copy,
     validate_authority_document,
 )
 from daecore.server.policy_dispatch import EVERY_WORKSPACE, PolicyDispatch, automatic_sync
@@ -134,14 +133,14 @@ class ConfigObserver:
     def _take_custody(self, doc, payload: bytes, *, live: bool) -> _Save | None:
         """Check the save against the registered workspaces and back it up, as one step under the locks that every
         writer of the two files takes. None leaves the save for a later look."""
-        from daecore.workspace.config_transaction import configuration_writer_locks
+        from daecore.workspace.config_transaction import configuration_writer_locks, keep_last_good
 
         try:
             with configuration_writer_locks():
                 save = self._checked(doc, payload, live=live)
                 if save is None:
                     return None
-                update_recovery_copy(payload, self._recovery_path)
+                keep_last_good(payload, save.registry)
                 last = file_stamp(self._active_path)
         except OSError as exc:
             self._report_out_of_reach(exc)

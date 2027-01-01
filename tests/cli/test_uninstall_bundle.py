@@ -70,7 +70,8 @@ def _make_home(tmp: Path, *, keystore: bool = True) -> Path:
         (ks / 'windows-dpapi.sealed').write_bytes(b'SEALED')
     # System artifacts — all must be swept.
     (home / 'index.db.gen-0001').write_bytes(b'IDX')
-    (home / 'workspaces.toml').write_text('[x]')
+    for name in ('workspaces.toml', 'workspaces.toml.last-valid', 'workspaces.damaged.toml'):
+        (home / name).write_text('[x]')
     (home / 'daemon_events.jsonl').write_text('{}')
     (home / 'meta.enc').write_bytes(b'META')
     (home / 'models').mkdir()
@@ -203,7 +204,8 @@ def test_reduce_preserves_store_and_keystore_removes_system(tmp_path):
     assert (home / '.keystore' / 'windows-dpapi.sealed').exists()
 
     # System is swept.
-    for gone in ('index.db.gen-0001', 'workspaces.toml', 'daemon_events.jsonl',
+    for gone in ('index.db.gen-0001', 'workspaces.toml', 'workspaces.toml.last-valid',
+                 'workspaces.damaged.toml', 'daemon_events.jsonl',
                  'meta.enc', 'models', 'backups'):
         assert not (home / gone).exists(), gone
 

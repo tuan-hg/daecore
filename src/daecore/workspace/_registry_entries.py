@@ -10,8 +10,6 @@ from pathlib import Path
 from daecore.workspace.filesystem import parse_root_identity, root_identity
 from daecore.workspace.identity import (
     mint_workspace_source_ref,
-    reject_workspace_source_ref_collisions,
-    reject_workspace_suffix_collisions,
     root_key,
     short_suffix,
     validate_workspace_source_ref,
@@ -158,28 +156,27 @@ def project_registry_with_entry(current: Registry, entry: WorkspaceEntry) -> tup
 
 
 def validate_registry_integrity(registry: Registry) -> None:
-    """Refuse incomplete or colliding entries. No folder is contacted: one that is offline can hang."""
+    """Refuse incomplete or colliding entries, without quoting a stored value.
+
+    No folder is contacted: one that is offline can hang.
+    """
     if registry.registry_version != REGISTRY_VERSION:
         raise ValueError(f'workspace registry writes require version {REGISTRY_VERSION}, not {registry.registry_version}')
-    entries = registry.workspaces
-    if len({entry.workspace_id for entry in entries}) != len(entries):
-        raise ValueError('workspace registry contains a duplicate workspace identity')
-    owners: dict[str, str] = {}
-    for entry in entries:
+    for entry in registry.workspaces:
         _check_complete(entry)
-        _claim_root(entry, owners)
-    reject_workspace_source_ref_collisions([(entry.source_ref, entry.workspace_id) for entry in entries])
-    reject_workspace_suffix_collisions([(short_suffix(entry.workspace_id), entry.workspace_id) for entry in entries])
+    _check_distinct('workspace_id', [entry.workspace_id for entry in registry.workspaces])
+    _check_distinct('folder', [root_key(entry.root_path) for entry in registry.workspaces])
+    # Commands tell equal names apart by it. Every source_ref ends in it, so no two of those are equal either.
+    _check_distinct('first characters of workspace_id', [short_suffix(entry.workspace_id) for entry in registry.workspaces])
 
 
 def is_text(value: object) -> bool:
     return isinstance(value, str) and bool(value)
 
 
-def _claim_root(entry: WorkspaceEntry, owners: dict[str, str]) -> None:
-    owner = owners.setdefault(root_key(entry.root_path), entry.workspace_id)
-    if owner != entry.workspace_id:
-        raise ValueError(f'workspace root {entry.root_path!r} belongs to both {owner!r} and {entry.workspace_id!r}')
+def _check_distinct(what: str, values: list[str]) -> None:
+    if len(set(values)) != len(values):
+        raise ValueError(f'two workspaces have the same {what}')
 
 
 def _check_complete(entry: WorkspaceEntry) -> None:

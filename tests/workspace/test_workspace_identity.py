@@ -249,5 +249,5 @@ class TestQualifiedNames:
         assert split_qualified_name("a@b@cd") == ("a@b", "cd")
 
     def test_an_identity_without_a_body_is_refused(self):
-        with pytest.raises(ValueError, match="no body"):
+        with pytest.raises(ValueError, match="nothing after its prefix"):
             short_suffix("ws-")

@@ -41,6 +41,18 @@ def save_registry(registry: storage.Registry) -> Path:
         return storage.save_registry_unlocked(registry)
 
 
+def forget_workspaces() -> None:
+    """Leave the home as one where no folder was ever added."""
+    for path in (storage.registry_path(), storage.registry_copy_path()):
+        path.unlink(missing_ok=True)
+
+
+def damage_beyond_repair(payload: bytes = b'registry_version = \n') -> None:
+    """Damage the workspace list with no copy to stand in for it."""
+    storage.registry_copy_path().unlink(missing_ok=True)
+    storage.registry_path().write_bytes(payload)
+
+
 def register_workspace(
     entry: storage.WorkspaceEntry, *, expected_registry: storage.Registry | None = None,
 ) -> storage.Registry:

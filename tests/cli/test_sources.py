@@ -791,9 +791,9 @@ def test_scoped_unreadable_registry_is_a_failure_not_bad_user_input(source_home,
     from argparse import Namespace
 
     from daecore.cli.commands.sources import cmd_sources
-    from daecore.workspace.registry import registry_path
+    from tests._helpers.workspace_registry import damage_beyond_repair
 
-    registry_path().write_text('{broken', encoding='utf-8')
+    damage_beyond_repair()
     assert cmd_sources(Namespace(workspace='Alpha', json=True)) == 1
     payload = json.loads(capsys.readouterr().out)
     assert payload['ok'] is False

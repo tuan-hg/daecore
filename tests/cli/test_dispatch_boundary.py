@@ -377,6 +377,21 @@ def test_authority_errors_are_designed_failures_without_a_crash_log(
     assert not (crash_home / 'cli-crash.log').exists()
 
 
+def test_a_workspace_list_that_cannot_be_used_names_the_place_and_the_repair(crash_home, monkeypatch, capsys):
+    from daecore.workspace.registry import load_registry, registry_path
+
+    crash_home.mkdir()
+    registry_path().write_text('registry_version = \n', encoding='utf-8')
+
+    code = _run_main_with(lambda _args: load_registry(), ['daecore', 'sync'], monkeypatch)
+    err = ' '.join(capsys.readouterr().err.split())
+
+    assert code == 1
+    assert 'Workspace list unavailable' in err and 'at line 1, column 20' in err
+    assert 'fix: correct that place in the file, or delete the file' in err
+    assert 'unexpected error' not in err and not (crash_home / 'cli-crash.log').exists()
+
+
 def test_unserved_candidate_is_a_clean_refusal_and_preserves_the_candidate(
     crash_home, monkeypatch, capsys,
 ):

@@ -34,17 +34,23 @@ def wait_for(predicate, *, timeout: float = 20.0):
 @contextmanager
 def unreadable_workspace_list():
     """Damage the workspace list for the block, so a file change cannot be matched to its workspace."""
-    from daecore.workspace.registry import load_registry, registry_path
+    from daecore.workspace.registry import (
+        RegistryError,
+        load_registry,
+        registry_copy_path,
+        registry_path,
+    )
+    from tests._helpers.workspace_registry import damage_beyond_repair
 
-    path = registry_path()
-    saved = path.read_bytes()
-    path.write_bytes(b'registry_version = \n')
+    saved = {path: path.read_bytes() for path in (registry_copy_path(), registry_path())}
+    damage_beyond_repair()
     try:
-        with pytest.raises(ValueError, match='is unreadable'):
+        with pytest.raises(RegistryError):
             load_registry()
         yield
     finally:
-        path.write_bytes(saved)
+        for path, payload in saved.items():
+            path.write_bytes(payload)
 
 
 def record_native_closes(monkeypatch):

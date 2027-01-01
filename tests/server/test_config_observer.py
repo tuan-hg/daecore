@@ -16,7 +16,7 @@ from daecore.server.config_observer import (
 )
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.watch import event_log, update_policy
-from daecore.workspace.registry import WorkspaceEntry
+from daecore.workspace.registry import WorkspaceEntry, load_registry
 from tests._authority_fixtures import write_authority
 from tests._helpers.workspace_registry import register_workspace
 
@@ -771,6 +771,30 @@ def test_stable_absence_restores_the_recovery_copy_byte_exact():
     # Restoration reinstates the applied revision — no rebuild follows.
     restored_index = _kinds().index('config_restored')
     assert 'config_rebuild_queued' not in _kinds()[restored_index:]
+
+
+@pytest.mark.parametrize('case', ['an older release kept no copy', 'edited by hand', 'edited beyond the settings'])
+def test_a_start_keeps_the_workspace_list_it_accepts_with_the_settings(case):
+    _register('ws-a', 'ws-b')
+    _authority_bytes()
+    listed, copy = home() / 'workspaces.toml', home() / 'workspaces.toml.last-valid'
+    before = copy.read_bytes()
+    if case == 'an older release kept no copy':
+        copy.unlink()
+    elif case == 'edited by hand':
+        listed.write_bytes(listed.read_bytes().replace(b'display_name = "ws-b"', b'display_name = "renamed"'))
+    else:  # The settings still hold a section for ws-b, so this list does not load with them.
+        listed.write_bytes(listed.read_bytes().rpartition(b'[[workspaces]]')[0])
+
+    edited = load_registry()
+    _observer(_Recorder()).start(edited)
+
+    if case == 'edited beyond the settings':
+        assert copy.read_bytes() == before
+    else:
+        assert (copy.read_bytes() == before) == (case == 'an older release kept no copy')
+        listed.write_bytes(b'')
+        assert load_registry() == edited
 
 
 def test_observer_custody_uses_the_shared_configuration_writer_boundary(

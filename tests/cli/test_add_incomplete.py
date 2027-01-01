@@ -15,6 +15,7 @@ from daecore.cli.commands.add import cmd_add
 from daecore.retrieval import rebuild
 from daecore.storage.index.pointer import index_exists
 from daecore.workspace.registry import load_registry
+from tests._helpers.workspace_registry import damage_beyond_repair
 from tests.cli._adding import add_folder, make_workspace
 from tests.term.shape import closing_verdicts
 
@@ -269,6 +270,13 @@ def test_add_not_a_directory(tmp_path, capsys):
     assert out.count("not a directory") == 1
     assert out.index("not a directory") < out.index("fix: daecore add --help")
     assert closing_verdicts(out) == ['Add did not finish']
+
+
+def test_add_names_the_repair_of_a_damaged_workspace_list(tmp_path, capsys):
+    damage_beyond_repair()
+    assert cmd_add(SimpleNamespace(path=str(tmp_path), yes=True)) == 1
+    out = ' '.join(capsys.readouterr().out.split())
+    assert 'is damaged' in out and 'fix: correct that place in the file' in out and 'add --help' not in out
 
 
 def test_add_refuses_while_the_settings_file_is_invalid(tmp_path, capsys):

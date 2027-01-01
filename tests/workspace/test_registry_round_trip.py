@@ -109,7 +109,7 @@ def test_internal_registration_rejects_an_alias_of_an_owned_root(tmp_path):
     first = _entry(root=str(root))
     register_workspace(first)
     alias = root / '..' / root.name
-    with pytest.raises(ValueError, match='belongs to both'):
+    with pytest.raises(ValueError, match='have the same folder'):
         register_workspace(_entry(pid='ws-bbb', name='other', root=str(alias)))
     assert load_registry().workspaces == (first,)
 

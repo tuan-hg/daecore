@@ -102,6 +102,7 @@ LAYERS = {
             'daecore.daemon_process.name_observation',
             'daecore.daemon_process.project_scans',
             'daecore.daemon_process.resource_observation',
+            'daecore.daemon_process.workspace_list',
         ),
         'services': ('daecore.daemon_process.services',),
         'stop': ('daecore.daemon_process.stop',),

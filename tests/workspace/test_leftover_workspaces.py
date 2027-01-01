@@ -27,7 +27,7 @@ from daecore.storage.index.generations import candidates
 from daecore.workspace.project_membership import apply_project, local_descriptor, read_projects
 from daecore.workspace.registry import WorkspaceEntry, load_registry
 from tests._authority_fixtures import docs_source_stanza, sync_authority_with_registry
-from tests._helpers.workspace_registry import register_workspace, save_registry
+from tests._helpers.workspace_registry import forget_workspaces, register_workspace, save_registry
 from tests.indexing.test_sweep import _Embedder
 
 pytestmark = pytest.mark.usefixtures('isolated_daecore_home', 'model_free_release')
@@ -214,11 +214,25 @@ def test_a_removal_stopped_before_the_settings_write_is_finished_by_the_next(ins
     assert set(load_authority_document().stanzas) == {NOTES} and load_config()
 
 
+def test_a_finished_deletion_does_not_come_back_with_the_list(installation, capsys):
+    """A person deletes the entry in an editor, `daecore remove` finishes it, and later the list is damaged."""
+    path = home() / 'workspaces.toml'
+    kept, _, deleted = path.read_bytes().rpartition(b'[[workspaces]]')
+    assert PHOTOS.encode() in deleted
+    path.write_bytes(kept)
+    assert remove(PHOTOS, capsys)[0] == 0
+
+    path.write_bytes(kept + b'broken = ')
+
+    assert {entry.workspace_id for entry in load_registry().workspaces} == {NOTES} == set(load_authority_document().stanzas)
+    load_config()
+
+
 def test_a_mistyped_name_is_reported_as_that(installation, capsys):
     installation.delete_by_hand(PHOTOS)
     assert remove('fotos', capsys)[1]['error'] == "workspace 'fotos' is not registered"
-    for name in ('daecore.toml', 'workspaces.toml'):
-        (home() / name).unlink()
+    (home() / 'daecore.toml').unlink()
+    forget_workspaces()
     assert 'no workspaces are registered' in remove('fotos', capsys)[1]['error']
 
 

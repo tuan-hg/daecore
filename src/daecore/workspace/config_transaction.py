@@ -127,6 +127,17 @@ def _sha256(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def keep_last_good(settings: bytes, registry) -> None:
+    """Keep settings and a workspace list that fit together as the last good copy of each.
+
+    Kept apart, a list that comes back could name a workspace whose section is gone, and the settings would not load.
+    """
+    from daecore.config import recovery_copy_path, update_recovery_copy
+
+    update_recovery_copy(settings, recovery_copy_path())
+    workspace_registry.keep_registry_copy(registry)
+
+
 def read_if_present(path: Path) -> bytes | None:
     try:
         return path.read_bytes()
@@ -196,8 +207,6 @@ def _publish(entry, current, updated, compose_authority, *, before_publish=None)
     from daecore.config import (
         authority_config_path,
         parse_authority_document,
-        recovery_copy_path,
-        update_recovery_copy,
         validate_authority_document,
     )
     from daecore.testing.crashpoints import crashpoint
@@ -225,7 +234,7 @@ def _publish(entry, current, updated, compose_authority, *, before_publish=None)
     crashpoint('workspace-registry-committed')
     record |= {'phase': 'registered'}
     _write_record(record)
-    update_recovery_copy(new_payload, recovery_copy_path())
+    keep_last_good(new_payload, updated)
     return record
 
 
@@ -392,41 +401,32 @@ class _Interrupted:
         return None if payload is None else entry_from_payload(payload)
 
     def _keep_as_recovery_copy(self, document, registry) -> None:
-        from daecore.config import (
-            AuthorityConfigError,
-            recovery_copy_path,
-            update_recovery_copy,
-            validate_authority_document,
-        )
+        from daecore.config import AuthorityConfigError, validate_authority_document
 
         with _unresolved(AuthorityConfigError, OSError):
             validate_authority_document(document, registry)
-            update_recovery_copy(self.settings, recovery_copy_path())
+            keep_last_good(self.settings, registry)
 
     def _register(self, document, updated) -> None:
-        from daecore.config import (
-            recovery_copy_path,
-            update_recovery_copy,
-            validate_authority_document,
-        )
+        from daecore.config import validate_authority_document
 
         with _unresolved(OSError, ValueError):
             validate_authority_document(document, updated)
             workspace_registry.save_registry_unlocked(updated)
             _write_record(self.record | {'phase': 'registered'})
-            update_recovery_copy(self.settings, recovery_copy_path())
+            keep_last_good(self.settings, updated)
 
     def _revert_settings(self, registry) -> None:
         """Someone else changed the registry and this entry is not in it: put back the settings' exact bytes."""
         from daecore._atomic_file import atomic_write_bytes
-        from daecore.config import recovery_copy_path, update_recovery_copy
+        from daecore.config import recovery_copy_path
 
         if self.record['authority_existed']:
             preimage = self._preimage(registry)
             if not atomic_write_bytes(self.active_path, preimage):
                 raise _Unresolved(f'could not revert {self.active_path}')
             with _unresolved(OSError):
-                update_recovery_copy(preimage, recovery_copy_path())
+                keep_last_good(preimage, registry)
         else:
             self.active_path.unlink(missing_ok=True)
             recovery_copy_path().unlink(missing_ok=True)
@@ -459,12 +459,7 @@ class _Interrupted:
     def _refresh_recovery_copy(self, registry) -> None:
         """An edit made after both writes landed is newer state, not a conflict. It becomes the recovery copy only
         when valid; a broken edit keeps the last good copy."""
-        from daecore.config import (
-            parse_authority_document,
-            recovery_copy_path,
-            update_recovery_copy,
-            validate_authority_document,
-        )
+        from daecore.config import parse_authority_document, validate_authority_document
 
         if self.settings is None:
             return
@@ -475,7 +470,7 @@ class _Interrupted:
             if self._settings_landed():
                 raise
             return
-        update_recovery_copy(self.settings, recovery_copy_path())
+        keep_last_good(self.settings, registry)
 
 
 __all__ = [
@@ -484,6 +479,7 @@ __all__ = [
     'config_transaction_path',
     'configuration_change',
     'configuration_writer_locks',
+    'keep_last_good',
     'read_if_present',
     'recover_config_transaction',
     'require_no_journal',

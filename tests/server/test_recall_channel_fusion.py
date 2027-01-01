@@ -35,6 +35,7 @@ from tests._helpers.query_log import read_query_entries
 from tests._helpers.replies import internal_packet, shown_packet
 from tests._helpers.reranking import RerankerSession
 from tests._helpers.search_membership import membership_connection, memory_store_stub
+from tests._helpers.workspace_registry import damage_beyond_repair, forget_workspaces
 from tests._server_test_helpers import configured_server
 from tests._server_test_helpers import text_of as _text  # noqa: E402
 
@@ -602,7 +603,6 @@ def test_mcp_current_scope_returns_global_memory_and_discloses_only_the_fallback
 ):
     from daecore.server.attribution import request_cwd
     from daecore.server.reads import execution as read_execution
-    from daecore.workspace.registry import registry_path
     from daecore.workspace.registry_changes import set_workspace_disabled
 
     srv, reranker = fused_recall()
@@ -615,8 +615,7 @@ def test_mcp_current_scope_returns_global_memory_and_discloses_only_the_fallback
     elif scope == 'disabled':
         set_workspace_disabled('ws-test', True)
     elif scope == 'memory_only':
-        # A fresh home: the registry is readable and holds no workspace.
-        registry_path().unlink()
+        forget_workspaces()
     monkeypatch.setattr(server_tools_recall, 'extract_request_cwd', request_cwd)
     executions = []
     execute = read_execution.execute_search
@@ -671,13 +670,12 @@ def test_mcp_unknown_named_workspace_does_not_fall_back_or_run_inference(fused_r
 @pytest.mark.parametrize('scope', ['unresolved', 'memory_only'])
 def test_unresolved_workspace_uses_the_existing_memory_only_model_staging_fallback(fused_recall, monkeypatch, scope):
     from daecore.inference.model.registry import ModelStagingInProgress
-    from daecore.workspace.registry import registry_path
 
     srv, reranker = fused_recall()
     monkeypatch.setattr(server_tools_recall, 'extract_request_cwd', lambda _ctx: None)
     if scope == 'memory_only':
         # With no workspace to search, recall stays memory-only while the embedder stages.
-        registry_path().unlink()
+        forget_workspaces()
 
     def staging(_query):
         raise ModelStagingInProgress('embedder is staging')
@@ -870,10 +868,9 @@ def test_a_memory_only_recall_still_refuses_a_workspace_name_that_matches_nothin
 
 
 def test_a_memory_only_recall_reads_the_workspace_list_only_to_check_names(fused_recall):
-    from daecore.workspace.registry import registry_path
 
     fused_recall()
-    registry_path().write_text('not a registry', encoding='utf-8')
+    damage_beyond_repair()
     # Without names there is nothing to check, so an unreadable list cannot stop a memory search.
     packet = shown_packet(server_tools_recall.recall('memory note', id_prefix=['mem_'], workspaces='all'))
     assert packet['ok'] and packet['items']

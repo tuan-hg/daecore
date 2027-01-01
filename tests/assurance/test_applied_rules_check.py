@@ -16,6 +16,7 @@ from daecore.retrieval.assurance_provider.inspection import inspect_retrieval_ge
 from daecore.security.key_material import bootstrap_master
 from daecore.server.lifecycle import ServingContext
 from daecore.storage.index import file_ledger, metadata
+from tests._helpers.workspace_registry import damage_beyond_repair
 from tests.indexing.test_sweep import _DISCOVERY, _NOTE, _Embedder, _Workspace
 
 pytestmark = pytest.mark.usefixtures('index_and_store_write_authority', 'isolated_daecore_home', 'model_free_release')
@@ -71,7 +72,7 @@ def test_rules_that_cannot_be_read_leave_the_index_its_own_verdict(tmp_path, dam
     _Workspace(tmp_path, {'docs/a.md': _NOTE}, stanza=_DISCOVERY)
     config = load_config()
     if damage == 'workspace-list':
-        (home() / 'workspaces.toml').write_text('registry_version = [', encoding='utf-8')
+        damage_beyond_repair()
     else:
         for name in ('daecore.toml', 'daecore.toml.last-valid'):
             (home() / name).write_text('schema_version = 2\n' + ('[ignore' if damage == 'settings' else ''), encoding='utf-8')

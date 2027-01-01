@@ -325,7 +325,7 @@ def test_a_damaged_registry_is_never_blamed_on_the_settings_file(_isolate_config
     write_authority(home, top_level=active)
     (home / 'workspaces.toml').write_text('registry_version = [', encoding='utf-8')
 
-    with pytest.raises(ValueError, match='registry') as caught:
+    with pytest.raises(ValueError, match='the workspace list at') as caught:
         load_config()
     assert not isinstance(caught.value, AuthorityConfigError)
 

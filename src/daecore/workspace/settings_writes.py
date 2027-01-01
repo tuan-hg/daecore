@@ -10,6 +10,7 @@ from daecore.workspace import registry as workspace_registry
 from daecore.workspace.config_transaction import (
     configuration_change,
     configuration_writer_locks,
+    keep_last_good,
     read_if_present,
     require_no_journal,
     settle_earlier_change,
@@ -30,9 +31,7 @@ def accept_active_authority(setup_hash: str) -> bool:
     from daecore.config import (
         authority_config_path,
         parse_authority_document,
-        recovery_copy_path,
         semantic_group_identities,
-        update_recovery_copy,
         validate_authority_document,
     )
 
@@ -48,7 +47,7 @@ def accept_active_authority(setup_hash: str) -> bool:
             except (OSError, ValueError):
                 return True
             if applied:
-                update_recovery_copy(payload, recovery_copy_path())
+                keep_last_good(payload, registry)
     except (OSError, TimeoutError):
         return False
     return True
@@ -61,18 +60,15 @@ def provision_authority(payload: bytes) -> None:
     from daecore.config import (
         authority_config_path,
         parse_authority_document,
-        recovery_copy_path,
-        update_recovery_copy,
         validate_authority_document,
     )
 
     with configuration_change():
         settle_earlier_change('installing')
-        active = authority_config_path()
+        active, registry = authority_config_path(), workspace_registry.load_registry()
         current = read_if_present(active)
         if current is None:
-            validate_authority_document(parse_authority_document(payload, source=active),
-                                        workspace_registry.load_registry())
+            validate_authority_document(parse_authority_document(payload, source=active), registry)
             active.parent.mkdir(parents=True, exist_ok=True)
             if not atomic_write_bytes(active, payload):
                 raise OSError(f'could not create {active}')
@@ -80,7 +76,7 @@ def provision_authority(payload: bytes) -> None:
             raise ValueError(
                 'configuration authority changed after install approval'
             )
-        update_recovery_copy(payload, recovery_copy_path())
+        keep_last_good(payload, registry)
 
 
 def checked_settings(payload: bytes, edited: str, registry, source, stanza) -> bytes:
@@ -117,22 +113,17 @@ def extend_section(workspace_id: str, reviewed_sha256: str, edit: Callable[[str]
     from, and nothing else in it may change.
     """
     from daecore._atomic_file import publish_bytes
-    from daecore.config import (
-        authority_config_path,
-        parse_authority_document,
-        recovery_copy_path,
-        update_recovery_copy,
-    )
+    from daecore.config import authority_config_path, parse_authority_document
     from daecore.file_replace import PreimageChanged
     from daecore.workspace.intake_settings import settings_sha256
 
     with configuration_change(recover=True):
-        active = authority_config_path()
+        active, registry = authority_config_path(), workspace_registry.load_registry()
         payload = read_if_present(active)
         if payload is None or settings_sha256(payload) != reviewed_sha256:
             raise ValueError(_CHANGED_MEANWHILE)
         stanza = parse_authority_document(payload, source=active).stanzas[workspace_id]
-        saved = checked_settings(payload, edit(payload.decode('utf-8')), workspace_registry.load_registry(), active,
+        saved = checked_settings(payload, edit(payload.decode('utf-8')), registry, active,
                                  _extended(stanza, ignore=ignore, source=source))
         try:
             publish_bytes(active, saved, replaces=reviewed_sha256)
@@ -140,7 +131,7 @@ def extend_section(workspace_id: str, reviewed_sha256: str, edit: Callable[[str]
             raise ValueError(_CHANGED_MEANWHILE) from exc
         # The settings are saved. Daecore renews this copy itself when it next reads them.
         with suppress(OSError):
-            update_recovery_copy(saved, recovery_copy_path())
+            keep_last_good(saved, registry)
     return active
 
 
@@ -181,8 +172,6 @@ def finish_unlisted_removal(workspace_id, *, expected_registry, preimage, postim
         AuthorityConfigError,
         authority_config_path,
         parse_authority_document,
-        recovery_copy_path,
-        update_recovery_copy,
         validate_authority_document,
     )
 
@@ -200,7 +189,7 @@ def finish_unlisted_removal(workspace_id, *, expected_registry, preimage, postim
             validate_authority_document(parse_authority_document(postimage, source=path), registry)
         except AuthorityConfigError:
             return  # Another leftover's section keeps the file from loading, so it is no copy to fall back on.
-        update_recovery_copy(postimage, recovery_copy_path())
+        keep_last_good(postimage, registry)
 
 
 __all__ = ['accept_active_authority', 'checked_settings', 'extend_section', 'finish_unlisted_removal', 'provision_authority', 'renew_heading']

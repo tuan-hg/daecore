@@ -137,6 +137,7 @@ PUBLIC_MODULES = {
         'daecore.daemon_process.start',
         'daecore.daemon_process.stop',
         'daecore.daemon_process.watch',
+        'daecore.daemon_process.workspace_list',
     }),
     'daecore.inference': frozenset({
         'daecore.inference',

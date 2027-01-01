@@ -20,7 +20,6 @@ from daecore.sync.watcher_evidence import (
     read_watcher_evidence,
 )
 from daecore.time_utils import utc_now
-from daecore.workspace.identity import reject_workspace_suffix_collisions, short_suffix
 
 
 @dataclass(frozen=True)
@@ -89,7 +88,7 @@ def _collect(watcher: dict[str, Any], *, expects_watcher: bool) -> tuple[tuple[S
     consent = read('consent', consent_state, NativeConsentError, {})
     scans = read('discovery', read_native_discovery, NativeDiscoveryError, ())
     rows = SourceRows(registry, watcher, expects_watcher=expects_watcher)
-    records = read('workspaces', lambda: _workspaces(rows), ValueError, []) if registry is not None else []
+    records = [rows.workspace(entry) for entry in registry.workspaces] if registry is not None else []
     on_record = pair_recorded_sources(consent, scans)
     for recorded in on_record:
         if recorded.entry is None:
@@ -107,12 +106,6 @@ def _collect(watcher: dict[str, Any], *, expects_watcher: bool) -> tuple[tuple[S
     # Damaged connections cannot establish that a source is new or refused.
     records += [undecided(record) if sections['consent'] else record for record in found if record.source_id not in known]
     return _with_distinct_references(records), sections
-
-
-def _workspaces(rows: SourceRows) -> list[SourceRecord]:
-    entries = rows.registry.workspaces
-    reject_workspace_suffix_collisions([(short_suffix(entry.workspace_id), entry.workspace_id) for entry in entries])
-    return [rows.workspace(entry) for entry in entries]
 
 
 def _with_distinct_references(records: list[SourceRecord]) -> tuple[SourceRecord, ...]:

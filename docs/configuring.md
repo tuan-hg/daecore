@@ -20,6 +20,11 @@ workspaces. There is no `--config` flag. Repository-local `daecore.toml` and
 `daecore add` and `daecore remove`. If a workspace was deleted from it by hand,
 `daecore remove WORKSPACE` still clears what Daecore holds of it.
 
+If that file is damaged or deleted, Daecore uses its last good copy,
+`workspaces.toml.last-valid`, and puts the file back by itself. So an edit that
+Daecore cannot read is undone. The edited file stays in the same folder as
+`workspaces.damaged.toml`.
+
 ## Editing the file
 
 Let setup create the starting file, and keep its `schema_version` line unchanged.

@@ -243,7 +243,7 @@ def short_suffix(workspace_id: str) -> str:
     """The typeable tail of an identity, used to disambiguate equal names."""
     body = workspace_id[len(_PREFIX):] if workspace_id.startswith(_PREFIX) else workspace_id
     if not body:
-        raise ValueError(f"workspace identity {workspace_id!r} has no body")
+        raise ValueError("workspace_id has nothing after its prefix")
     return body[:_SUFFIX_LENGTH]
 
 
@@ -265,39 +265,7 @@ def validate_workspace_source_ref(source_ref: str, workspace_id: str) -> None:
     """Require the fixed workspace suffix while allowing a preserved name."""
     name, separator, suffix = source_ref.rpartition('@')
     if not separator or not name or suffix != short_suffix(workspace_id):
-        raise ValueError(
-            f'workspace source_ref {source_ref!r} does not match {workspace_id!r}'
-        )
-
-
-def reject_workspace_source_ref_collisions(
-    records: list[tuple[str, str]],
-) -> None:
-    """Refuse one human selector naming two different workspaces."""
-    seen: dict[str, str] = {}
-    for source_ref, workspace_id in records:
-        prior = seen.get(source_ref)
-        if prior is not None and prior != workspace_id:
-            raise ValueError(
-                f'source_ref {source_ref!r} collides between {prior!r} and '
-                f'{workspace_id!r}; this is an integrity failure'
-            )
-        seen[source_ref] = workspace_id
-
-
-def reject_workspace_suffix_collisions(
-    records: list[tuple[str, str]],
-) -> None:
-    """Refuse one displayed suffix naming two workspace identities."""
-    seen: dict[str, str] = {}
-    for suffix, workspace_id in records:
-        prior = seen.get(suffix)
-        if prior is not None and prior != workspace_id:
-            raise ValueError(
-                f'workspace suffix {suffix!r} collides between {prior!r} and '
-                f'{workspace_id!r}; this is an integrity failure'
-            )
-        seen[suffix] = workspace_id
+        raise ValueError('source_ref does not end in the first characters of workspace_id')
 
 
 def split_qualified_name(token: str) -> tuple[str, str] | None:
@@ -318,8 +286,6 @@ __all__ = [
     "normalize_root",
     "portable_root_remote",
     "qualified_name",
-    "reject_workspace_source_ref_collisions",
-    "reject_workspace_suffix_collisions",
     "root_key",
     "short_suffix",
     "split_qualified_name",

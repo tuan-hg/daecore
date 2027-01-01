@@ -11,12 +11,7 @@ import pytest
 from daecore.memory.native_import import NativeMemorySource
 from daecore.source_identity import SOURCE_ID_PREFIX, is_native_source_id
 from daecore.sync.identity import consent_identity_fields, mint_native_source_ref
-from daecore.workspace.identity import (
-    mint_workspace_source_ref,
-    reject_workspace_source_ref_collisions,
-    reject_workspace_suffix_collisions,
-    short_suffix,
-)
+from daecore.workspace.identity import mint_workspace_source_ref, short_suffix
 
 
 def test_workspace_source_ref_is_name_at_suffix():
@@ -157,22 +152,6 @@ def test_consent_identity_preserves_already_minted_fields():
         existing={'source_id': 'src_' + '1' * 32, 'source_ref': 'kept-ref'},
     )
     assert minted == {'source_id': 'src_' + '1' * 32, 'source_ref': 'kept-ref'}
-
-
-def test_source_ref_collision_is_an_integrity_error():
-    with pytest.raises(ValueError, match='collides'):
-        reject_workspace_source_ref_collisions([
-            ('same@aaaaaaa1', 'ws-1'),
-            ('same@aaaaaaa1', 'ws-2'),
-        ])
-
-
-def test_workspace_suffix_collision_is_an_integrity_error():
-    with pytest.raises(ValueError, match='suffix'):
-        reject_workspace_suffix_collisions([
-            ('aaaaaaaa', 'ws-1'),
-            ('aaaaaaaa', 'ws-2'),
-        ])
 
 
 def test_full_discovery_watermark_survives_restart_and_partial_scans(

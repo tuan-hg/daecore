@@ -5,6 +5,7 @@ import logging
 from pathlib import Path
 
 from daecore.daemon_process import stop
+from daecore.daemon_process.workspace_list import WorkspaceListKeeper
 from daecore.exception_text import type_name
 
 
@@ -57,6 +58,7 @@ class _WatcherObservation:
         self.serving = serving
         self.baseline_doc = baseline_doc
         self._observer = _OBSERVER_UNSTARTED
+        self._workspace_list = WorkspaceListKeeper()
         self._failed: set[str] = set()
 
     def _reconcile_corpus(self):
@@ -76,7 +78,7 @@ class _WatcherObservation:
 
     def poll(self):
         for name, observe in (('corpus', self._reconcile_corpus), ('native sources', self._reconcile_native),
-                              ('configuration', self._observe_config)):
+                              ('configuration', self._observe_config), ('workspace list', self._workspace_list.look)):
             try:
                 observe()
             except Exception as exc:  # noqa: BLE001 - the failed observation remains owed next tick

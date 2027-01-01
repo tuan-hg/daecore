@@ -222,7 +222,7 @@ def test_workspace_access_applies_to_both_id_forms_and_recovers(served, access):
     from daecore.storage.index import chunk_projection, connections
     from daecore.workspace.registry import load_registry, registry_path
     from tests._helpers.chunks import make_chunk, project_chunks
-    from tests._helpers.workspace_registry import save_registry
+    from tests._helpers.workspace_registry import damage_beyond_repair, save_registry
 
     tools, base, store = served
     content = 'An indexed source passage must obey current workspace access.'
@@ -243,7 +243,7 @@ def test_workspace_access_applies_to_both_id_forms_and_recovers(served, access):
     original = path.read_bytes()
     registry = load_registry()
     if access == 'unreadable':
-        path.write_text('not valid TOML [', encoding='utf-8')
+        damage_beyond_repair()
     else:
         entries = () if access == 'unregistered' else tuple(
             replace(entry, disabled=True) for entry in registry.workspaces

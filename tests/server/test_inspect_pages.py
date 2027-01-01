@@ -392,7 +392,7 @@ def test_document_pages_recheck_workspace_access_and_recover(served, access):
     from dataclasses import replace
 
     from daecore.workspace.registry import load_registry, registry_path
-    from tests._helpers.workspace_registry import save_registry
+    from tests._helpers.workspace_registry import damage_beyond_repair, save_registry
 
     tools, base, _store = served
     reference = _write(base, '# Private\n' + 'Retained workspace text.\n' * 2000)
@@ -403,7 +403,7 @@ def test_document_pages_recheck_workspace_access_and_recover(served, access):
     original = path.read_bytes()
     registry = load_registry()
     if access == 'unreadable':
-        path.write_text('invalid TOML [', encoding='utf-8')
+        damage_beyond_repair()
     else:
         entries = () if access == 'unregistered' else tuple(replace(entry, disabled=True) for entry in registry.workspaces)
         save_registry(replace(registry, workspaces=entries))

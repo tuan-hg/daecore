@@ -229,13 +229,13 @@ def test_invalid_authority_is_reported_while_commands_keep_the_last_accepted_cop
 
 
 def test_corrupt_registry_does_not_blame_the_authority(monkeypatch, tmp_path):
-    install_home = _install(tmp_path, monkeypatch)
-    (install_home / 'workspaces.toml').write_text(
-        'registry_version = [', encoding='utf-8',
-    )
+    from tests._helpers.workspace_registry import damage_beyond_repair
+
+    _install(tmp_path, monkeypatch)
+    damage_beyond_repair()
 
     status = inspect_config_application(daemon_running=True)
 
     assert status.valid is False
-    assert 'registry' in (status.error or '').lower()
+    assert 'the workspace list at' in (status.error or '')
     assert status.actions == ('daecore doctor',)

@@ -72,6 +72,8 @@ None of these files are encrypted.
 | `daecore.toml` | Your [settings](../configuring.md). The only file here that you edit |
 | `daecore.toml.last-valid` | The last settings that Daecore could use |
 | `workspaces.toml` | Your workspaces. `daecore add` and `daecore remove` change it |
+| `workspaces.toml.last-valid` | The last list of workspaces that Daecore could use. A damaged or deleted `workspaces.toml` is put back from it |
+| `workspaces.damaged.toml` | A damaged `workspaces.toml` that Daecore replaced. Daecore never reads it |
 | `external_imports.json` | Which agent memory folders you connected or refused |
 | `external_imports.damaged.json` | A copy of the file above, kept when setup had to replace a damaged one. Daecore never reads it |
 | `native-discovery.json`, `native-folders.json` | Agent memory folders that Daecore found, and connected ones that went missing |
