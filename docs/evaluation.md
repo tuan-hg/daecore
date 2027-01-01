@@ -1,10 +1,9 @@
 # Evaluation
 
-This page explains what Daecore's published measurements show and how to read
-them. Public benchmarks measure Daecore as a whole. The model cards report
-component measurements and their limits: read the
-measured population, relevance labels, candidate construction and runtime
-alongside a score.
+This page explains what Daecore's published measurements show and how to read them.
+There are two kinds. Public benchmarks measure Daecore as a whole. The model cards
+measure the two search models by themselves. Each score holds only for the questions, the
+labels and the device it was measured with, so read those together with the number.
 
 > [!NOTE]
 > A model comparison does not establish that an agent will make fewer mistakes,
@@ -25,83 +24,78 @@ Each benchmark has a page with its result, its method and its limits. The
 
 | Component | What its comparison measures | Public checks |
 |---|---|---|
-| [EmbeddingGemma retriever](https://huggingface.co/Daecore/embeddinggemma-300m-memory-ft-v2) | Dense retrieval, with separate full-pipeline and smaller-vector comparisons | SciFact, FiQA, NFCorpus, SciDocs and ArguAna |
-| [Ettin reranker](https://huggingface.co/Daecore/ettin-150m-memory-reranker-ft-v1) | Ordering within fixed candidate pools, apart from full-pipeline retrieval | FiQA and SciFact |
+| [Embedding model, EmbeddingGemma](https://huggingface.co/Daecore/embeddinggemma-300m-memory-ft-v2) | How well it finds passages by meaning. Separate comparisons cover the whole search and smaller vectors | SciFact, FiQA, NFCorpus, SciDocs and ArguAna |
+| [Reranker, Ettin](https://huggingface.co/Daecore/ettin-150m-memory-reranker-ft-v1) | How well it orders a fixed list of candidates, apart from the whole search | FiQA and SciFact |
 
-What each card reports beside its gains:
+The cards also report where a model got worse:
 
-- **Retriever:** the task panel uses questions with known useful evidence. The
-  card reports task-specific gains and public-benchmark losses relative to the
-  upstream model.
-- **Reranker:** its headline selects pools that contain useful evidence, so it
-  cannot measure passages retrieval missed. The card reports a loss on FiQA and
-  a small gain on SciFact.
+- **Embedding model:** the card reports gains over the original model at Daecore's own
+  task, and losses on public benchmarks. The questions for that task all have a known useful
+  passage.
+- **Reranker:** its main figure uses only lists that hold a useful passage. So it can't show
+  what the search missed before. It lost on FiQA and gained a little on SciFact.
 
-The task-specific retrieval panels are mostly generated and model-judged, without
-a human reference panel. These are **development panels reused during model
-development**, not untouched final tests. Public retrieval benchmarks informed development too.
-Reuse and model-made labels limit the conclusion. Private evaluation data is not published.
-The cards own the detailed metrics, exclusions and runtime qualifications.
+**What limits these results.** Models wrote most of the questions for Daecore's own task,
+and models judged the answers. No person checked them as a reference. The same questions
+were also used while the models were developed, and so were the public benchmarks. So they
+are **development measurements**, and not a final test on unseen questions. The private
+questions are not published. Each card has the details.
 
-Dense retrieval, fixed-pool reranking and a full retrieval pipeline answer
-different questions. A reranker cannot recover an absent candidate; a component's
-answerable-pool score cannot establish end-to-end recall. The full-pipeline
-comparisons keep retrieval misses within their stated query population. Returned
-passage relevance also differs from distinct-fact coverage or downstream agent
-success.
+**What the parts can't show.** A reranker can't bring back a passage that the search didn't
+find, so a good score for one part doesn't mean that the whole search finds more. And a
+useful passage is not yet a better answer, or an agent that finishes its task.
 
-The cards' provider checks cover particular artifacts, inputs and hardware; they
-do not prove every supported device has the same latency or ranking. Use [limitations](limitations.md) when interpreting
-those results for a new installation.
+**Devices.** The cards also check the models on certain hardware. Another device can be
+slower, or order results a little differently. [Limitations](limitations.md) describes what
+to expect.
 
-## Public reader-fidelity rerun
+<a name="public-reader-fidelity-rerun"></a>
 
-From a source checkout with the development environment prepared and `src` on
-`PYTHONPATH`, run:
+## Check the file readers yourself
+
+Daecore's tests check that its readers take every word, table cell and value out of a file,
+in the right place. Anyone can run them, from a source checkout with the development
+environment prepared and `src` on `PYTHONPATH`:
 
 ```text
 python -m pytest tests/indexing/test_fidelity_routes.py tests/documents/test_fidelity.py
 ```
 
-These use the committed
-[fidelity set](https://github.com/tuan-hg/daecore/blob/main/tests/fixtures/parser/fidelity/README.md):
-authored inputs with a handwritten key naming what each reader must find in its
-input and what it may leave out.
+The tests use
+[a set of files](https://github.com/tuan-hg/daecore/blob/main/tests/fixtures/parser/fidelity/README.md)
+written for this purpose. For each file, a person wrote down what its reader must find and
+what it may leave out.
 
-- Every authored file goes through each build route, and each route must store
-  exactly the passages the file's reader and the packer give.
-- The reader's units, facts and values must pass the key, and every unit must
-  reach a passage.
-- A file its reader does not parse must be left out for the reader's own reason.
-- The checker itself is tested on near misses: the right words at the wrong place,
-  a value from another row, or a fact without its cell must fail.
+- Every file goes through each way of indexing, and each way must store exactly the
+  passages that the reader and the packer give.
+- The reader must find everything on the list, and all of it must reach a passage.
+- A file that its reader can't read must be left out for the right reason.
+- The tests also check themselves with mistakes that are easy to miss: the right words in
+  the wrong place, a value from another row, or a fact without its cell must fail.
 
-The tests run under pytest's isolated homes and need no private evaluation data.
-They are not an installed CLI command.
-
-This is **reader fidelity**: not a reproduction of private retrieval scores, a
-model benchmark or a measurement of agent benefit. The
-[route test](https://github.com/tuan-hg/daecore/blob/main/tests/indexing/test_fidelity_routes.py)
+The tests use temporary folders and need no private data. They show that files are read
+correctly. They say nothing about the quality of a search, a model or an agent's work. The
+[test itself](https://github.com/tuan-hg/daecore/blob/main/tests/indexing/test_fidelity_routes.py)
 shows the comparison, and the
-[development test guide](https://github.com/tuan-hg/daecore/blob/main/docs/development/tests.md)
-covers the source environment.
+[guide to the tests](https://github.com/tuan-hg/daecore/blob/main/docs/development/tests.md)
+explains how to prepare the environment.
 
-## Interpreting a local result
+<a name="interpreting-a-local-result"></a>
 
-Compare runs only when their input population, expected evidence, retrieval
-scope, model artifacts and runtime are identified.
+## Measure it yourself
 
-- A passing structural test shows that contract held on those fixtures, and a
-  successful install shows its checks completed. Neither establishes retrieval
-  quality on a different corpus.
-- Inspect missing evidence and degraded-service notices before drawing a
-  quality conclusion.
-- Source text and query logs need the same
-  [privacy review](privacy-and-security.md#diagnostics-and-sharing-logs) as other
-  content before you publish them.
+Compare two runs only if you know that they used the same questions, the same expected
+answers, the same workspaces, the same models and the same version of Daecore.
+
+- A test that passes, or an installation without errors, doesn't show how well a search
+  does on your documents.
+- Before you judge the quality of a result, read its notices. A part of Daecore may not have
+  been available.
+- Documents and query logs can be private, so
+  [read them before you publish them](privacy-and-security.md#diagnostics-and-sharing-logs).
 
 ## Related pages
 
-- [Limitations](limitations.md#retrieval-and-models): search on the CPU and
+- [Limitations](limitations.md#search-and-models): search on the CPU and
   unconfirmed results.
 - [Troubleshooting](troubleshooting.md#search-results): when results look wrong.

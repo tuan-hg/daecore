@@ -457,7 +457,7 @@ A search has a fixed time limit. When it runs out, the agent's reply says
 
 **When a save timed out,** the memory may still have been stored. The same agent
 app can repeat the identical call within an hour: Daecore then returns the first result instead of
-saving twice. See [recovering a lost reply](reference/mcp-results.md#recover-a-lost-response-or-continue-a-read).
+saving twice. See [recovering a lost reply](reference/mcp-results.md#recover-a-lost-reply-or-continue-a-read).
 
 In `daecore status --json`, `recall_ready` says whether Daecore accepts searches, and
 `search_timeouts.repeating` whether recent ones kept running out of time.

@@ -1,129 +1,119 @@
 # Document formats
 
-Daecore indexes the current text of files in registered workspaces. Source edits
-refresh their passages and source locations. Document editing history stays in
-the source application; Daecore keeps the current indexed projection.
+This page lists the files Daecore can read, what it takes from each format, and the
+limits. Daecore indexes the text a file has now, and reads the file again when it changes.
 
 ## Supported inputs
 
-The table distinguishes automatic discovery from explicitly declared sources.
-Discovery applies ignore rules and protected directories. A supported extension does not
-guarantee that a file is readable or useful to index.
-
-For file exclusions, see [ignore rules and declared-source exclusions](../configuring.md#ignore-policy).
+*Automatic* means that [discovery](../architecture/discovery.md) finds these files by
+itself, unless an [ignore rule](../configuring.md#ignore-rules) leaves them out. The other
+formats need a [declared source](../configuring.md#workspace-sources-and-discovery). A file
+with a listed extension can still turn out to be unreadable.
 
 | Format | Extensions | Discovery | Content |
 |---|---|---|---|
 | Markdown | `.md`, `.markdown`, `.mdx` | Automatic | Text, headings, lists, tables and written links |
 | Text markup | `.rst`, `.adoc`, `.org` | Automatic | Text, headings and literal blocks; directives and macros are not expanded |
-| Plain text | `.txt` | Declared sources | Text |
-| PDF | `.pdf` | Automatic | Existing text, with page locations |
-| Local HTML | `.html`, `.htm` | Declared sources | Static text, headings, lists, tables with merged cells and written links; only the main region of a page that marks one |
+| Plain text | `.txt` | Declared source | Text |
+| PDF | `.pdf` | Automatic | The text it holds, with page numbers |
+| Local HTML | `.html`, `.htm` | Declared source | Text that needs no script, headings, lists, tables with merged cells and written links; only the main region of a page that marks one |
 | Word | `.docx` | Automatic | Current paragraphs, headings, list text, tables with merged cells, headers and footers |
 | PowerPoint | `.pptx` | Automatic | Slide text, grouped text, tables with merged cells and speaker notes |
-| Structured records | `.csv`, `.json`, `.jsonl`, `.ndjson` | Declared sources | Rows, records and lines, each value with its column, key or pointer |
-| Logs | `.log` | Declared sources | Text |
+| Record files | `.csv`, `.json`, `.jsonl`, `.ndjson` | Declared source | Rows, records and lines, each value with its column, key or pointer |
+| Logs | `.log` | Declared source | Text |
 
-Document extraction is included in the default installation. The
-`pypdfium2` wheel supplies PDFium and the licence notices for the binding,
-the engine and its bundled libraries. Microsoft
-Office and a browser are not required. Files are checked against their actual
-format before extraction. Local HTML never fetches linked resources or runs
-scripts.
+You need no other program for this, neither Microsoft Office nor a browser. PDFs are read
+by PDFium, which comes with Daecore in the `pypdfium2` package, licence notices included.
+Daecore checks that a file really has the format of its extension. It never loads what an
+HTML file links to, and never runs a script.
 
-PDF, Word and PowerPoint reports are also eligible inside evaluation
-directories. Private material, raw datasets, training inputs and other protected
-evaluation subtrees retain their existing exclusions. See
-[source settings](../configuring.md#workspace-sources-and-discovery).
+HTML needs a declared source because generated sites and coverage reports would otherwise
+fill the index.
 
-HTML requires a declaration even in evaluation directories. This keeps generated
-sites and coverage output out of discovery; selected HTML files and directories
-still support extraction, links, refresh and removal.
+## What is left out
 
-## Coverage and omissions
+If a part of a file can't be read, Daecore keeps the rest and says what is missing.
+`daecore sources` shows it, and a passage names the format and the place it comes from.
 
-Useful text is retained when other content cannot be extracted. Source reports
-identify omissions, and inspected passages carry the original format, provider
-and source locations. A PDF without extractable text reports `no_text_layer`.
-PDFium reports recovery when it rebuilds a PDF's cross-reference table. The HTML
-reader reports markup errors it reads past. A file the decoder cannot finish is
-left out. In an Office file, only the parts that hold text have to be sound: a
-missing picture or a damaged theme does not matter.
+- **A PDF without text,** such as a scan, is left out with the reason `no_text_layer`.
+- **A damaged PDF or HTML file** is read as far as possible, with a note about what was
+  repaired.
+- **A file the decoder can't finish** is left out.
+- **In an Office file,** only the parts that hold text have to be intact. A missing picture
+  or a damaged theme doesn't matter.
 
-In a PDF or a web page, a character that text cannot hold, such as a NUL or half
-of one that a damaged font map gives, becomes the replacement character
-(U+FFFD), and `daecore sources` counts it as a replaced character. In a Word or
-PowerPoint file, common symbols of fonts such as Symbol and Wingdings become
-normal characters. Any other symbol of such a font is replaced and counted the
+Some characters can't be kept. In a PDF or a web page, a character that is not valid text
+becomes the replacement character (U+FFFD), and `daecore sources` counts how many there
+were. In a Word or PowerPoint file, common symbols of fonts such as Symbol and Wingdings
+become normal characters. Any other symbol of such a font is replaced and counted in the
 same way.
 
-| Format | Outside the extraction boundary |
+| Format | Not read |
 |---|---|
 | PDF | OCR, images, drawings, non-link annotations and visual layout reconstruction. Multi-column reading order and unusual font encodings can be imperfect. |
 | HTML | Script-generated content, CSS layout, external resources, embedded objects and explicitly hidden content. Stylesheets are not evaluated. When a page marks a `main` region, or holds a single `article`, the rest of the page, such as navigation and footers, is left out and counted. A page with several articles and no `main` is read whole. |
 | Word | Comments and editing history; footnotes, endnotes, text boxes, drawings, equations and embedded objects; text that Word's own setting hides, counted in characters. Automatic list numbering is not reconstructed; list text remains. |
 | PowerPoint | Images, charts, SmartArt, equations, embedded media and text supplied only by masters or layouts. Text follows stored shape order. |
 
-A Word paragraph is a heading when it has an outline level, the setting behind
-Word's own table of contents. The level can come from the paragraph, its style or
-a style that one is based on. Word's `Title` style counts as level 1.
+- **Headings in Word:** a paragraph is a heading when it has an outline level, the setting
+  behind Word's own table of contents. The level can come from the paragraph, its style or
+  a style that one is based on. Word's `Title` style counts as level 1.
+- **Tracked changes in Word:** inserted text is read, and deleted text is not, also in
+  table rows and cells. The file itself stays as it is.
+- **Places:** a PDF has page numbers and a presentation has slide numbers. Word and HTML
+  files have no fixed pages, so Daecore names the block of text instead.
 
-Word extraction includes inserted text and excludes tracked deletions, including
-deleted table rows and cells. It does not accept changes or modify the file.
-Word and HTML locations describe source blocks; page numbers are not invented
-for formats whose pagination depends on rendering.
+Files with a password need an unlocked copy. Daecore can't read old `.doc` and `.ppt`
+files, Office files with macros or Strict Open XML, nor EPUB, OpenDocument, spreadsheets,
+email exports and Apple iWork files.
 
-Password-protected files need an unlocked copy. Legacy `.doc` and `.ppt`,
-macro-enabled Office formats and Strict Open XML are unsupported. EPUB,
-OpenDocument, spreadsheets, email exports and Apple iWork files remain outside
-this format set.
+<a name="links-and-source-identifiers"></a>
 
-## Links and source identifiers
+## Links
 
-Every indexed file and section uses the existing document identifiers. Its
-passages still point to the original file. Extracted links enter the same graph
-as links in Markdown; a target must be indexed and visible to the agent before
-it can be followed.
+Agents can follow the links in these files as they follow links in Markdown. The target
+must be indexed, and the agent's request must be allowed to see it.
 
-| Format | Links retained |
+| Format | Links that are kept |
 |---|---|
 | PDF | URI hyperlinks and destinations on another page of the same PDF |
 | HTML | Hyperlinks, element IDs and named anchors; relative links respect the document's base URL |
 | Word | Explicit hyperlinks and bookmarks in extracted text |
 | PowerPoint | Text and shape hyperlinks; named, first, last, next and previous slide targets |
 
-Web links remain external references. Extraction never fetches their contents
-or runs a linked action. PDF scripts, launch actions and remote-document actions,
-PDF link addresses that cannot be read, Word field-code hyperlinks, and
-unsupported PowerPoint actions are reported as omissions. Targets in omitted content can remain unresolved. Bare URLs and prose
-paths follow the same recognition rules as text documents; no relationship is
-inferred from similar wording.
+A web link stays a link to the web. Daecore never loads its target and never runs an
+action. It reports as left out:
 
-## Extraction limits
+- scripts in a PDF, and links that start a program or open another document;
+- PDF links whose address can't be read;
+- Word links made with field codes;
+- PowerPoint actions it doesn't support.
 
-Every change tests the decoder on Windows, Linux and macOS. The Windows decoder
-can read its interpreter, its private reader files and anything Windows permits
-every app to read.
-It receives the document bytes from Daecore. The decoder handles one request
-at a time and serves up to 32 documents from one workspace before replacement.
-It exits at the end of the run. Setup and
-update check the reader's sandbox. On Windows, the service sets the sandbox up
-again when part of it is missing, for example after a home move, and checks it.
-While a device cannot verify the sandbox,
-new and changed documents in these formats wait. Earlier passages stay
-searchable. Run `daecore doctor` for the installation's finding. A document
-over its time or memory limit records a failed attempt, keeps its earlier
-passages and is read again later. A
-document over any other limit is left out as unsupported, with the exact limit
-recorded, and indexing continues with the other files. Truncated text is never
-published as a complete result, and the left-out document's earlier indexed copy
-is removed so the index matches the files. Indexing ends with a count of left-out files that points to
-`daecore sources`. A decoder that fails or cannot be stopped records a failed
-attempt for that document, which keeps its earlier passages and is read again
-later. The workspace-wide capture budget still stops the operation and keeps the
-previous published index.
+A link to something that was left out leads nowhere. A bare web address or a path in the
+text is treated as in a text document.
 
-| Limit | Ceiling |
+<a name="extraction-limits"></a>
+
+## Limits
+
+PDF, Word, PowerPoint and HTML files are read by the *decoder*, a separate process in a
+sandbox. [Architecture](../architecture/README.md#the-parts-of-a-running-installation)
+explains what it may do. While Daecore can't confirm that the sandbox holds, new and
+changed files in these formats wait, and earlier passages stay searchable. `daecore doctor`
+then names the cause.
+
+What happens to a file that reaches a limit depends on the limit:
+
+- **Time or memory:** the attempt failed. The earlier passages stay, and Daecore reads the
+  file again later. The same happens when the decoder crashes.
+- **Any other limit:** the file is left out, with the exact limit as the reason. Its earlier
+  passages go too, so that the index matches the files. Daecore never indexes half a file as
+  if it were whole.
+
+The other files go on either way. At the end, Daecore counts the files it left out, and
+`daecore sources` lists them.
+
+| Limit | At most |
 |---|---|
 | PDF, DOCX or PPTX input | 64 MiB per file |
 | HTML input | 16 MiB per file |
@@ -132,18 +122,22 @@ previous published index.
 | Expanded Office package | 128 MiB |
 | One Office XML part | 8 MiB |
 | Extracted text | 8 MiB per document |
-| Decoder startup | 30 seconds to signal readiness |
-| Decoder request | 30 seconds to send the bytes and receive the reply |
-| Decoder allocation | 512 MiB |
-| Encoded decoder reply | 16 MiB |
+| Start of the decoder | 30 seconds |
+| Reading one file in the decoder | 30 seconds |
+| Memory of the decoder | 512 MiB |
+| The decoder's answer | 16 MiB |
 
-Office packages also have limits on entries and nesting; PDF
-annotations are bounded too. PDFium expands PDF page streams inside the
-decoder's memory limit and request deadline. Each file's reading budget and the workspace
-capture budget still apply after extraction.
-These are processing ceilings, not a promise that every file below them will
-fit all other limits.
+Office files also have limits on the number and nesting of their parts, and PDFs on their
+annotations. A file must stay within all the limits, so a small file can still reach one.
+[Documents and indexing](../architecture/documents.md#parsing-has-explicit-resource-limits)
+explains the limits that apply to every format.
 
-Use [`daecore sources`](cli.md#daecore-sources) to inspect an excluded or partially
-extracted file. [Documents and indexing](../architecture/documents.md) explains
-discovery, source identity, citations and refresh behavior.
+## Related pages
+
+- [Adding project documents](../project-documents.md): how to add, declare and leave out
+  files.
+- [`daecore sources`](cli.md#daecore-sources): shows what was left out of a file, and why.
+- [Documents and indexing](../architecture/documents.md): how a file is read, cited and kept
+  up to date.
+- [PDF, Word, PowerPoint and HTML files are not read](../troubleshooting.md#pdf-word-powerpoint-and-html-files-are-not-read):
+  what to do.

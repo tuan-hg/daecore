@@ -1,45 +1,43 @@
 # Tool replies
 
-This reference describes how Daecore's tool replies are shaped and how to read
-them, for agents and for code that parses them. Daecore returns one compact JSON
-object in `content[0].text`. The tool name comes from the call, so the reply
-does not repeat it, and it does not duplicate its body in `structuredContent`.
-For inputs, use the [MCP reference](mcp-tools.md).
+This reference explains how to read what Daecore's tools return. It is for agents, and for
+code that reads the replies. For what goes into a call, see the
+[MCP reference](mcp-tools.md).
 
-**On this page:** [Discover the contract](#discover-the-current-contract) · [Read a reply](#read-the-result-before-choosing-another-action) · [Select records](#select-records-and-follow-their-evidence) · [Corrections](#follow-corrections-without-treating-old-wording-as-current) · [Reviewed-state tokens](#copy-reviewed-state-tokens-exactly) · [New decision or undo](#distinguish-a-new-decision-from-undo) · [Lost replies and continuations](#recover-a-lost-response-or-continue-a-read)
+A reply is one JSON object, in `content[0].text`. It doesn't repeat the name of the tool,
+because the call has it, and there is no second copy in `structuredContent`. In an ID,
+`mem_` stands for saved memory and `imp_` for agent memory.
+[How Daecore works](../how-daecore-works.md#words-you-will-meet) explains all the words.
+
+**On this page:** [Schemas](#discover-the-current-contract) · [Read a reply](#read-the-result-before-choosing-another-action) · [Select records](#select-records-and-follow-their-evidence) · [Corrections](#follow-corrections-without-treating-old-wording-as-current) · [Revision tokens](#copy-revision-tokens-exactly) · [New decision or undo](#distinguish-a-new-decision-from-undo) · [Lost replies and continuations](#recover-a-lost-reply-or-continue-a-read)
 
 ## Discover the current contract
 
-Read `daecore://capabilities` for the `result_contracts.uri` resource. That
-resource lists:
+Code that reads replies can get their exact shape as JSON Schema. Read
+`daecore://capabilities`, and follow its `result_contracts.uri`. That resource lists:
 
-- a digest of its result definitions;
-- one schema resource per tool, such as `daecore://contracts/inspect`.
+- one schema for each tool, such as `daecore://contracts/inspect`;
+- a digest of all of them.
 
-Fetch only the definitions your code needs. The schemas describe the public
-success, refusal and error replies, not the richer internal packets behind them,
-and the ordinary MCP result channel is unchanged.
+Load only the schemas your code needs. They cover successful replies, refusals and errors.
+Keep them together with the digest, and check each reply against the schema.
 
-Cache definitions by their digest, and validate each result against the current
-schema.
+- The digest changes when the shape of a reply changes. It says nothing about arguments or
+  behavior. The tool list describes the arguments, and the version of the package tells you
+  the release.
+- If your code doesn't know a shape, let it stop with an error. It must not guess what a
+  field means, or drop an argument it doesn't know and try again.
+- A new version can add optional fields. Allow for them, or load the schema again.
 
-- The digest identifies the output structure. It covers neither input arguments
-  nor unchanged behavior: the tool list describes inputs, and the installed
-  package version identifies the release. There is no separate manual contract
-  counter.
-- Refuse an unsupported shape explicitly. Do not guess what a field means, or
-  strip unfamiliar write arguments and retry.
-- Optional fields are additive only for consumers that tolerate them or refresh
-  their schema.
-- MCP protocol negotiation and stored-data versions are separate matters.
+<a name="read-workspace-documents"></a>
 
-## Read workspace documents
+## Read project documents
 
-- `worktree_checkout` identifies the registered checkout Daecore verified
-  for an unregistered Git worktree. Its index excludes worktree-only edits.
-  New saves use that project's origin. From the worktree, use `target_id`
-  or the absolute `target_path` in a registered checkout for a citation.
-  A relative path there refuses the whole write, a save included, with
+- `worktree_checkout` names the checkout whose index Daecore used for a Git worktree
+  that you haven't added. That index doesn't hold edits made only in the worktree.
+  New saves count as saved in the checkout's project. To cite a document from the
+  worktree, use its `target_id`, or the absolute `target_path` in a checkout that
+  you added. A relative path there refuses the whole write, a save included, with
   `invalid_request` and the affected field.
 - On a recall item, `also_in.count` counts other files containing the same
   text within the query filters. `also_in.files` shows up to three workspace
@@ -51,12 +49,13 @@ schema.
   gives its original character count. For PDF, Word, PowerPoint and HTML,
   `source_document` describes the reader and locations. A document inspection
   can give each omission's reason, measure, extent and position in the file.
-- In `health`, `content.workspace_files` lists a serving workspace only when it
+- In `health`, `content.workspace_files` lists a workspace only when it
   has out-of-date, not-indexed-yet or left-out files, or a cleanup offer, with
-  each count that is not zero. Before its first survey, those counts are null. When
-  `offer_cleanup` appears, offer to review that workspace's files with the
-  management skill; `flagged_files` says how many it flagged. The memory
-  citation and code reference queues have their own counts.
+  each count that is not zero. Before the files were first counted, those counts are null.
+  When `offer_cleanup` appears, offer to review that workspace's files with the
+  `daecore-management` skill; `flagged_files` says how many files Daecore
+  [suggests to leave out](../architecture/discovery.md#files-the-review-suggests). The
+  review queues for citations and code references have their own counts.
 
 ## Read the result before choosing another action
 
@@ -77,19 +76,16 @@ milliseconds. A refusal or error has one `error` object:
 The MCP reference lists the usual next step for each
 [refusal code](mcp-tools.md#refusal-codes), and whether a retry can work.
 
-A committed write whose search publication is unavailable still reports its
-saved outcome, with a notice. An interrupted operation can instead report that
-recovery must finish: do not infer a rollback from a timeout or a missing
-response.
+A change can be saved before the index has it. The reply then reports it as saved, with a
+notice. After an interruption, a reply can say that a recovery must finish first. A timeout
+or a missing reply doesn't mean that nothing was saved.
 
 ### Empty, missing and incomplete
 
-- An empty result list may be omitted where absence means empty. Counts stay
-  with their data.
-- An unavailable or incomplete check is not an empty result: its state or a
-  notice discloses it. A missing support warning does not certify evidence as
-  current when some citation checks failed.
-- Source passages are indexed snapshots, not live file reads.
+- An empty list can be left out of a reply, where that can only mean "none".
+- A check that could not run is not an empty result: its state or a notice says so. If some
+  citation checks failed, a memory without a flag isn't proved to be current.
+- A passage is the text that was indexed, not the live file.
 
 ### Counts
 
@@ -160,16 +156,16 @@ full.
 
 | Item | Date |
 |---|---|
-| Owned memory | Its save date |
-| Imported section | Its source-written date, or a labelled local recording date when that is unavailable |
-| Passage | Its file's date, or when that revision was first indexed |
-| File and heading views | The file date |
-| Imported whole file | A verified local recording of its exact bytes, labelled `recorded` |
+| Saved memory | When it was saved |
+| Agent memory, one section | When the section was written, or when Daecore recorded it if that isn't known. The label says which |
+| Passage | Its file's date, or when that version was first indexed |
+| A file or a heading | The file's date |
+| Agent memory, a whole file | When Daecore recorded exactly this content, labelled `recorded` |
 
 `first_indexed` is an observation date, not a claim about when a source was
 written. `recent_context` keeps the change's `activity_at` separately. Related
 inspection bodies keep their exact strings, with `body_dates` keyed by the same
-ids.
+IDs.
 
 ### Notes and automatic detail
 
@@ -183,12 +179,11 @@ visible.
 - When a reply has room, it can add whole notes (recall and browse), compact
   correction context, origin labels, selected browse text or nearby source
   context. Sections you request keep priority.
-- Automatic additions change neither ranking, the selected ids, saved text nor
+- Automatic additions change neither ranking, the selected IDs, saved text nor
   edit tokens.
 
-Recall treats the notes it shows as evidence, inside the same size limit as the
-passages. Each memory starts with a preview of up to two whole notes. When a reply
-is too large, notes on results 11 to 20 are left out first, and passages are
+The notes that recall shows count toward the same size limit as the passages. Each
+memory starts with a preview of up to two whole notes. When a reply is too large, notes on results 11 to 20 are left out first, and passages are
 shortened next. A note on one of the first ten results is left out only when no
 passage text remains to shorten. A note is shown whole or not at all.
 
@@ -256,7 +251,7 @@ query.
   the first page also shows its [recall returns](../architecture/memory.md#recall-returns).
   To see individual deliveries, request `delivered_queries` and follow its cursor.
 - `include=["bodies"]` adds the wording of every other memory in its correction
-  history; those records can also be inspected by their own ids.
+  history; those records can also be inspected by their own IDs.
 - A source neighborhood known to be empty adds no context block; a failed lookup
   is reported as unknown.
 
@@ -274,7 +269,7 @@ next. These are the others.
 | `first_recorded_at` | When the claim a replacement took over was first saved |
 | `links` | What a memory cites, points to and mentions |
 | `file_links` | The links in a passage's file |
-| `support` | The flagged citation's edge id, its file (`target_path`, `moved_to`), and the repair tool and tokens. `more` counts further flags; `unavailable` means support could not be checked |
+| `support` | The flagged citation's edge ID, its file (`target_path`, `moved_to`), and the repair tool and tokens. `more` counts further flags; `unavailable` means support could not be checked |
 | `workspace`, `origin_workspaces` | Where the item came from |
 | `relevance` | `low_confidence`: no item met the threshold. `unconfirmed` or `unconfirmed_no_reranker`: the final ranking step did not finish, or none is set up |
 
@@ -282,14 +277,14 @@ next. These are the others.
 
 | Field | Meaning |
 |---|---|
-| `source_path`, `section_path` | The file and section an imported memory came from |
-| `piece` | One part of a longer imported file: its `number` of `count`, with the `previous_id` and `next_id` parts |
+| `source_path`, `section_path` | The file and section that a piece of agent memory came from |
+| `piece` | One part of a longer file of agent memory: its `number` of `count`, with the `previous_id` and `next_id` parts |
 | `workspace_offset`, `workspaces_total` | Mark a code reference whose workspaces continue on another page |
 | `watched_files` | Up to 32 files that Daecore watches because the memory names them |
 | `original_chars`, `offset_chars` | A document's full length, and where this page of its text starts |
 | `root`, `items` | With `links=true`: the item, and each link's kind, direction, owner, `edge_id`, `status`, unavailable `reason` and `repair` |
 
-For a `corr_` id, the reply gives the correction's `operation`, `at`, `reason`
+For a `corr_` ID, the reply gives the correction's `operation`, `at`, `reason`
 and `created_by`, the memories it `retired`, its `replacement`, the
 `citations_added` and the `notes_left`. Its `undo` is `possible`, `blocked` with
 up to five `blockers`, or `unchecked` with a `note`. A correction that was undone
@@ -322,7 +317,7 @@ across pages.
 | `newer_changes` | Changes made since the first page, up to 100 |
 | `history_starts` | Each kind of change whose kept history begins later than `since` |
 
-A page ends at twenty entries or 24,000 bytes. A document or imported file
+A page ends at twenty entries or 24,000 bytes. A document or a file of agent memory
 appears once however much of it changed. A note withdrawn between pages can let
 its memory appear again.
 
@@ -343,8 +338,8 @@ the models nor replaces `daecore doctor`.
 
 - A problem count, such as pending search updates, appears only when it is not zero.
   A count that could not be read is null.
-- `content.corpus_chunks` counts the passages recall can return. With no workspace
-  registered it is 0, which is a normal setup. It is null when the index can't be
+- `content.corpus_chunks` counts the passages recall can return. If you haven't added a
+  workspace it is 0, which is a normal setup. It is null when the index can't be
   read or counting it takes more than 15 seconds.
 - Add `include: ["telemetry"]` only when latency, faults, disk, capacity or index
   figures help. `citations` and `code_references` add the two
@@ -358,7 +353,7 @@ Durations are whole milliseconds, left out when they round to 0.
 |---|---|
 | `outcome` | What was done, such as `created`, `reaffirmed`, `replaced`, `retired`, `merged`, `reverted`, `annotated` or `unchanged` |
 | `retry.replayed` | The reply repeats a result already saved by an identical call within the hour |
-| `adoption_event_id` | A record of making retired wording current again. It cannot be undone by this id |
+| `adoption_event_id` | A record of making retired wording current again. It cannot be undone by this ID |
 | `citations_refused` | Every citation that could not be made: where the request wrote it (`citation`), its `code`, and its `message` unless `error` already gives it. `remember` saves the memory without them; the other tools write nothing. A replayed reply keeps only `citation` and `code` |
 | `citations_refused[].choices` | For a quote that stands in several places, up to eight whole citations, one for each place that can be told apart, each tried before it is shown. Copy the one the claim rests on. One with an `edge_id` is an `edit`, where `null` drops a quote as the request did |
 | `citations_refused[].part_found` | For a missing quote, the longest part of it that does stand there |
@@ -371,15 +366,15 @@ Durations are whole milliseconds, left out when they round to 0.
 | `blockers`, `blockers_total` | Up to five later items that prevent an undo, and how many there are |
 | `active_notes`, `still_flagged` | Notes the memory now holds, or code references still flagged after an acknowledgment |
 | `next` after a save that left citations out | An `update_citations` call for the new memory. Add the repaired citations to it |
-| `next` after a fourth note | The memory's notes are full. For an owned memory, a `correct_memory` call that can turn the text and its notes into one |
+| `next` after a fourth note | The memory's notes are full. For a saved memory, a `correct_memory` call that can turn the text and its notes into one |
 
 ## Select records and follow their evidence
 
-The [MCP reference](mcp-tools.md) describes each read. This section adds what
-holds across them.
+The [MCP reference](mcp-tools.md) describes each tool. This section adds what holds for all
+of them.
 
-`browse` is the first choice for exact selection and chronology. To trace a
-topic's saved versions from the oldest:
+`browse` is the first choice for an exact list, in order of date. To follow how a topic
+changed, from its oldest memory:
 
 ```json
 {
@@ -416,29 +411,29 @@ topic's saved versions from the oldest:
   words, not the meaning of the question.
 - **Sizes.** `size` counts a record's own text in characters, from where any
   title or heading frame its source added ends.
-- **Known ids keep their scope.** Inspecting a document or passage by id checks
-  enabled-workspace access and agent-memory consent; it does not narrow the id
-  to the request's current workspace.
+- **An ID works in every workspace.** `inspect` opens a document or passage from any
+  enabled workspace, and agent memory while its source is connected, and not only from the
+  workspace of the request.
 
 ### Mentions and citations
 
-Ids written in an owned memory body or active note are mentions: `mem_`, `imp_`,
-`corp_` and `doc_`, followed by 8 to 64 lowercase hexadecimal characters.
+An ID written in the text of a saved memory or in one of its notes is a *mention*: `mem_`,
+`imp_`, `corp_` or `doc_`, followed by 8 to 64 lowercase hexadecimal characters.
 
 - Prose and inline code count; code blocks, comments and front matter do not.
 - A mention resolves among visible targets when read, an ambiguous prefix is
   refused, and a mention does not follow a replacement.
-- Cite only what a claim rests on. Write the id of a memory it replaces or only
+- Cite only what a claim rests on. Write the ID of a memory it replaces or only
   names as a mention: a citation to a retired memory reads `gone`, and the
   correction itself records the replacement.
 
-Before relying on a memory with a flagged citation, check the source. If the
-check is inconclusive, leave the memory unchanged. When the source establishes
-what changed, choose the repair below. Use `update_citations` for citation edits.
+Before relying on a memory with a flagged citation, check the source. If that doesn't
+settle it, leave the memory as it is. Once you know what changed, choose the repair below.
+`update_citations` makes all changes to citations.
 
 | Status | Repair |
 |---|---|
-| `changed`, the quoted words still stand where they were, and the source still supports the claim | Renew it by its edge id, binding it to the source as it reads now |
+| `changed`, the quoted words still stand where they were, and the source still supports the claim | Renew it by its edge ID, binding it to the source as it reads now |
 | `changed`, the quoted words themselves were edited, and the source still supports the claim | Edit its `target_quote` to the words that stand `now` |
 | `changed`, because a line of a source file moved and another took its place | Edit it with the same `target_quote`, which binds the words where they stand now |
 | `moved` | Edit its `target_path` to `moved_to` |
@@ -458,12 +453,12 @@ what changed, choose the repair below. Use `update_citations` for citation edits
   surroundings were rewritten too reads `gone`.
 - A citation that quotes a source file is compared with the file itself, not with
   the index. Its `target_path` names the file, and it has no `target_id`, because
-  no read tool opens such a file by id. In `outgoing_links`, `citations_carried`
-  and `citations_dropped` the path stands in for the id as well.
+  no read tool opens such a file by ID. In `outgoing_links`, `citations_carried`
+  and `citations_dropped` the path stands in for the ID as well.
 - `pending` means a citation could not be judged yet: the index has not reached it,
   or its source file did not answer. Recall then reports `support` as
   `unavailable`.
-- A records file is cited whole, so its citation reads `changed` when its content
+- A record file is cited whole, so its citation reads `changed` when its content
   does.
 - A repair block cuts a path longer than 160 bytes and marks it
   `target_path_truncated` or `moved_to_truncated`; `inspect` shows the path
@@ -471,31 +466,31 @@ what changed, choose the repair below. Use `update_citations` for citation edits
 - The store keeps the citations a correction added, without recording whether
   each was carried over or named in the request, and does not keep the ones it
   dropped. `correct_memory`'s reply is the only place those two lists appear.
-- Inspecting a correction by its `corr_` id counts a memory the read cannot open
+- Inspecting a correction by its `corr_` ID counts a memory the read cannot open
   rather than naming it, and a correction none of whose memories opens is not
   found.
-- An undone correction keeps its id, its dates and the memories it restored; its
+- An undone correction keeps its ID, its dates and the memories it restored; its
   reason and a removed replacement are gone.
 
 ### Notes
 
 A note carries no citations: it points at a memory, passage or document by
-writing its id, and evidence for a claim belongs in the memory's own citations.
+writing its ID, and evidence for a claim belongs in the memory's own citations.
 
 - Editing a note overwrites its text, and withdrawing deletes it; neither keeps
   the earlier text. Its `note_id`, which recall and browse previews also show,
   names it for an edit or a withdrawal.
 - Notes stay on a retired memory and return with it when the correction is
-  reverted.
-- On imported memory, a note survives a heading change and is deleted when its
-  passage's words change or the passage goes.
+  undone.
+- On agent memory, a note survives a heading change and is deleted when the
+  words of its section change or the section goes.
 
 ### Code references
 
 A memory's code references are the files its text names. Daecore looks for them
 in your workspaces, so a memory that names a file which later moved or was
-removed carries a notice. It tracks them for owned memories only; an imported
-memory is kept by its agent and has none.
+removed carries a flag. It does this only for saved memory. Claude Code and Codex look
+after their own notes, so agent memory has no code references.
 
 | Kind | What counts | Examples |
 |---|---|---|
@@ -524,10 +519,9 @@ A fenced code block follows the rules for text outside backticks.
 - **When a reference is flagged.** `support.code_references.missing` counts
   references a check found after the memory was saved and that complete
   workspace scans have then missed for at least 24 hours; `since` is the latest
-  disappearance. A reference still present in another registered workspace does
-  not qualify, and unknown coverage, such as an interrupted scan, cannot
-  establish absence. A name no workspace has ever held, such as one from a
-  project Daecore does not index, is never flagged.
+  disappearance. A reference that another workspace still holds is not flagged, and
+  neither is one after a scan that was interrupted. A name no workspace has ever
+  held, such as one from a project Daecore does not index, is never flagged.
 - **Timing.** Scans run hourly while Daecore runs, so a warning can arrive later
   than 24 hours. Each check publishes its results whole, and every view shows
   the last published results until the next, through a restart too.
@@ -563,8 +557,8 @@ the first three in each order, and `-v` shows all. Each saved item carries
   then ID. `complete: false` means scan coverage is incomplete, as before the first check publishes.
   `daecore memory health` also counts the references out of view: what the
   checks can see changed in a way that could hide them.
-  `daecore memory health -v` counts the references no registered workspace
-  ever held, which are never a problem.
+  `daecore memory health -v` counts the references no workspace ever held, which
+  are never a problem.
 - **`citations`** counts visible current citations whose support is changed,
   gone, probably moved or unresolved, each only when it is not zero. Unresolved means the cited target is
   missing or hidden from this reader, as when its source or workspace is
@@ -575,17 +569,19 @@ the first three in each order, and `-v` shows all. Each saved item carries
   memory never returned stays in the list, after those with a return at that
   step.
 
-These counts describe indexed support. Check the source before relying on a
-flagged claim. While a forget is due, the queues can be unavailable.
-An unavailable queue reports why its count is unknown. An empty queue has a
-known count of zero. The `telemetry` section and the CLI Composition panel
-also show current saved memories returned by recall in the last 30 days and
-how many were returned to an agent app other than the one that saved them.
-The latter is out of memories with both a recorded saving app and a return
-to an agent app in the same 30 days. Command-line saves and returns are
-outside this fraction. Its `capacity` compares what the searcher holds with
-its cache budget: `within_budget`, `blocked` by the budget, or `unmeasured`
-before the first measurement.
+These counts come from the index, so check the source before relying on a flagged claim.
+While memories are about to be erased, the queues can be unavailable. A queue that is
+unavailable says why its count is unknown, and an empty one has the count zero.
+
+The `telemetry` section, and the panel Composition of `daecore memory health`, also show:
+
+- how many current saved memories recall returned in the last 30 days;
+- how many of them went to another agent app than the one that saved them. This counts only
+  memories whose saving app is known and that an agent app received in those 30 days. Saves
+  and searches on the command line don't count.
+
+`capacity` compares what the search keeps in RAM with its limit: `within_budget`, `blocked`
+by the limit, or `unmeasured` before the first measurement.
 
 ## Follow corrections without treating old wording as current
 
@@ -594,27 +590,26 @@ before the first measurement.
 | A was replaced by B, then B by C | A's immediate `replaced_by` and resolved `current_id` are different facts. Follow the reported history route for intermediate decisions. |
 | Several inputs were merged | Each relationship belongs to its correction event. A merge is not presented as one linear chain. |
 | A was withdrawn without a replacement | A remains inspectable history but has no current replacement. |
-| The visible history is bounded or incomplete | Counts, `older_history`, the resolution state and continuation distinguish what was shown from what is known. No intermediate record is mislabeled as the current conclusion. |
-| An accidental correction was canceled | Its detour disappears from effective lineage. A replacement created by that correction is deleted and cannot be inspected; minimal cancellation audit remains. |
+| The reply shows only part of the history | Counts, `older_history` and the cursor say that there is more. A memory in between is never shown as the current one. |
+| An accidental correction was undone | It disappears from the history. A replacement that it created is deleted and can't be opened. Only its ID, its dates and the memories it restored remain. |
 
-- Ordinary recall excludes retired bodies. Graph walks can reach kept retired
-  memories, and explicit history requests can return kept old bodies with their
-  state.
-- An old id in a citation or a correction notice does not make its wording
-  current. Citations are not silently redirected to a replacement.
-- A correction's reason is prose and cites nothing; a citation's repair handle
-  names the memory whose body holds it.
-- Workspace names describe origin, not restrictions on shared memory or proof
-  that two sources independently verified a claim. Diagnostic hashes describe
-  identity, not factual reliability.
+- `recall` never returns a retired memory. `explore_link` can reach one, and `inspect` and
+  `browse` return its old text, with its state, when you ask for the history.
+- An old ID in a citation or a notice doesn't make that wording current. Daecore never
+  points a citation to the replacement silently.
+- The reason of a correction is only text and cites nothing.
+- The name of a workspace says where a memory came from. It doesn't limit who can find it,
+  and two workspaces with the same memory don't prove it twice. A hash identifies a text and
+  says nothing about its truth.
 
-## Copy reviewed-state tokens exactly
+<a name="copy-reviewed-state-tokens-exactly"></a>
 
-`mem_` identifies content. `memory_revision` identifies the saved instance and
-the editable state the agent reviewed. Notes, citations and corrections can
-change that state while leaving the body and `mem_` id unchanged; reads do not
-change it. Deleting an instance and deliberately saving the same wording again
-produces a new reviewed state, although the content id is reused.
+## Copy revision tokens exactly
+
+A `mem_` ID stands for the text of a memory. Its *revision token*, `memory_revision`, stands
+for the state that the agent has read. Notes, citations and corrections change that state,
+while the text and its ID stay the same. Reading doesn't change it. If a memory is erased
+and somebody saves the same text again, the ID is the same and the token is new.
 
 For example, inspect A, review its wording and copy its `memory_revision` into
 its `correct_memory` target. If another agent adds a note before the write, the
@@ -624,62 +619,68 @@ again, consider the note, then decide whether the correction still makes sense.
 - A merge carries one token per target, and an existing replacement needs its
   own token too.
 - Citation and note revisions also identify the particular part being edited.
-- Never shorten, make up or automatically refresh these tokens without
-  reviewing the changed evidence.
+- Never shorten a token or make one up. When one is refused, read the memory again before
+  you use the new one.
 
-`updated_at`, shown when it differs from `created_at`, records actions such as
-a reaffirmation. Recall, notes and citation edits leave it unchanged. Compare
-`memory_revision` to learn whether the state you reviewed changed.
+`updated_at`, shown when it differs from `created_at`, changes when somebody saves the same
+text again, for example. Recall, notes and changes to citations don't change it. To learn
+whether a memory is still as you read it, compare `memory_revision`.
 
 ## Distinguish a new decision from undo
 
 A real A → B → A decision uses a new `correct_memory` correction (`replace` or
 `merge`) with a new reason and date.
 
-- Exact A wording reuses its content id and its kept notes and citations,
-  without pretending they were freshly verified.
-- Include the still-current replacement among the correction's targets.
-- If no current replacement remains, inspect the withdrawal and use the exact
-  wording with `remember` and an explicit `readopt`, its `retirement_revision`
-  and a new reason. Ordinary duplicate saves cannot revive it.
+- The exact wording of A gets its old ID back, with the notes and citations it kept. They
+  were not checked again.
+- Name B, the current replacement, among the targets of the correction.
+- If no current replacement remains, read how A was retired with `inspect`. Then save the
+  exact wording with `remember`, its `readopt` argument, the `retirement_revision` and a new
+  reason. An ordinary save of the same text doesn't bring it back.
 
-`revert_correction` only cancels an accidental correction. It takes the
-correction id, not a memory id or an explanation.
+`revert_correction` only undoes an accidental correction. It takes the ID of the correction,
+and no memory ID or reason.
 
-- It refuses if deleting the replacement it created would break saved links or
-  citations or discard later authored work, or if required dependency checks
-  cannot finish. The refusal names up to five pieces of that work in
-  `blockers`, with `blockers_total`, and `next` offers the forward correction
-  instead.
-- Merely reading the replacement does not block undo.
-- Reused records are kept and return to their earlier state.
-- A mistaken revert needs a new correction; revert does not undo itself.
+- It refuses if the replacement that the correction created is needed: a memory cites it,
+  links to it or builds on it. It also refuses if Daecore can't check that. The refusal names
+  up to five such items in `blockers`, with `blockers_total`, and `next` offers a new
+  correction instead.
+- Reading the replacement doesn't block an undo.
+- A replacement that existed before the correction stays, in its earlier state.
+- A mistaken undo needs a new correction, because an undo can't be undone.
 
-See [memory behavior](../architecture/memory.md#correct-the-claim-that-is-already-saved).
+[How memory works](../architecture/memory.md#correct-the-claim-that-is-already-saved)
+explains corrections and undo in full.
 
-## Recover a lost response or continue a read
+<a name="recover-a-lost-response-or-continue-a-read"></a>
 
-Within the replay window, retry the identical write arguments.
+## Recover a lost reply or continue a read
 
-- A committed retry does not apply the change again, except a code-reference
-  acknowledgment or its withdrawal, which runs again on the present state.
-- `retry.replayed` and `retry.result_availability` separate the recorded result
-  from the current state. Old receipt tokens are not newly verified tokens.
-- After the window, inspect the current state before deciding on another write.
-- An unsupported old argument, including a removed revert reason, is refused
-  rather than silently rewritten.
+If the reply to a change got lost, make exactly the same call again within an hour.
 
-Pass a continuation back with the same reference and requested sections.
-Changed state, access or incompatible continuation data needs a fresh read. Do
-not join pages from different reads, or substitute a new memory that looks the
-same.
+- If the change was saved, it isn't made twice. An acknowledgment of a code reference, or
+  taking one back, is the exception: it runs again on the present state.
+- `retry.replayed` says that you got the first result again, and `retry.result_availability`
+  whether that result is still available. Its tokens are as old as that result.
+- After an hour, read the memory before you decide on another change.
+- An argument that a tool no longer takes is refused, and never changed silently.
 
-Documents page by exact character offset. Kept memory bodies stay whole, and an
-oversized one comes alone on its page.
+To read the next page, pass the `cursor` back with the same ID and the same sections. If the
+content changed meanwhile, start again. Don't join pages from two different reads, and don't
+take a new memory that looks the same for the old one.
 
-Cancellations and erasures survive a supported restore, each under its own
-rules. A device transfer applies the receiving device's own and carries none
-from the exporting device. They cancel
-saved instances, not all future statements with identical wording. Recovery
-publishes the exact source snapshot it checked, then an ordinary refresh can see
-later edits. See [storage and recovery](../architecture/storage.md).
+Documents are split into pages by characters. The text of a memory is never split, so a long
+one comes alone on its page.
+
+A restore keeps what you undid and erased on this device. An import follows the undos and
+erasures of the device that opens the file, and brings none from the other device. Both
+concern the memories that were saved, and anybody can save the same words again later. See
+[Storage and recovery](../architecture/storage.md).
+
+## Related pages
+
+- [MCP reference](mcp-tools.md): every tool with its arguments, and a real call and reply.
+- [How memory works](../architecture/memory.md): saving, corrections, recall returns and
+  review.
+- [How search works](../architecture/search.md): why a result is in a reply.
+- [Everyday use](../usage.md#choose-the-tool-that-fits): which tool fits which question.
