@@ -40,9 +40,9 @@ class Host:
             frame['id'] = rid
         self.raw(json.dumps(frame, ensure_ascii=False).encode('utf-8') + b'\n')
 
-    def read(self):
+    def read(self, wait=WAIT):
         try:
-            line = self.frames.get(timeout=WAIT)
+            line = self.frames.get(timeout=wait)
         except queue.Empty:
             raise AssertionError(f'No reply, relay exit status {self.process.poll()}') from None
         assert line is not None, 'Relay closed stdout instead of answering'
@@ -76,8 +76,9 @@ class Relay:
         return env
 
     @contextmanager
-    def connect(self, *, url=None, cwd=None, client=None, exit_code=0, use_pointer=False, command=None, broker=False):
-        env = self.environment(url)
+    def connect(self, *, url=None, cwd=None, client=None, exit_code=0, use_pointer=False, command=None, broker=False,
+                env=None):
+        env = dict(env) if env is not None else self.environment(url)
         if broker and os.name == 'nt':
             # A cold start inside a Windows job requires the system broker.
             # Keep the user's installed Daecore and other PATH entries hidden.

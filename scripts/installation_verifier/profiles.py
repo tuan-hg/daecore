@@ -27,6 +27,8 @@ ISOLATED_UPDATE_SCENARIO = "isolated_update_preserves_runtime_and_memory"
 #: The selected candidate must have a working sandbox, even when setup allows a paused reader.
 READER_SCENARIO = "installed_document_sandbox"
 TRANSFER_SCENARIO = "installed_memory_export_import"
+#: The connection file that setup writes for a user's own programs starts a stopped service.
+PROGRAM_SCENARIO = "program_connection_starts_the_service"
 #: Owed by an update run whose models serve from a GPU worker: the
 #: promoted service recovers full results after losing its model workers.
 WORKER_RECOVERY_SCENARIO = "candidate_worker_recovery"
@@ -190,6 +192,7 @@ _PROFILES = {
             ISOLATED_UPDATE_SCENARIO,
             "checkpoint_create",
             "checkpoint_restore",
+            PROGRAM_SCENARIO,
             "index_published",
             "platform_key_storage",
             "daemon_listening_after_start",
@@ -250,6 +253,7 @@ __all__ = [
     "FULL_REMOVAL_SCENARIOS",
     "INTERRUPTED_UPDATE_SCENARIO",
     "MACOS_KEYCHAIN_SCENARIOS",
+    "PROGRAM_SCENARIO",
     "PUBLISHED",
     "QUICK",
     "RELEASE",

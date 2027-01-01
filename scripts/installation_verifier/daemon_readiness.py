@@ -8,11 +8,12 @@ from datetime import datetime
 from pathlib import Path
 
 from installation_verifier import (
+    host_registrations,
     profiles,
     runner,
     sandbox,
 )
-from installation_verifier.receipt import STATUS_NOT_RUN
+from installation_verifier.receipt import STATUS_FAILED, STATUS_NOT_RUN
 
 #: These steps stop, restart or replace the daemon, which can take longer to
 #: settle than one lifecycle verb.
@@ -247,6 +248,31 @@ def record_cold_mcp_recall(
         duration_ms=outcome.duration_ms,
     )
     return exact, payload
+
+
+def record_program_connection(drive: runner.Runner) -> None:
+    """While the service is down, a program gets its tools from setup's connection file alone.
+
+    ``tools_ms`` in the evidence is how long it waited, to compare with the time limits of agent frameworks.
+    """
+    down = not port_settles(drive.box.port, expected=False)
+    try:
+        server, environment = host_registrations.registration(drive.box, host_registrations.PROGRAMS)
+    except (OSError, ValueError) as exc:
+        drive.record(profiles.PROGRAM_SCENARIO, status=STATUS_FAILED,
+                     detail=f'the connection file for programs is missing or wrong ({type(exc).__name__})')
+        return
+    outcome, payload = drive.probe_mcp(first_call='health', server=server, server_env=environment)
+    served = mcp_probe_passed(outcome, payload)
+    if not served:
+        drive.retain_for_diagnosis(outcome)
+    runner.check(
+        drive, profiles.PROGRAM_SCENARIO, down and served,
+        passed='a program started the stopped service through the connection file and got its tools',
+        failed='a program did not start the stopped service through the connection file',
+        data={**probe_evidence(outcome, payload), 'service_was_down': down},
+        duration_ms=outcome.duration_ms,
+    )
 
 
 def _compare_public_health(declared: object, published: object) -> tuple[bool, list[str], list[str]]:

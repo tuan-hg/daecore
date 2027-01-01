@@ -1,0 +1,1 @@
+Added a way for your own scripts and agents to use Daecore. Setup now keeps a connection file for them, and the [guide](https://github.com/tuan-hg/daecore/blob/main/docs/programs.md) has a complete Python example.

@@ -215,6 +215,9 @@ def test_host_roots_relocate_wholly_with_the_user_environment(
     monkeypatch.setenv('CODEX_HOME', str(tmp_path / 'codex-elsewhere'))
     monkeypatch.setenv('COPILOT_HOME', str(tmp_path / 'copilot-elsewhere'))
     monkeypatch.setenv('HERMES_HOME', str(tmp_path / 'hermes-elsewhere'))
+    # The connection file for programs sits beside the relay, which these select on Windows and Linux.
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local-elsewhere'))
+    monkeypatch.setenv('XDG_DATA_HOME', str(tmp_path / 'data-elsewhere'))
 
     targets = [
         target
@@ -225,7 +228,7 @@ def test_host_roots_relocate_wholly_with_the_user_environment(
 
     # Every row, Copilot's own skill copy for its relocated home included.
     # Hermes's skill copy waits for a Hermes that has created its own files.
-    assert len(targets) == 35
+    assert len(targets) == 36
     for target in targets:
         assert target.is_relative_to(tmp_path), target
 

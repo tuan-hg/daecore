@@ -67,7 +67,7 @@ from ._json_patch_values import (
 )
 from ._publish import publish_text, render_diff
 from .syntax import JSON, DocumentSyntax
-from .types import MergeAction, MergePlan, SetupError, require_setup_write_authority
+from .types import OWN_ENTRY, MergeAction, MergePlan, SetupError, require_setup_write_authority
 
 
 def removal_projection(doc: dict, retired: list[dict]) -> dict:
@@ -92,8 +92,10 @@ class JsonPatchEngine:
 
     name = 'json-patch'
 
-    def __init__(self, syntax: DocumentSyntax = JSON):
+    def __init__(self, syntax: DocumentSyntax = JSON, *, yields: bool = False):
         self.syntax = syntax
+        self.yields = yields
+        """An entry the person wrote takes the place of Daecore's when it names a command, so the file counts as current."""
 
     def plan(
         self,
@@ -103,9 +105,14 @@ class JsonPatchEngine:
         *,
         template_hash: str,
     ) -> MergePlan:
-        return _JsonPlan(
+        judged = _JsonPlan(
             existing, template, version, template_hash=template_hash, syntax=self.syntax,
-        ).build()
+        )
+        plan = judged.build()
+        if self.yields and plan.action is MergeAction.ORPHAN_FILE_NO_MARKER and judged.names_commands():
+            return MergePlan(action=MergeAction.NOOP, target_path=plan.target_path, metadata={OWN_ENTRY: True},
+                             rationale="Your own entry takes the place of Daecore's.")
+        return plan
 
     def entry_digest(self, existing: str | None, template: str) -> str | None:
         """A digest of Daecore's entry in ``existing`` as it stands, ``None`` when it holds none: what a
@@ -169,6 +176,11 @@ class _JsonPlan:
                 'patch_count': len(self.patches),
             },
         )
+
+    def names_commands(self) -> bool:
+        """Whether whatever stands at each of Daecore's places could start a server."""
+        entries = [peek_pointer_value(self.base, patch['path']) for patch in self.patches]
+        return all(isinstance(entry, dict) and bool(entry.get('command')) for entry in entries)
 
     def _decode(self) -> None:
         self.patches = parse_patch_template(self.template)

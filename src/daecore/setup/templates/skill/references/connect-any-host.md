@@ -81,6 +81,25 @@ explain when to use each tool.
 
 {{continuity_constitution}}
 
+## Connect a program
+
+For a script or an agent that the user writes, setup keeps a connection file
+current, even when no host is selected:
+
+```text
+{{program_connection}}
+```
+
+The program reads `mcpServers.daecore` from this file each time it starts, and
+launches that `command` with its `args` and `env`. Do not copy the values into the
+code: setup changes them. Do not pass on the program's own environment, because a
+service that it starts would keep it. Tell the user that the program can read
+every indexed document, and read, save and correct every saved memory. Follow the
+[guide for programs](https://github.com/tuan-hg/daecore/blob/main/docs/programs.md)
+for a complete Python example, framework time limits and errors.
+
+## Check the connection
+
 Read setup's readiness summary and report any unfinished checks. Start a
 new host session if required. Verify that the host can initialize Daecore
 and call `health`. If you can only verify the local service, say so.

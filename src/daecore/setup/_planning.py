@@ -14,7 +14,7 @@ from ._contracts import (
 )
 from .config import load_setup_config
 from .execute import validate_plan_preimages
-from .hosts import HOST_KEYS
+from .hosts import HOST_KEYS, SHARED_ARTIFACTS
 from .interaction import pick_hosts
 from .merge.types import UNPLACED_ACTIONS
 from .plan import HostPlan, build_plan
@@ -118,7 +118,9 @@ class _PlanResolution:
             _validate_runtime_isolation(enabled)
         refused = [plan for plan in plans if plan.planning_error]
         for plan in refused:
-            term.step('fail', f'{plan.host} cannot be connected', detail=plan.planning_error, stream=sys.stderr)
+            refusal = (f'{SHARED_ARTIFACTS.title} cannot be written' if plan.host == SHARED_ARTIFACTS.key
+                       else f'{plan.host} cannot be connected')
+            term.step('fail', refusal, detail=plan.planning_error, stream=sys.stderr)
         if not refused:
             return
         # Full setup, which passes no flow, closes with its own verdict.

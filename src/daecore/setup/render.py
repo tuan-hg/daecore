@@ -20,6 +20,7 @@ from urllib.parse import unquote, urlparse
 
 from daecore.agent_use.constitution import render_constitution
 from daecore.config import SetupConfig
+from daecore.paths import program_connection_path
 from daecore.relay_payload import RelayCommand
 from daecore.relay_support.spawn_broker import find_executable
 
@@ -70,6 +71,7 @@ class RenderParams:
             'mcp_json_args': self.mcp_json_args,
             'mcp_json_command': json.dumps([command, *args], ensure_ascii=False),
             'mcp_entry_json': json.dumps(entry, ensure_ascii=False, indent=2),
+            'program_connection': _fwd(str(program_connection_path())),
             'daecore_command': cli,
             'continuity_constitution': render_constitution(),
             'constitution_json': json.dumps(

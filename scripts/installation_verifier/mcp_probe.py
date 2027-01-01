@@ -162,12 +162,15 @@ async def _probe(
         cwd=str(args.cwd),
         env=os.environ.copy(),
     )
+    launched = time.perf_counter()
     with anyio.fail_after(args.timeout):
         async with stdio_client(params) as (read, write):
             async with ClientSession(read, write) as session:
                 initialized = await session.initialize()
                 result["initialized"] = bool(initialized)
                 listed = await session.list_tools()
+                # On a cold launcher, how long a program waits before it has its tools.
+                result["tools_ms"] = round((time.perf_counter() - launched) * 1000.0, 3)
                 names = {tool.name for tool in listed.tools}
                 result["tool_count"] = len(names)
                 result["required_tools_present"] = {

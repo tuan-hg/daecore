@@ -1,4 +1,4 @@
-"""Independently read what an isolated all-host setup wrote, including both Copilot locations."""
+"""Independently read the connections that setup wrote: every host, both Copilot locations and the file for programs."""
 from __future__ import annotations
 
 import json
@@ -10,6 +10,7 @@ from installation_verifier import sandbox
 from installation_verifier.managed_relay import ManagedRelay
 
 HOSTS = ('claude', 'codex', 'grok', 'copilot', 'opencode', 'antigravity', 'devin', 'hermes')
+PROGRAMS = 'programs'
 _APPROVALS = ('recall', 'recent_context', 'inspect', 'browse', 'explore_link', 'fetch_stats', 'health', 'remember')
 
 
@@ -24,6 +25,7 @@ def paths(box: sandbox.Sandbox) -> dict[str, tuple[Path, ...]]:
         'opencode': (home / '.config/opencode/opencode.json',),
         'devin': (home / ('Roaming' if os.name == 'nt' else 'config') / 'devin/mcp_config.json',),
         'hermes': (home / ('Local/hermes' if os.name == 'nt' else '.hermes') / 'config.yaml',),
+        PROGRAMS: (sandbox.managed_python_root(box).with_name('mcp.json'),),
     }
 
 
@@ -70,6 +72,8 @@ def registration(box: sandbox.Sandbox, host: str) -> tuple[tuple[str, ...], dict
         env['DAECORE_SPAWN_TIMEOUT'] = '60'
     if host == 'devin':
         env['DAECORE_CLIENT_NAME'] = 'devin'
+    if host == PROGRAMS:
+        env['DAECORE_PROGRAM'] = '1'
     expected = {'command': command[0], 'args': list(command[1:]), 'env': env}
     if host == 'opencode':
         expected = {'command': list(command), 'environment': env, 'type': 'local', 'enabled': True, 'timeout': 120000}
@@ -98,6 +102,6 @@ def verify_all(drive) -> dict:
         raise ValueError('a managed relay must be selected before checking the hosts')
     evidence = expected.verify(drive.box, active)
     files = paths(drive.box)
-    for host in HOSTS:
+    for host in files:
         registration(drive.box, host)
-    return {**evidence, 'registrations': {host: len(files[host]) for host in HOSTS}}
+    return {**evidence, 'registrations': {host: len(paths) for host, paths in files.items()}}

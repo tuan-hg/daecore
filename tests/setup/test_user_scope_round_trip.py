@@ -21,6 +21,7 @@ from daecore.agent_use.constitution import (
 )
 from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
+from daecore.paths import program_connection_path
 from daecore.setup import render as render_mod
 from daecore.setup.execute import apply_plans
 from daecore.setup.hosts import HOST_KEYS
@@ -70,6 +71,7 @@ def _expected_targets(env: dict[str, Path]) -> set[Path]:
     home = env['home']
     claude, codex, copilot = env['claude'], env['codex'], env['copilot']
     return {
+        program_connection_path(),
         claude / 'rules' / 'daecore-continuity.md',
         claude / '.claude.json',
         home / '.cursor' / 'hooks' / 'daecore-continuity.js',

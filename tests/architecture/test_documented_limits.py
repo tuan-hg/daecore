@@ -1,5 +1,6 @@
 """The limits the guides and the reply-contract reference state match the code that enforces them."""
 from datetime import timedelta
+from importlib.metadata import metadata
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,7 @@ from daecore.memory.forget import FORGET_DELAY
 from daecore.memory.native_providers import NATIVE_MEMORY_PROVIDERS
 from daecore.memory.records.contracts import ANNOTATIONS_CAP, CORRECTION_REASON_MAX
 from daecore.model_ids import EMBEDDING_DIMENSION
+from daecore.relay_support.protocol import MAX_INFLIGHT_REQUESTS, TOOL_TIMEOUT_SEC
 from daecore.relay_support.windows_images import WINDOWS_CONNECTION
 from daecore.retrieval.channel_fusion import LANE_DEPTH, RERANK_MAX
 from daecore.retrieval.context_composer import (
@@ -48,6 +50,7 @@ from daecore.server.application import MCP_INSTRUCTIONS_MAX_BYTES
 from daecore.server.health_report.queues import QUEUE_SHOWN
 from daecore.server.next_calls import NEXT_LIMIT
 from daecore.server.packet_contracts import ACTIVITY_BUDGET_BYTES, NEIGHBOR_EXCERPT_BYTES
+from daecore.server.rate_limit import CALLS_PER_MINUTE
 from daecore.server.reads.link_upkeep import SUMMARY_ITEMS
 from daecore.server.reads.recent_context import ACTIVITY_LIMIT, NEWER_LIMIT
 from daecore.server.reads.write_reply import RELATED_MIN_COSINE, RELATED_SECONDS, RELATED_SHOWN
@@ -78,6 +81,10 @@ def _minutes(interval) -> str:
     ('../questions.md', f'Instructions from the connection | At most {MCP_INSTRUCTIONS_MAX_BYTES:,} bytes'),
     ('../questions.md', f'One `recall` reply | At most {RESPONSE_BUDGET_BYTES:,} bytes'),
     ('../questions.md', f'a wait of {FORGET_DELAY // timedelta(hours=1)} hours in which you can undo'),
+    ('../programs.md', f'It needs Python {metadata("mcp")["Requires-Python"].removeprefix(">=")} or later'),
+    ('../programs.md', f'A call has {TOOL_TIMEOUT_SEC:.0f} seconds, including any wait'),
+    ('../programs.md', f'Daecore runs {_spelled(MAX_INFLIGHT_REQUESTS)} calls at a time'),
+    ('../programs.md', f'can call `recall`, and each tool that changes memory, {CALLS_PER_MINUTE} times a minute'),
     ('storage.md', f'before the newest import stays for {_spelled(IMPORT_UNDO_AGE.days)} days'),
     ('storage.md', f'share {_spelled(MAX_MANAGED_CHECKPOINTS)} places'),
     ('storage.md', f'The newest of them stays for {_spelled(UNRESTORABLE_COPY_AGE.days)} days'),

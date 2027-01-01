@@ -27,7 +27,7 @@ import uuid as _uuid_mod
 from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 
 from daecore.memory.records.authoring import model_key, model_name, validate_host_report
-from daecore.relay_support.protocol import CWD_META_KEY, EPISODE_META_KEY
+from daecore.relay_support.protocol import CWD_META_KEY, EPISODE_META_KEY, PROGRAM_META_KEY
 
 CONNECTION_STATE_KEY = 'daecore_episode'
 UNATTRIBUTED_SESSION = 'unattributed_session'
@@ -51,7 +51,10 @@ def is_agent_host(ctx) -> bool:
     Agent apps send their own names, and setup cannot list them all. Setup's
     readiness check and the installation verifier call health under the MCP
     SDK's default name, ``mcp``; a caller that sends no name is ``unknown``.
+    A program names itself too, so the relay marks its requests.
     """
+    if (_request_meta(ctx) or {}).get(PROGRAM_META_KEY) is True:
+        return False
     return _runtime_name(ctx) not in {_UNKNOWN_RUNTIME, 'mcp'}
 
 

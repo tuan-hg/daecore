@@ -28,6 +28,7 @@ from daecore.paths import (
     claude_user_mcp_config_path,
     codex_config_home,
     copilot_config_home,
+    program_connection_path,
 )
 
 CONSTITUTION_SECTION = 'daecore-continuity'
@@ -89,6 +90,9 @@ class ArtifactSpec:
     host_creates: bool = False
     """The host writes this file with its own defaults while it is absent, so
     setup edits an existing one and never creates it."""
+    yields: bool = False
+    """An entry the person wrote here takes the place of Daecore's when it names
+    a command: setup keeps it and counts the file as current."""
 
 
 @dataclass(frozen=True)
@@ -593,21 +597,37 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
 
 HOST_KEYS: tuple[str, ...] = tuple(entry.key for entry in HOST_INTEGRATIONS)
 
-# Shared guidance is installed even when no automatic host adapter is selected.
+# Installed even when no agent app is selected.
 # It is deliberately absent from HOST_KEYS, detection and the host picker.
 SHARED_ARTIFACTS = HostIntegration(
-    key='shared', title='Agent setup guidance', summary='user-level setup skill for any agent',
-    root=_home, detect=lambda: (True, 'Daecore-owned guidance'),
-    artifacts=tuple(
+    key='shared', title='Files for any agent or program',
+    summary='user-level setup skill + connection file for programs',
+    root=_home, detect=lambda: (True, 'Daecore-owned files'),
+    artifacts=(
         ArtifactSpec(
-            relpath=f'{directory}/{relative}', kind='skill-file', template=f'skill/{relative}',
-            target=(lambda relative=relative: claude_config_home() / 'skills' / 'daecore-management' / relative)
-            if directory == '.claude/skills/daecore-management' else None,
-            removal=RemovalSpec(kind='delete-file', sentinels=('shared.skill.daecore-management@1',)),
-            rationale=f'Daecore setup guidance ({directory}/{relative})',
-        )
-        for directory in ('.agents/skills/daecore-management', '.claude/skills/daecore-management')
-        for relative in SKILL_DOCUMENTS
+            relpath='mcp.json',
+            kind='json-patch',
+            template='programs/mcp.json.patch',
+            removal=RemovalSpec(
+                kind='json-remove-by-key',
+                sentinels=('programs.mcp.daecore@1',),
+                json_paths=('/mcpServers/daecore',),
+            ),
+            rationale='Daecore connection file for programs',
+            target=program_connection_path,
+            yields=True,
+        ),
+        *(
+            ArtifactSpec(
+                relpath=f'{directory}/{relative}', kind='skill-file', template=f'skill/{relative}',
+                target=(lambda relative=relative: claude_config_home() / 'skills' / 'daecore-management' / relative)
+                if directory == '.claude/skills/daecore-management' else None,
+                removal=RemovalSpec(kind='delete-file', sentinels=('shared.skill.daecore-management@1',)),
+                rationale=f'Daecore setup guidance ({directory}/{relative})',
+            )
+            for directory in ('.agents/skills/daecore-management', '.claude/skills/daecore-management')
+            for relative in SKILL_DOCUMENTS
+        ),
     ),
 )
 MANAGED_INTEGRATIONS = (*HOST_INTEGRATIONS, SHARED_ARTIFACTS)

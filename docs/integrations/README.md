@@ -19,7 +19,8 @@ install them.
 ## Agent apps
 
 Daecore provides built-in support for the agent apps below. If yours isn't
-listed, see [manual MCP setup](#setup-skill-and-other-mcp-apps).
+listed, see [manual MCP setup](#setup-skill-and-other-mcp-apps). For a script or
+an agent you build yourself, see [your own programs](../programs.md).
 
 | Agent app | Setup selector | Agent memory sync |
 |---|---|---|
@@ -83,7 +84,7 @@ Daecore records the name each agent's MCP client gives itself, whether or not th
 app has a built-in helper. The name describes the client; Daecore does not verify
 it, and it grants no access. The same name appears everywhere:
 
-- `daecore status` lists MCP calls per name under **Agent apps**.
+- `daecore status -v` lists MCP calls per name under **Agent apps**.
 - `daecore memory health` lists saved memories per name under **Saved from**, and
   per model under **Written by**.
 - An agent can filter `browse` by `created_by` or group `fetch_stats` by

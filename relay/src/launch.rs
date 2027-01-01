@@ -29,6 +29,8 @@ pub struct Launch {
     pub budget: Duration,
     pub workspace: Value,
     pub client: Option<String>,
+    /// Set for a program. It asks for its tools once and ignores the notice that tells an agent app they are there.
+    pub program: bool,
 }
 
 fn stamp(path: &Path) -> Option<Value> {
@@ -74,6 +76,9 @@ impl Launch {
                 .ok()
                 .map(|n| n.trim().to_owned())
                 .filter(|n| !n.is_empty()),
+            // A value the service would refuse still means a program, which then hears that nothing started.
+            program: env::var("DAECORE_PROGRAM")
+                .is_ok_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false")),
             plan: RwLock::new(Arc::new(p)),
             starting: Mutex::new(()),
         };
@@ -168,14 +173,13 @@ impl Launch {
         if !self.enabled() || self.updating() {
             return false;
         }
-        // The relay can answer a handshake or a ping itself, so neither waits here.
         if !wait {
             return self.alive();
         }
         if draining {
             self.wait_until_drained(deadline)
         }
-        let end = deadline.min(Instant::now() + self.timeout);
+        let end = self.patience(deadline);
         while self.other_start_ended(end) {
             if self.alive() {
                 return true;
@@ -189,6 +193,20 @@ impl Launch {
             }
         }
         false
+    }
+
+    /// When a request that arrives now stops waiting for a service.
+    pub fn patience(&self, deadline: Instant) -> Instant {
+        deadline.min(Instant::now() + self.timeout)
+    }
+
+    /// Pause while an update runs. Its old service first refuses every request, and then none answers for a while.
+    pub fn sits_out_update(&self, end: Instant) -> bool {
+        if Instant::now() >= end || !self.enabled() || !self.updating() {
+            return false;
+        }
+        thread::sleep(Duration::from_secs(1));
+        true
     }
 
     fn wait_until_drained(&self, deadline: Instant) {
@@ -291,6 +309,7 @@ pub mod tests {
             budget: Duration::from_secs(60),
             workspace: Value::Null,
             client: None,
+            program: false,
         }
     }
 
@@ -347,6 +366,23 @@ pub mod tests {
         let (recovered, took) = recover_beside_a_start(|_| {});
         assert!(!recovered);
         assert!(took < Duration::from_secs(20), "{took:?}");
+    }
+
+    #[test]
+    fn waiting_for_an_update_ends_with_the_requests_time() {
+        let home = env::temp_dir().join(format!("daecore-relay-updating-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join(UPDATE_LOCK_NAME), "").unwrap();
+        let launch = stopped_service();
+        *launch.plan.write().unwrap() = Arc::new(json!({"home": home}));
+        let (pauses, ends) = (
+            launch.sits_out_update(soon()),
+            !launch.sits_out_update(Instant::now()),
+        );
+        std::fs::remove_dir_all(&home).unwrap();
+        assert!(pauses && ends);
+        assert!(launch.patience(soon()) <= soon());
+        assert!(launch.patience(Instant::now()) <= Instant::now());
     }
 
     #[test]

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://daecore.dev/schemas/setup/settings-patch-v1.json",
+  "_daecore_setup_version": "{{daecore_version}}",
+  "description": "The connection file for programs: one MCP server entry in the shape that MCP configuration files share. A program starts exactly this command with these settings, so it reaches the same installation and port as the agent apps. The stable path keeps working across app updates. The sentinel lets setup refresh the entry and uninstall remove it without touching sibling servers.",
+  "patches": [
+    {
+      "op": "upsert-by-key",
+      "path": "/mcpServers/daecore",
+      "sentinel": "programs.mcp.daecore@1",
+      "value": {
+        "_daecore_owned": "programs.mcp.daecore@1",
+        "command": "{{mcp_command}}",
+        "args": {{mcp_json_args}},
+        "env": {
+          "DAECORE_CLI": "{{daecore_command}}",
+          "DAECORE_DAEMON_PORT": "{{daemon_port}}",
+          "DAECORE_SPAWN_TIMEOUT": "60",
+          "DAECORE_PROGRAM": "1"
+        }
+      }
+    }
+  ]
+}

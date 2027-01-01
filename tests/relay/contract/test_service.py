@@ -3,18 +3,24 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
+import psutil
 import pytest
+from mcp.client.stdio import get_default_environment
 
 from daecore.daemon.pidfile import read_pidfile
+from daecore.paths import program_connection_path
 from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
 from tests._helpers.processes import kill_process_tree
+from tests._helpers.setup import allow_source_checkout_setup, run_host_setup
 from tests.e2e._drill_harness import drill_env
+from tests.relay.contract._page import saved_memory
 
 
 def _model_free_service(home, *, site=None):
@@ -98,3 +104,58 @@ def test_real_tool_inventory_and_durable_write_across_host_reconnect(relay, pyte
             assert inspection['content'] == content
             assert inspection['memory_revision'] == saved['memory_revision']
             assert inspection['created_by'] == {'client': 'fixture', 'model': 'offline-test'}
+
+
+def _service_command(folder):
+    """A `daecore` command whose service is this checkout's, without models."""
+    service = [sys.executable, str(Path(__file__).with_name('_service.py'))]
+    command = folder / ('daecore.cmd' if os.name == 'nt' else 'daecore')
+    folder.mkdir()
+    if os.name == 'nt':
+        command.write_text(f'@{subprocess.list2cmdline(service)} %*\n', encoding='utf-8')
+    else:
+        command.write_text(f'#!/bin/sh\nexec {shlex.join(service)} "$@"\n', encoding='utf-8')
+        command.chmod(0o700)
+    return command
+
+
+@pytest.mark.e2e
+def test_the_connection_file_starts_a_stopped_service_on_the_chosen_port(relay, tmp_path, monkeypatch):
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    env = drill_env(relay.home, starts_service=True)
+    env['PYTHONPATH'] = str(Path(__file__).resolve().parents[3]) + os.pathsep + env['PYTHONPATH']
+    port = int(env.pop('DAECORE_DAEMON_PORT'))
+    command = _service_command(tmp_path / 'bin')
+    (relay.home / 'memory').mkdir()
+    (relay.home / 'daecore.toml').write_text(f'schema_version = 2\n[setup.daemon]\nport = {port}\n', encoding='utf-8')
+    monkeypatch.setenv('DAECORE_HOME', str(relay.home))
+    monkeypatch.setenv('PATH', str(command.parent) + os.pathsep + os.environ['PATH'])
+    allow_source_checkout_setup(monkeypatch)
+    with operation_scope('daecore.cli.setup', initiator=Initiator.CLI):
+        assert run_host_setup(['--host', 'detected', '--yes']) == 0
+    entry = json.loads(program_connection_path().read_text(encoding='utf-8'))['mcpServers']['daecore']
+    assert Path(entry['env']['DAECORE_CLI']) == command
+    # An MCP library passes on only basic variables beside the file's own. The rest isolates this test.
+    isolation = {name: value for name, value in env.items()
+                 if os.environ.get(name) != value or name.startswith(('DAECORE_', 'PYTHON'))}
+
+    service = None
+    try:
+        with relay.connect(env={**get_default_environment(), **isolation, **entry['env']}) as host:
+            host.send('initialize', 1)
+            opened = host.read(wait=90)
+            service = psutil.Process(read_pidfile(relay.home / 'daemon.pid').fields['pid'])
+            assert 'unavailable' not in opened['result']['instructions']
+            tools = host.call('tools/list', 2)['result']['tools']
+            assert sorted(tool['name'] for tool in tools) == sorted(PUBLIC_MCP_TOOL_NAMES)
+            assert read_pidfile(relay.home / 'daemon.pid').fields['port'] == port
+            assert _call(host, 3, 'remember', **saved_memory())['outcome'] == 'created'
+    except BaseException:
+        _print_logs(relay.home)
+        raise
+    finally:
+        if service is not None:
+            service.kill()
+            service.wait(timeout=30)

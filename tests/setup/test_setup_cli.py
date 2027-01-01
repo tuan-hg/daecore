@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.paths import program_connection_path
 from daecore.setup import cli
 from daecore.setup import render as render_mod
 from daecore.setup.hosts import HOST_KEYS
@@ -812,7 +813,7 @@ def test_mcp_registration_and_manual_guides_share_the_approved_command(wired):
     assert not isinstance(resolved, int)
     dependent = {item.target_path for host in resolved.host_plans for item in host.items
                  if render_mod.references_stable_relay(item.template_text)}
-    assert dependent == {wired.claude_mcp,
+    assert dependent == {wired.claude_mcp, program_connection_path(),
                          Path.home() / '.agents/skills/daecore-management/references/connect-any-host.md',
                          Path.home() / '.claude/skills/daecore-management/references/connect-any-host.md'}
 

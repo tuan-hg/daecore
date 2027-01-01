@@ -31,7 +31,8 @@ what succeeded, what still fails, and anything you could only check locally.
 ## Task references
 
 - [Install or connect an agent](references/connect-any-host.md) covers
-  host selection, unattended setup and the settings for a custom client.
+  host selection, unattended setup, and connecting a custom client or the
+  user's own program.
 - [Maintain Daecore](references/maintain.md) covers updates, personal
   customizations, workspace files and connecting one agent-memory source.
 - [Review a workspace for cleanup](references/maintain.md#review-a-workspace-for-cleanup)

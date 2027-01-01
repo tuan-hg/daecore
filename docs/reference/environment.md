@@ -41,6 +41,7 @@ boolean to use its default. Empty values of other types are treated as unset.
 | `DAECORE_PROFILE_LOG_PATH` | Path | _(unset)_ | Override profile.log path |
 | `DAECORE_PROFILE_RECALL` | bool | `false` | Emit per-recall profile events |
 | `DAECORE_PROFILE_WARMUP` | bool | `false` | Emit warmup profile events |
+| `DAECORE_PROGRAM` | bool | `false` | Marks a connection that a program opened, as the connection file for programs does: it waits for Daecore to start, or fails with the reason. An agent app connects without tools and gets them later |
 | `DAECORE_QUERY_LOG_PATH` | Path | _(unset)_ | Override queries.jsonl path |
 | `DAECORE_RAM_RESERVE_MB` | int | `0` | Additional RAM headroom (MiB) beyond measured external use and its 60-second peak, for all model admission. 0 adds no fixed reserve. |
 | `DAECORE_REFRESH_PRIORITY_WAIT_SEC` | int | `180` | How long a manual refresh or sync waits for an automatic build to release the index build lease. The manual run holds a priority fence: the in-flight automatic build cancels at its next durable batch boundary (its candidate work is preserved) and the service defers new automatic index mutation until the manual run finishes. 0 = fail fast on a held lease (the pre-fence behavior). |

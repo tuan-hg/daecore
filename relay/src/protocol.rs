@@ -23,6 +23,18 @@ pub fn retry(id: &Value, enabled: bool) -> Value {
     }
 }
 
+/// Why a program that opens a connection now cannot have its tools.
+pub fn refusal(id: &Value, launch: &Launch) -> Value {
+    let reason = if !launch.enabled() {
+        TURNED_OFF_NOTICE
+    } else if launch.updating() {
+        "Daecore is updating; connect again when the update has finished"
+    } else {
+        "Daecore did not start; run `daecore doctor` to see why, then connect again"
+    };
+    error(id, -32000, &format!("{reason}."))
+}
+
 pub fn episode() -> Option<String> {
     let mut id = http::random()?;
     id[6] = (id[6] & 15) | 64;
@@ -61,6 +73,9 @@ pub fn stamp(frame: &mut Value, init: &Value, launch: &Launch, episode: &str) {
         meta.insert(CWD_META_KEY.into(), launch.workspace.clone());
     }
     meta.insert(EPISODE_META_KEY.into(), json!(episode));
+    if launch.program {
+        meta.insert(PROGRAM_META_KEY.into(), json!(true));
+    }
     meta.entry("io.modelcontextprotocol/protocolVersion")
         .or_insert(json!(DAEMON_MCP_PROTOCOL_VERSION));
     meta.entry("io.modelcontextprotocol/clientInfo")

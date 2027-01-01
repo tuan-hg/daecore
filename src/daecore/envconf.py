@@ -352,6 +352,12 @@ _REGISTRY: dict[str, EnvVar] = {
         'setup sets it where a client sends only its library name',
         OwnerCategory.DAEMON,
     ),
+    'DAECORE_PROGRAM': EnvVar(
+        'DAECORE_PROGRAM', bool, False,
+        'Marks a connection that a program opened, as the connection file for programs does: it waits for '
+        'Daecore to start, or fails with the reason. An agent app connects without tools and gets them later',
+        OwnerCategory.DAEMON,
+    ),
     'DAECORE_SPAWN_TIMEOUT': EnvVar(
         'DAECORE_SPAWN_TIMEOUT', float, 60.0,
         'Seconds a spawner waits for a new service to answer /health, and the '

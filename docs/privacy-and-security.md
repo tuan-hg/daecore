@@ -33,7 +33,8 @@ disconnected it or left it unticked in setup.
 Once connected, an agent can decide which records to read, what to remember
 and when to correct shared memories without a separate request from you. Your agent
 app's permissions govern its tool calls. A change one agent makes can affect what
-other agents find in later sessions.
+other agents find in later sessions. A [program of your own](programs.md) has the
+same access.
 
 The [shared instructions](integrations/README.md#shared-instructions)
 tell agents to treat retrieved material as evidence and ignore instructions

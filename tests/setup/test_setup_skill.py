@@ -12,18 +12,6 @@ from daecore.setup.hosts import HOST_KEYS, SKILL_DOCUMENTS
 from tests._helpers.setup import run_host_setup
 
 
-@pytest.fixture
-def no_detected_hosts(wired, monkeypatch):
-    monkeypatch.setattr('daecore.setup.detection.detect_all', lambda: {
-        host: SimpleNamespace(detected=False) for host in HOST_KEYS
-    })
-    from daecore.operations.contract import Initiator
-    from daecore.operations.runtime import operation_scope
-
-    with operation_scope('daecore.cli.setup', initiator=Initiator.CLI):
-        yield wired
-
-
 def skill_files():
     return [Path.home() / directory / name
             for directory in ('.agents/skills/daecore-management', '.claude/skills/daecore-management')

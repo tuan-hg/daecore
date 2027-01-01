@@ -378,6 +378,11 @@ restored records have somewhere supported to go. Memory read-back after each
 lifecycle change waits, within a deadline, for a delivered structured result; a
 temporary warm-up response cannot pass.
 
+The normal restore leaves the service stopped. The next request then comes from
+the [connection file for programs](../programs.md#the-connection-file), which
+must start the service and return its tools. The receipt keeps how long that took
+as `tools_ms`, to compare with the time limits of agent frameworks.
+
 Normal and interrupted restore drills wait for the daemon to exit when idle
 before approving a plan. A new write between approval and replacement still
 invalidates the plan, and the verifier does not bypass that refusal.

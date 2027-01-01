@@ -498,6 +498,7 @@ def test_agent_health_counts_files_and_offers_cleanup_only_once(measured):
     from mcp.client.session import DEFAULT_CLIENT_INFO
 
     from daecore.documents.markdown_reader import read_markdown
+    from daecore.relay_support.protocol import PROGRAM_META_KEY
     from daecore.storage.index import file_ledger
     from daecore.storage.index.document_writers import write_document
     from tests._helpers.hygiene import measured_markdown
@@ -512,9 +513,10 @@ def test_agent_health_counts_files_and_offers_cleanup_only_once(measured):
         file_ledger.write_files(conn, [file_ledger.LedgerFile('ws-test', 'waiting.md', 'discovered', pending='read',
                                                               queued_at='2026-12-01T00:00:00Z')])
         conn.commit()
-    # Setup's readiness check and the installation verifier send the SDK's default name. A zero count is left
-    # out, and the flagged count shows only beside the offer it supports.
-    for ctx in (None, request_context(DEFAULT_CLIENT_INFO.name)[0]):
+    # Setup's readiness check and the installation verifier send the SDK's default name, and nobody reads what a
+    # program is told. A zero count is left out, and the flagged count shows only beside the offer it supports.
+    for ctx in (None, request_context(DEFAULT_CLIENT_INFO.name)[0],
+                request_context('nightly-report', meta={PROGRAM_META_KEY: True})[0]):
         observed, = surfaces(ctx=ctx)[0]['content']['workspace_files']
         assert observed == {'workspace': 'test', 'not_indexed_yet': 1}
     # An agent app setup does not know by name still gets the offer.

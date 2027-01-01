@@ -65,6 +65,21 @@ def wired(tmp_path, monkeypatch, relay_renderer):
 
 
 @pytest.fixture
+def no_detected_hosts(wired, monkeypatch):
+    """Setup finds no agent app, so it writes only the files that every installation gets."""
+    from daecore.setup.hosts import HOST_KEYS
+
+    monkeypatch.setattr('daecore.setup.detection.detect_all', lambda: {
+        host: SimpleNamespace(detected=False) for host in HOST_KEYS
+    })
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope('daecore.cli.setup', initiator=Initiator.CLI):
+        yield wired
+
+
+@pytest.fixture
 def install_project(tmp_path, monkeypatch):
     user = tmp_path / "user"
     codex = user / ".codex"

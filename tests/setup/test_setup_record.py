@@ -12,7 +12,7 @@ from dataclasses import replace
 import pytest
 
 from daecore.setup import record
-from daecore.setup.hosts import CONSTITUTION_SECTION, RemovalSpec
+from daecore.setup.hosts import CONSTITUTION_SECTION, SHARED_ARTIFACTS, RemovalSpec
 from daecore.setup.merge.types import SetupError
 from daecore.setup.uninstall import apply_uninstall, build_uninstall_plan
 from tests._helpers.setup import run_host_setup
@@ -24,6 +24,7 @@ _STAMPS = {'_daecore_setup_version': '0.2.0', '_daecore_setup_template_hash': '0
            '_daecore_setup_content_hash': '4e5f6a7b', '_daecore_setup_hash_basis': 2}
 _HOOK_REMOVAL = RemovalSpec(kind='json-remove-by-sentinel', sentinels=('claude.hooks.authoring@1',),
                             json_paths=('/hooks/PreToolUse',))
+_ALWAYS_INSTALLED = len(SHARED_ARTIFACTS.artifacts)
 
 
 @pytest.fixture(autouse=True)
@@ -115,10 +116,10 @@ def test_cleanup_alone_never_wires_a_host(wired):
 
     assert run_host_setup(['--refresh-templates', '--yes']) == 0
 
-    # Cleanup does not opt into a host. Shared guidance is always installed.
+    # Cleanup does not opt into a host. The shared files are always installed.
     assert not _settings(wired).exists()
     assert not wired.claude_rule.exists() and not wired.claude_mcp.exists()
-    assert len(record.read_record()) == 8
+    assert len(record.read_record()) == _ALWAYS_INSTALLED
     assert {target.host for target in record.read_record()} == {'shared'}
 
 
@@ -278,7 +279,7 @@ def test_a_recorded_script_that_names_its_owner_is_removed_by_setup_and_uninstal
 
     assert run_host_setup(['--refresh-templates', '--yes']) == 0
     assert not path.exists()
-    assert len(record.read_record()) == 8
+    assert len(record.read_record()) == _ALWAYS_INSTALLED
     assert {target.host for target in record.read_record()} == {'shared'}
 
     _record_script(wired, _OWNED_SCRIPT.replace('\n', newline))
@@ -444,7 +445,8 @@ def test_doctor_reports_a_pending_removal_on_a_machine_with_no_managed_host(wire
 
     inspection = inspect_host_integrations()
 
-    assert (inspection.managed_hosts, inspection.targets, inspection.drifted_targets) == (0, 9, 9)
+    unsettled = _ALWAYS_INSTALLED + 1
+    assert (inspection.managed_hosts, inspection.targets, inspection.drifted_targets) == (0, unsettled, unsettled)
 
 
 def test_uninstall_removes_what_only_the_record_names(wired):

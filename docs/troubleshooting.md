@@ -43,6 +43,7 @@ the failing command printed, or with [Doctor](#start-here-daecore-doctor).
 - [The service cannot bind its port](#the-service-cannot-bind-its-port)
 - [A tool call or a search hangs or times out](#tool-call-or-cli-search-hangs-or-times-out)
 - [Status shows agent tool errors](#status-shows-agent-tool-errors)
+- [A program of your own cannot connect](programs.md#when-a-connection-fails)
 
 **Maintenance and disk**
 

@@ -11,8 +11,8 @@ import sys
 from dataclasses import dataclass
 
 from daecore import term
-from daecore.setup.hosts import HOST_INTEGRATIONS, host_sandboxes
-from daecore.setup.merge.types import MergeAction
+from daecore.setup.hosts import HOST_INTEGRATIONS, SHARED_ARTIFACTS, host_sandboxes
+from daecore.setup.merge.types import OWN_ENTRY, MergeAction
 
 _TITLES = {host.key: host.title for host in HOST_INTEGRATIONS}
 _ACTIONS = {MergeAction.CREATE: 'Create', MergeAction.MERGE_SECTION: 'Configure',
@@ -21,17 +21,16 @@ _ACTIONS = {MergeAction.CREATE: 'Create', MergeAction.MERGE_SECTION: 'Configure'
             MergeAction.AWAITS_HOST_FILE: 'Wait: the agent app has not created this file'}
 # What a person would not expect from "connect my agents": these always show.
 _UNUSUAL = {MergeAction.CUSTOMIZED, MergeAction.ORPHAN_FILE_NO_MARKER, MergeAction.AWAITS_HOST_FILE}
-_GUIDANCE = 'Setup guidance for any agent'
 
 
 @dataclass(frozen=True)
 class ConnectionReview:
-    """``agents`` are the titles of the agent apps a plan connects; ``guidance`` says whether it writes the
-    setup guidance any agent can read; ``changes`` counts the files it writes; ``attention`` and ``details`` are
+    """``agents`` are the titles of the agent apps a plan connects; ``shared`` says whether it plans the files
+    that serve any agent or program; ``changes`` counts the files it writes; ``attention`` and ``details`` are
     paragraphs whose first line names what follows."""
 
     agents: tuple[str, ...]
-    guidance: bool
+    shared: bool
     changes: int
     attention: tuple[str, ...]
     details: tuple[str, ...]
@@ -39,13 +38,13 @@ class ConnectionReview:
     @property
     def row(self) -> tuple[str, str, str | None]:
         """The review's ``Agents`` row: the agents, and how many files change."""
-        return ('Agents', ', '.join(self.agents) or (_GUIDANCE if self.guidance else 'None selected'),
+        return ('Agents', ', '.join(self.agents) or (SHARED_ARTIFACTS.title if self.shared else 'None selected'),
                 term.count(self.changes, 'file') + ' to change' if self.changes else None)
 
 
 def title(host: str) -> str:
     """An agent app's name as a person knows it."""
-    return _GUIDANCE if host == 'shared' else _TITLES.get(host, host)
+    return SHARED_ARTIFACTS.title if host == SHARED_ARTIFACTS.key else _TITLES.get(host, host)
 
 
 def joined(names) -> str:
@@ -60,6 +59,8 @@ def action_words(item, *, refresh_templates: bool) -> str:
         if item.merge_plan.action is MergeAction.NOOP:
             return 'No removal needed'
         return 'Remove owned file' if item.merge_plan.payload is None else 'Remove retired Daecore configuration'
+    if item.merge_plan.metadata.get(OWN_ENTRY):
+        return 'Keep your own entry'
     if item.merge_plan.action is MergeAction.CUSTOMIZED:
         return 'Replace unmarked content' if refresh_templates else 'Keep unmarked content'
     return _ACTIONS[item.merge_plan.action]
@@ -123,7 +124,8 @@ def connection_review(setup_plan, *, refresh_templates: bool) -> ConnectionRevie
             if item.retires is not None:
                 lines.append(item.merge_plan.rationale)
             rows.extend(lines)
-            if item.retires is not None or item.merge_plan.action in _UNUSUAL:
+            if (item.retires is not None or item.merge_plan.action in _UNUSUAL
+                    or item.merge_plan.metadata.get(OWN_ENTRY)):
                 flagged.extend(lines)
             # A file edited by hand is kept unless the run replaces it.
             if item.merge_plan.is_writable or (refresh_templates and item.merge_plan.action is MergeAction.CUSTOMIZED):
@@ -131,8 +133,8 @@ def connection_review(setup_plan, *, refresh_templates: bool) -> ConnectionRevie
         details.append(name + '\n' + '\n'.join(rows))
         if flagged:
             attention.append(name + '\n' + '\n'.join(flagged))
-    guidance = any(host.enabled and host.host == 'shared' for host in setup_plan.host_plans)
-    return ConnectionReview(tuple(agents), guidance, changes, tuple(attention), tuple(details))
+    shared = any(host.enabled and host.host == SHARED_ARTIFACTS.key for host in setup_plan.host_plans)
+    return ConnectionReview(tuple(agents), shared, changes, tuple(attention), tuple(details))
 
 
 def show_review(rows, attention, *, stream=None) -> None:

@@ -55,9 +55,17 @@ impl Request {
         (self.method() == "tools/call").then_some((&self.cancel, self.execution))
     }
 
-    // The relay can answer a handshake or a ping itself, so neither waits for a service.
-    fn waits(&self) -> bool {
-        !matches!(self.method(), "initialize" | "ping")
+    fn opens(&self) -> bool {
+        matches!(self.method(), "initialize" | "server/discover")
+    }
+
+    // The relay can answer a ping itself, and an agent app's handshake, so neither waits for a service.
+    fn waits(&self, program: bool) -> bool {
+        match self.method() {
+            "ping" => false,
+            "initialize" => program,
+            _ => true,
+        }
     }
 
     fn over(&self) -> bool {
@@ -229,6 +237,7 @@ impl Pump {
         let id = &f["id"];
         let enabled = self.launch.enabled();
         let answer = match f["method"].as_str() {
+            _ if self.only_chance(req) => refusal(id, &self.launch),
             Some("initialize") if !self.launch.explicit => {
                 let reply = initialize(f, &json!({"instructions":UNAVAILABLE_INSTRUCTIONS}));
                 self.host.lock().unwrap().waiting = true;
@@ -252,24 +261,37 @@ impl Pump {
         self.unavailable(req)
     }
 
-    /// Ask the service, and once more after a failure that another attempt can mend.
+    /// A program opens its connection to the installation once, so this request is its only chance to get the tools.
+    fn only_chance(&self, req: &Request) -> bool {
+        self.launch.program && !self.launch.explicit && req.opens()
+    }
+
+    /// Ask the service, and once more after a failure that another attempt can mend. A program's first request
+    /// also keeps asking while an update runs.
     fn ask(&self, req: &Request) -> Option<Vec<Value>> {
-        let mut sent = None;
-        for round in 0..2 {
-            if req.over() {
-                break;
-            }
+        let patience = self.launch.patience(req.deadline);
+        let (mut sent, mut repeated) = (None, false);
+        while !req.over() {
             let fault = match self.attempt(req, &mut sent) {
                 Ok(answers) => return Some(answers),
                 Err(fault) => fault,
             };
             self.note_outage(req);
-            let abandoned = sent.is_some() && req.cancel.stopped();
+            if sent.is_some() && req.cancel.stopped() {
+                break;
+            }
+            if self.only_chance(req) && self.launch.sits_out_update(patience) {
+                continue;
+            }
             let draining = fault == Fault::Drain;
-            if round != 0 || abandoned || !self.launch.recover(req.deadline, draining, req.waits())
+            if repeated
+                || !self
+                    .launch
+                    .recover(req.deadline, draining, req.waits(self.launch.program))
             {
                 break;
             }
+            repeated = true;
         }
         sent?.answer(&req.frame["id"])
     }
@@ -468,19 +490,66 @@ mod tests {
     use super::*;
     use crate::launch::tests::{soon, starting, stopped_service};
 
+    fn request(method: &str) -> Request {
+        Request {
+            frame: json!({"jsonrpc": "2.0", "id": 1, "method": method}),
+            cancel: Arc::default(),
+            deadline: soon(),
+            execution: soon(),
+        }
+    }
+
     #[test]
     fn a_ping_is_answered_while_the_service_starts() {
         let launch = Arc::new(stopped_service());
         let pump = Pump::new(launch.clone()).unwrap();
         let _held = starting(&launch);
-        let ping = Request {
-            frame: json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}),
-            cancel: Arc::default(),
-            deadline: soon(),
-            execution: soon(),
-        };
         let began = Instant::now();
-        assert_eq!(pump.handle(&ping), vec![result(&json!(1), json!({}))]);
+        assert_eq!(
+            pump.handle(&request("ping")),
+            vec![result(&json!(1), json!({}))]
+        );
         assert!(began.elapsed() < Duration::from_secs(10));
+    }
+
+    /// Open a connection beside a start that fails after `patience`: whether the answer waited for it, and the answer.
+    fn open_beside_a_start(program: bool, patience: Duration) -> (bool, Value) {
+        let mut launch = stopped_service();
+        launch.program = program;
+        let launch = Arc::new(launch);
+        let pump = Pump::new(launch.clone()).unwrap();
+        let held = starting(&launch);
+        thread::scope(|scope| {
+            let opening = scope.spawn(|| pump.handle(&request("initialize")));
+            let end = Instant::now() + patience;
+            while !opening.is_finished() && Instant::now() < end {
+                thread::sleep(Duration::from_millis(10));
+            }
+            let waited = !opening.is_finished();
+            drop(held);
+            (waited, opening.join().unwrap().remove(0))
+        })
+    }
+
+    #[test]
+    fn a_program_waits_for_a_start_and_then_hears_that_it_failed() {
+        let (waited, answer) = open_beside_a_start(true, Duration::from_millis(500));
+        assert!(waited);
+        assert!(
+            answer["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("did not start")
+        );
+    }
+
+    #[test]
+    fn an_agent_app_opens_at_once_beside_a_start() {
+        let (waited, answer) = open_beside_a_start(false, Duration::from_secs(20));
+        assert!(!waited);
+        assert_eq!(
+            answer["result"]["instructions"],
+            json!(UNAVAILABLE_INSTRUCTIONS)
+        );
     }
 }

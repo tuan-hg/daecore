@@ -80,6 +80,8 @@ def _restore_over_the_live_home(drive: runner.Runner, checkpoint_dir: Path) -> N
             status=STATUS_FAILED,
             detail='restore exited zero but left no store behind',
         )
+    # A restore leaves the service down, so this request starts it.
+    daemon_readiness.record_program_connection(drive)
     # A restore that refused and rolled back must leave the pre-restore
     # memory in place; one that silently emptied the store would otherwise
     # exit zero here with nothing to show.

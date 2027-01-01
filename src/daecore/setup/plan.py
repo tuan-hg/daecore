@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -107,7 +108,7 @@ def _engine_for(artifact: ArtifactSpec) -> MergeEngine:
         return MarkdownSectionEngine(CONSTITUTION_SECTION)
     syntax = syntax_of(artifact.kind)
     if syntax is not None and artifact.kind.endswith('-patch'):
-        return JsonPatchEngine(syntax)
+        return JsonPatchEngine(syntax, yields=artifact.yields)
     if artifact.kind == 'toml-block':
         from daecore.operations.registry import MCP_ENTRYPOINT_OPERATION_TYPES
 
@@ -320,7 +321,8 @@ def _plan_artifact(
     )
     template_hash = compute_content_hash(normalise_newlines(raw_template))
     engine = _engine_for(artifact)
-    snapshot = _read_target_snapshot(target)
+    with _named(target, disposable=artifact.yields):
+        snapshot = _read_target_snapshot(target)
     shared = shares_file(artifact.removal.kind)
     if artifact.host_creates and not snapshot.exists:
         merge_plan = MergePlan(
@@ -333,12 +335,8 @@ def _plan_artifact(
             ),
         )
     else:
-        merge_plan = engine.plan(
-            snapshot.text,
-            rendered,
-            params.daecore_version,
-            template_hash=template_hash,
-        )
+        with _named(target, disposable=artifact.yields):
+            merge_plan = engine.plan(snapshot.text, rendered, params.daecore_version, template_hash=template_hash)
     merge_plan.target_path = target
     reviewed = engine.entry_digest(snapshot.text, rendered) if shared else None
     return PlanItem(
@@ -353,6 +351,15 @@ def _plan_artifact(
         replan=_replan(engine, target, rendered, params.daecore_version, template_hash, reviewed) if shared else None,
         reviewed_entry=reviewed,
     )
+
+
+@contextmanager
+def _named(target: Path, *, disposable: bool):
+    """Name the file in a refusal, and say what to do with one that only Daecore's entry needs."""
+    try:
+        yield
+    except (SetupError, ValueError) as exc:
+        raise SetupError(f"{target}{' must be repaired or deleted' if disposable else ''}: {exc}") from exc
 
 
 def _replan(engine: MergeEngine, target: Path, rendered: str, version: str,

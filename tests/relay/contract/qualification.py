@@ -60,14 +60,15 @@ def test_managed_installation_writes_real_host_files(released_trial, tmp_path, m
                 soul = host_registrations.paths(target)['hermes'][0].with_name('SOUL.md')
                 assert '# Existing Hermes instructions' in soul.read_text(encoding='utf-8')
                 evidence = host_registrations.verify_all(native)
-                assert len(evidence['registrations']) == 8 and evidence['registrations']['copilot'] == 2
+                assert set(evidence['registrations']) == {*host_registrations.HOSTS, host_registrations.PROGRAMS}
+                assert evidence['registrations']['copilot'] == 2
                 assert host_wiring._codex_host_readback(native)[0]
                 with relay_session.connected_host(native) as problem:
                     assert not problem
                     assert old.answers(timeout=20)
             with pytest.raises(ValueError, match='running relay'):
                 expected.check_process(target, evidence['selection'], os.getpid())
-            for host in host_registrations.HOSTS:
+            for host in evidence['registrations']:
                 command, environment = host_registrations.registration(target, host)
                 relay = relay_session.open_relay(command, native.child_environment(environment=environment),
                                                 cwd=box.workspace, timeout=20)
@@ -86,7 +87,7 @@ def test_managed_installation_writes_real_host_files(released_trial, tmp_path, m
             assert manual is not None
             with closing(manual):
                 assert manual.answers(timeout=20)
-            assert len(peer.matching('tools/call')) == 12
+            assert len(peer.matching('tools/call')) == 13
             for host, paths in host_registrations.paths(target).items():
                 for path in paths:
                     original = path.read_bytes()

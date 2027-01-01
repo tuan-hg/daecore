@@ -102,6 +102,13 @@ def native_relay_folder() -> Path:
     return managed_python_root().parent / "relay" / "native"
 
 
+def program_connection_path() -> Path:
+    """The file that tells any program how to start the relay. It sits beside the relay and stays when the home moves."""
+    from _daecore_entry import managed_python_root
+
+    return managed_python_root().parent / "mcp.json"
+
+
 def paths_equal(a: Path, b: Path, *, strict: bool = False) -> bool:
     """Platform-aware path equality.
 
@@ -264,6 +271,7 @@ __all__ = [
     "codex_config_home",
     "models_home",
     "native_relay_folder",
+    "program_connection_path",
     "paths_equal",
     "memory_store_present",
     "memory_store_dirs",

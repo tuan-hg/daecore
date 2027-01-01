@@ -232,8 +232,9 @@ with the same generated helper. Both programs run with your permissions.
 The second run keeps a Rust connection open while the installed
 app runs `setup --refresh-templates --yes` and `setup --check` in a
 temporary profile. It reads the files
-for all eight hosts, including both Copilot locations, and starts each
-saved command and the manual `daecore-mcp` entry. The verifier checks
+for all eight hosts, including both Copilot locations, and the
+[connection file for programs](../docs/programs.md#the-connection-file).
+It starts each saved command and the manual `daecore-mcp` entry. The verifier checks
 the running program, its startup
 helper and the selected Python interpreter against the expected
 installation. A missing or damaged program must fail the check

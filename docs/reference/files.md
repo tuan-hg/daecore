@@ -145,6 +145,7 @@ to go back, so leave them alone after a crash too.
 |---|---|---|---|
 | Where Daecore's folder is (`home.json`), and locks that all Daecore programs share | `%LOCALAPPDATA%\DaecoreControl` | `~/.local/state/daecore-control` | `~/.local/state/daecore-control` |
 | The programs that connect your agent apps, and the Python they start | `%LOCALAPPDATA%\Daecore` | `~/Library/Application Support/Daecore` | `~/.local/share/daecore` |
+| The [connection file](../programs.md#the-connection-file) for your own programs | `%LOCALAPPDATA%\Daecore\mcp.json` | `~/Library/Application Support/Daecore/mcp.json` | `~/.local/share/daecore/mcp.json` |
 | Files being written outside Daecore's folder | `%LOCALAPPDATA%\daecore-atomic` | `~/.local/state/daecore-atomic` | `~/.local/state/daecore-atomic` |
 
 `XDG_STATE_HOME` changes the `~/.local/state` paths, and on Linux `XDG_DATA_HOME`

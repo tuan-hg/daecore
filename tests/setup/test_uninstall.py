@@ -19,6 +19,7 @@ import pytest
 
 from daecore import exit_codes, term
 from daecore.cli.commands.uninstall import cmd_uninstall
+from daecore.paths import program_connection_path
 from daecore.setup.hosts import host_integration
 from daecore.setup.uninstall import apply_uninstall, build_uninstall_plan, resolve_uninstall_plan
 from daecore.setup.uninstall_types import UninstallItem
@@ -189,7 +190,7 @@ def _seed_install(home: Path) -> dict[str, Path]:
 
 def test_the_plan_is_exactly_the_registry_derived_host_targets(fake_home):
     """All supported integration is user-scoped; the plan is that inventory."""
-    expected = set(_targets(fake_home).values())
+    expected = {*_targets(fake_home).values(), program_connection_path()}
     expected.update(fake_home / directory / filename
                     for directory in ('.agents/skills/daecore-management', '.claude/skills/daecore-management')
                     for filename in ('SKILL.md', 'references/connect-any-host.md',
@@ -213,7 +214,7 @@ def test_the_plan_is_exactly_the_registry_derived_host_targets(fake_home):
 
     plan = build_uninstall_plan()
 
-    assert len(plan) == 34
+    assert len(plan) == 35
     assert {item.target_path for item in plan} == expected
 
 

@@ -159,7 +159,9 @@ def test_repair_rechecks_the_installed_launcher_before_switching_homes(installed
         assert [frame['id'] for frame in peer.matching('tools/call')] == [3]
 
 
-def test_compatible_update_and_rollback_keep_open_pipes(installed, reference_command, relay_commands):
+@pytest.mark.parametrize('program', ['0', '1'], ids=['agent-app', 'program'])
+def test_compatible_update_and_rollback_keep_open_pipes(installed, reference_command, relay_commands, monkeypatch, program):
+    monkeypatch.setenv('DAECORE_PROGRAM', program)
     relay, launcher = installed
     old = runtime.current_target()
     assert old is not None

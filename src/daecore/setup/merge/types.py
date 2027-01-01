@@ -80,6 +80,9 @@ class MergeAction(str, enum.Enum):
 UNPLACED_ACTIONS = frozenset({MergeAction.ORPHAN_FILE_NO_MARKER, MergeAction.AWAITS_HOST_FILE})
 """Targets setup declined to write for a reason only the user can resolve."""
 
+OWN_ENTRY = 'own_entry'
+"""Set in the metadata of a NOOP whose file holds the person's own entry in place of Daecore's."""
+
 
 @dataclass
 class MergePlan:

@@ -1277,6 +1277,8 @@ def is_unauthenticated_refusal(payload) -> bool:
 # ``params._meta`` keys stamped on forwarded requests.
 CWD_META_KEY = "cwd"
 EPISODE_META_KEY = "daecore/episode"
+# True when a program opened the connection, not an agent app with a person in front of it.
+PROGRAM_META_KEY = "daecore/program"
 
 # ``kind`` of the structured lifecycle refusals printed to stderr as JSON.
 LIFECYCLE_MAINTENANCE_KIND = "daecore.lifecycle.maintenance"
