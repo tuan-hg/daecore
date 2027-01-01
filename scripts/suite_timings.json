@@ -5,6 +5,7 @@
   "tests/architecture/test_public_modules.py": 104,
   "tests/architecture/test_terminal_copy.py": 89,
   "tests/assurance/test_monitoring.py": 45,
+  "tests/assurance/test_settings_do_not_load.py": 30,
   "tests/backup/checkpoint/test_engine.py": 32,
   "tests/backup/checkpoint/test_restore.py": 53,
   "tests/backup/checkpoint/test_restore_cancellation.py": 46,
