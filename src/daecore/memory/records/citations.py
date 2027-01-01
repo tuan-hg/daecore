@@ -208,7 +208,8 @@ def _located(document: DocumentTarget, content: str, quote: str | None) -> Docum
                             field='target_quote')
     try:
         if document.source_text is not None:
-            return locate_source_quote(document.source_text, quote or '', scope=document.scope, path=document.path)
+            return locate_source_quote(document.source_text, quote or '', scope=document.scope, path=document.path,
+                                       renewing=document.renewing)
         if document.outline is None:
             return locate_records_file(
                 scope=document.scope, path=document.path,

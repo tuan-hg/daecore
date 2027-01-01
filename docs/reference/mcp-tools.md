@@ -2243,7 +2243,7 @@ Add, edit, remove or renew citations on one current owned memory without changin
 Use when a memory's claim still holds but the evidence behind it changed, including after a `support` flag from recall, browse, inspect or health. Not for wrong text (`correct_memory`), or imported and document evidence, which changes at its source. It edits links only; the body, creator and notes stay as they were.
 
 Effective use: read the memory's claim, unless already reviewed, and the cited source first; indexed targets are snapshots, not a live check. If the claim no longer holds, correct it with `correct_memory` instead. To repair a flagged citation:
-- `changed`: `was` and `now` show its words, or the text beside them. Renew it while the quoted words still stand, or edit its `target_quote` to the words that stand `now`.
+- `changed`: `was` and `now` show its words, or the text beside them. Renew it while the quoted words still stand where they were, or edit its `target_quote` to the words that stand `now`.
 - `moved`: edit its `target_path` to `moved_to`.
 - `gone`: edit it to where its words stand now, or remove it when the source no longer exists.
 - `unresolved`: the source is missing or hidden from you, perhaps behind a disconnected source or workspace: check access before removing it.

@@ -433,7 +433,8 @@ what changed, choose the repair below. Use `update_citations` for citation edits
 
 | Status | Repair |
 |---|---|
-| `changed`, the quoted words still stand, and the source still supports the claim | Renew it by its edge id, binding it to the source as it reads now |
+| `changed`, the quoted words still stand where they were, and the source still supports the claim | Renew it by its edge id, binding it to the source as it reads now |
+| `changed`, because a line of a source file moved and another took its place | Edit it with the same `target_quote`, which binds the words where they stand now |
 | `changed`, the quoted words themselves were edited, and the source still supports the claim | Edit its `target_quote` to the words that stand `now` |
 | `moved` | Edit its `target_path` to `moved_to` |
 | `gone`, and its words stand somewhere else now | Edit its `target_path` or `target_id` to that file or heading |
@@ -445,8 +446,8 @@ what changed, choose the repair below. Use `update_citations` for citation edits
   memory, which is cited whole unless the edit quotes it.
 - A `changed` citation shows what the quoted words `was` and what stands there
   `now`, each at most 200 characters around the difference. When the words
-  themselves still stand, both show the text beside them, or the headings above
-  them, that changed.
+  themselves still stand there, both show the text beside them, or the headings
+  above them, that changed.
 - `gone` means the file or heading is missing, or nothing stands where the quoted
   words stood. An edited quote is found by the text beside it, so one whose
   surroundings were rewritten too reads `gone`.

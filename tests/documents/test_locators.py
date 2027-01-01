@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 
 from daecore.documents.locators import (
     LocatorError,
@@ -10,6 +14,7 @@ from daecore.documents.locators import (
     locator_from_binding,
     mapped_place,
     mapped_span,
+    quote_spans,
 )
 from daecore.documents.outline import outline_document
 from tests._helpers.document_targets import placed
@@ -30,6 +35,16 @@ def outline():
 
 def _locate(outline, **kwargs):
     return locate_citation(outline, scope='ws-a', path='docs/guide.md', **kwargs)
+
+
+@given(st.text('a}\n ', max_size=20), st.text('a}\n ', max_size=6), st.integers(0, 6), st.none() | st.integers(0, 20))
+@example('aaaa', 'aa', 0, None)
+@example('}\n}\n  }', '} }', 0, None)
+def test_every_copy_of_a_quote_is_found_even_where_two_overlap(text, words, start, end) -> None:
+    copy = re.compile(r'\s+'.join(map(re.escape, words.split())))
+    stop = len(text) if end is None else end
+    each = (copy.match(text, at, stop) for at in range(start, len(text))) if words.split() else ()
+    assert list(quote_spans(text, words, start, end)) == [match.span() for match in each if match]
 
 
 def test_a_unique_quote_is_placed_in_the_section_holding_it(outline) -> None:

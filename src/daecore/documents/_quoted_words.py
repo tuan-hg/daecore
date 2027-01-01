@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import re
-from bisect import bisect_left
-from collections.abc import Iterator
+from bisect import bisect_left, bisect_right
+from collections.abc import Iterable, Iterator
 from itertools import islice
 from typing import Literal
 
@@ -29,9 +29,12 @@ def quote_spans(text: str, words: str, start: int = 0, end: int | None = None) -
     tokens = _WORD.findall(words)
     if not tokens:
         return
-    pattern = re.compile(r'(?=(' + r'\s+'.join(re.escape(token) for token in tokens) + '))')
-    for match in pattern.finditer(text, start, len(text) if end is None else end):
-        yield match.span(1)
+    pattern, stop = re.compile(r'\s+'.join(re.escape(token) for token in tokens)), len(text) if end is None else end
+    # A search that starts with the first word is many times faster than a look at every character.
+    match = pattern.search(text, start, stop)
+    while match is not None:
+        yield match.span()
+        match = pattern.search(text, match.start() + 1, stop)
 
 
 def written_spans(outline: DocumentOutline, words: str, start: int = 0, end: int | None = None) -> Iterator[Span]:
@@ -49,9 +52,9 @@ def written_spans(outline: DocumentOutline, words: str, start: int = 0, end: int
             yield span
 
 
-def touches(lines: tuple[Span, ...], span: Span) -> bool:
-    """Whether a character span touches one of a document's decoder lines."""
-    return any(start < span[1] and span[0] < end for start, end in lines)
+def touches(spans: Iterable[Span], span: Span) -> bool:
+    """Whether a character span touches one of others, such as the lines a document's decoder wrote."""
+    return any(start < span[1] and span[0] < end for start, end in spans)
 
 
 def first_and_count(spans: Iterator[Span]) -> tuple[list[Span], int]:
@@ -77,12 +80,7 @@ def covered(text: str, span: Span, runs: list[Span]) -> bool:
 
 def _holding(outline: DocumentOutline, byte_offset: int) -> OutlineEntry:
     """The outline entry whose own text holds a byte offset."""
-    holder = outline.entries[0]
-    for entry in outline.headings:
-        if entry.start > byte_offset:
-            break
-        holder = entry
-    return holder
+    return outline.entries[bisect_right(outline.entries, byte_offset, key=lambda entry: entry.start) - 1]
 
 
 def covering(outline: DocumentOutline, start: int, end: int) -> tuple[OutlineEntry, CitedScope]:

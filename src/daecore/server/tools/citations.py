@@ -76,8 +76,8 @@ def update_citations(
     the claim no longer holds, correct it with `correct_memory` instead. To
     repair a flagged citation:
     - `changed`: `was` and `now` show its words, or the text beside them.
-      Renew it while the quoted words still stand, or edit its
-      `target_quote` to the words that stand `now`.
+      Renew it while the quoted words still stand where they were, or edit
+      its `target_quote` to the words that stand `now`.
     - `moved`: edit its `target_path` to `moved_to`.
     - `gone`: edit it to where its words stand now, or remove it when the
       source no longer exists.

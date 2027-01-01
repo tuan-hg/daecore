@@ -12,6 +12,7 @@ from daecore.memory import index_projection
 from daecore.memory.review_queues import citation_queue
 from daecore.server.lifecycle import get_context
 from daecore.storage.index import connections
+from daecore.workspace import files
 from tests._helpers.chunks import write_records_document, write_source_document
 from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.memory_revisions import correction_arguments, tool_revision_arguments
@@ -24,7 +25,16 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority', 'generation_pu
 MODEL = 'test-model'
 CLIENT = 'import time\n\nMAX_RETRIES = 3\n\n\ndef upload(data):\n    for attempt in range(MAX_RETRIES):\n        send(data)\n'
 QUOTE = 'MAX_RETRIES = 3'
+EDITED = CLIENT.replace(QUOTE, 'MAX_RETRIES = 30')
+# The quoted words also stand in a place the memory never cited.
+EDITED_BESIDE_A_COPY = f'{EDITED}\n\nclass Download:\n    {QUOTE}\n'
 CLAIM = 'The upload client retries three times.'
+
+
+@pytest.fixture(autouse=True)
+def patient(monkeypatch):
+    """A busy machine can need more than the half second one file may hold a reply. That limit has tests of its own."""
+    monkeypatch.setattr(files, 'ANSWER_SECONDS', 60)
 
 
 def _root() -> Path:
@@ -46,9 +56,13 @@ def _scan(base):
         name_scan.scan_workspace(conn, root=_root(), workspace_id=WS, policy_hash='policy', boot_id='boot')
 
 
-def _save(tools, *, content=CLAIM, path='src/client.py', quote=QUOTE):
-    cited = {'target_path': path, **({'target_quote': quote} if quote is not None else {})}
-    return shown_packet(tools['remember'](content=content, model=MODEL, citations=[cited], ctx=_in_workspace()))
+def _citation(path='src/client.py', quote=QUOTE):
+    return {'target_path': path, **({'target_quote': quote} if quote is not None else {})}
+
+
+def _save(tools, *, content=CLAIM, **citation):
+    return shown_packet(tools['remember'](
+        content=content, model=MODEL, citations=[_citation(**citation)], ctx=_in_workspace()))
 
 
 def _cited(world, **citation):
@@ -121,22 +135,24 @@ def test_a_path_names_the_one_file_it_ends(served, path):
     pytest.param({'path': 'tool.bin', 'quote': 'MZ'}, 'invalid_request', 'target_path', 'not a text file', id='binary'),
     pytest.param({'path': 'notes.md', 'quote': 'Plain'}, 'not_indexed', 'target_path', 'quoted from its index', id='document'),
 ])
-def test_a_source_file_that_cannot_be_cited_is_refused_and_saves_nothing(served, citation, code, field, says):
+def test_a_source_file_that_cannot_be_cited_is_refused_and_adds_nothing(served, citation, code, field, says):
     tools, base, store = served
     for path, text in (('src/client.py', CLIENT), ('a/utils.py', 'x = 1\n'), ('b/utils.py', 'x = 2\n'),
                        ('.env', 'TOKEN = 1\n'), ('node_modules/kit/a.py', 'x = 1\n'), ('tool.bin', b'MZ\0\1'), ('notes.md', 'Plain words.\n')):
         _write(path, text)
     _scan(base)
-    refused = _save(tools, **citation)
+    memory = store.remember(CLAIM).record.id
+    refused = _update(tools, memory, add=[_citation(**citation)])
     assert (refused['ok'], refused['code']) == (False, code), refused
-    assert refused.get('field') == (f'citations[0].{field}' if field else None), refused
-    assert refused['error'].startswith('citations[0]: ') and says in refused['error'], refused
-    assert store.list_records() == []
+    assert refused.get('field') == (f'add[0].{field}' if field else None), refused
+    assert refused['error'].startswith('add[0]: ') and says in refused['error'], refused
+    assert store.get(memory).citations == []
 
 
 @pytest.mark.parametrize('path', ['src/words.py', 'docs/words.md'])
-def test_a_quote_its_file_spaces_past_the_limit_is_refused_and_saves_nothing(served, path):
+def test_a_quote_its_file_spaces_past_the_limit_is_refused_and_adds_nothing(served, path):
     tools, base, store = served
+    memory = store.remember(CLAIM).record.id
     words = [f'word{number:02d}' for number in range(70)]
     spaced = '    '.join(words)
     _write(path, spaced + '\n')
@@ -145,11 +161,11 @@ def test_a_quote_its_file_spaces_past_the_limit_is_refused_and_saves_nothing(ser
             write_source_document(conn, workspace_id=WS, source_path=path, text=spaced + '\n')
             conn.commit()
     assert len(' '.join(words)) < 512 < len(spaced)
-    refused = _save(tools, path=path, quote=' '.join(words))
-    assert (refused['ok'], refused['code'], refused['field']) == (False, 'invalid_request', 'citations[0].target_quote')
+    refused = _update(tools, memory, add=[_citation(path, ' '.join(words))])
+    assert (refused['ok'], refused['code'], refused['field']) == (False, 'invalid_request', 'add[0].target_quote')
     assert f'take {len(spaced)} characters as the file spaces them' in refused['error'], refused
-    assert store.list_records() == []
-    assert _save(tools, path=path, quote=' '.join(words[:40]))['ok']
+    assert store.get(memory).citations == []
+    assert _update(tools, memory, add=[_citation(path, ' '.join(words[:40]))])['ok']
 
 
 def test_a_file_that_cannot_be_read_just_now_is_worth_a_retry(served, monkeypatch):
@@ -219,8 +235,9 @@ def test_every_view_shows_what_the_quoted_words_were_and_are(served):
     # Code around the quote is free to change, and so is its indentation.
     _write('src/client.py', '"""Upload."""\n' + CLIENT.replace(QUOTE, f'if True:\n    {QUOTE}\n    PAUSE = 1'))
     assert _every_view(served, memory) == (None, None, None, None)
-    _write('src/client.py', CLIENT.replace(QUOTE, 'MAX_RETRIES = 30'))
-    assert _every_view(served, memory) == ('changed', QUOTE, 'MAX_RETRIES = 30', None)
+    for edited in (EDITED, EDITED_BESIDE_A_COPY):
+        _write('src/client.py', edited)
+        assert _every_view(served, memory) == ('changed', QUOTE, 'MAX_RETRIES = 30', None)
     _write('src/client.py', 'def upload(data):\n    queue.put(data)\n')
     assert _every_view(served, memory) == ('gone', None, None, None)
 
@@ -228,7 +245,7 @@ def test_every_view_shows_what_the_quoted_words_were_and_are(served):
 def test_a_flag_names_the_file_and_the_citation_to_repair(served):
     tools, _base, store = served
     memory = _cited(served)
-    _write('src/client.py', CLIENT.replace(QUOTE, 'MAX_RETRIES = 30'))
+    _write('src/client.py', EDITED)
     support = _support(tools, memory)
     (entry,) = store.get(memory).citations
     assert (support['target_path'], support['edge_id']) == ('src/client.py', shown(entry['edge_id']))
@@ -291,12 +308,13 @@ def test_the_file_judges_its_quote_whatever_the_index_holds(served):
 # -- repairing ----------------------------------------------------------------
 
 
-def test_a_changed_quote_is_edited_to_the_words_that_stand_now(served):
+@pytest.mark.parametrize('edited', [EDITED, EDITED_BESIDE_A_COPY], ids=['alone', 'beside-a-copy'])
+def test_a_changed_quote_is_edited_to_the_words_that_stand_now(served, edited):
     tools, _base, store = served
     memory = _cited(served)
-    _write('src/client.py', CLIENT.replace(QUOTE, 'MAX_RETRIES = 30'))
+    _write('src/client.py', edited)
     support = _support(tools, memory)
-    # Words that are gone cannot be renewed; the edit quotes the ones shown.
+    # Words edited where they were cited cannot be renewed; the edit quotes the ones shown.
     refused = _update(tools, memory, renew=[support['edge_id']])
     assert (refused['ok'], refused['code']) == (False, 'quote_not_found'), refused
     edited = _update(tools, memory, edit=[{'edge_id': support['edge_id'], 'target_quote': support['now']}])
@@ -307,6 +325,22 @@ def test_a_changed_quote_is_edited_to_the_words_that_stand_now(served):
     # Source code is cited by the words it holds, so an edit cannot drop them.
     refused = _update(tools, memory, edit=[{'edge_id': entry['edge_id'], 'target_quote': None}])
     assert (refused['code'], refused['field']) == ('quote_required', 'edit[0].target_quote')
+
+
+def test_words_that_moved_are_quoted_again_where_they_stand(served):
+    """Another line took their place, so a renewal cannot tell the move from an edit; naming the words settles it."""
+    tools, _base, store = served
+    memory = _cited(served)
+    _write('src/client.py', f'{CLIENT.replace(QUOTE, "import asyncio")}\n\n{QUOTE}\n')
+    support = _support(tools, memory)
+    assert (support['status'], support['now']) == ('changed', 'import asyncio')
+    refused = _update(tools, memory, renew=[support['edge_id']])
+    assert refused['code'] == 'quote_not_found' and 'the same ones if they only moved' in refused['error'], refused
+    again = _update(tools, memory, edit=[{'edge_id': support['edge_id'], 'target_quote': QUOTE}])
+    assert again['ok'], again
+    (entry,) = store.get(memory).citations
+    assert (entry['target_quote'], entry['target_binding']['suffix']) == (QUOTE, '\n')
+    assert _support(tools, memory) is None
 
 
 def test_a_moved_file_is_followed_by_its_new_path_alone(served):
@@ -336,7 +370,8 @@ def test_a_renewed_quote_keeps_the_text_beside_it_as_it_is_now(served):
     assert 'asyncio' in again['target_binding']['prefix'] and again['target_binding']['path'] == 'src/client.py'
 
 
-def test_a_correction_carries_a_quote_that_stands_and_drops_one_that_does_not(served):
+@pytest.mark.parametrize('edited', [EDITED, EDITED_BESIDE_A_COPY], ids=['alone', 'beside-a-copy'])
+def test_a_correction_carries_a_quote_that_stands_and_drops_one_that_does_not(served, edited):
     tools, _base, store = served
     memory = _cited(served)
 
@@ -350,7 +385,7 @@ def test_a_correction_carries_a_quote_that_stands_and_drops_one_that_does_not(se
     second, reply = correct(memory, 'The upload client tries three times.')
     assert reply['citations_carried'] == ['src/client.py'] and reply['citations_dropped'] == []
     assert [entry['target_quote'] for entry in store.get(second).citations] == [QUOTE]
-    _write('src/client.py', CLIENT.replace(QUOTE, 'MAX_RETRIES = 30'))
+    _write('src/client.py', edited)
     third, reply = correct(second, 'The upload client tries thirty times.')
     assert reply['citations_dropped'] == [{'target_path': 'src/client.py', 'reason': 'stale'}], reply
     assert store.get(third).citations == []

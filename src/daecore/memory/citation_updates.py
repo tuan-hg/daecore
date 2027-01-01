@@ -85,7 +85,7 @@ def asked_again(entry: dict[str, Any], change: CitationInput) -> tuple[CitationI
     if change.lookup is not None:
         return (whole,)
     if (source := quoted_source(entry)) is not None:
-        return (replace(whole, source=source),)
+        return (replace(whole, source=source, renewing=_as_bound(entry) if same_words else None),)
     own = replace(whole, target_id=entry['target_id'])
     return _in_its_document(entry, own, same_words=same_words) if _in_document(entry) else (own,)
 
@@ -124,16 +124,20 @@ def _file_of(entry: dict[str, Any]) -> str:
     return document_id(entry['target_binding']['scope'], entry['target_binding']['path'])
 
 
+def _as_bound(entry: dict[str, Any]) -> DocumentLocator:
+    from daecore.documents.locators import locator_from_binding
+
+    return locator_from_binding(entry['target_binding'], quote=entry['target_quote'], span=None)
+
+
 def _bound_place(entry: dict[str, Any]) -> DocumentLocator | None:
     """Where a quoted passage or heading citation's words were bound, which keeps them there, since after an edit of the
     file its id can name other text; None for any other citation. A citation of the whole file whose words lay under a
     heading renews anywhere in the file; one whose words lay before the first heading is held to that text, since a
     passage renewed there names the file too."""
-    from daecore.documents.locators import locator_from_binding
-
     if not entry.get('target_quote') or not _in_document(entry):
         return None
-    place = locator_from_binding(entry['target_binding'], quote=entry['target_quote'], span=None)
+    place = _as_bound(entry)
     if entry['target_id'] == _file_of(entry) and place.heading is not None:
         return None
     return place

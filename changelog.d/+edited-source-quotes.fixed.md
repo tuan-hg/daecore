@@ -1,0 +1,1 @@
+Fixed a memory's citation of source code that stayed `current` after the quoted line was edited, because the same words also stood elsewhere in the file. It now reads `changed` and shows both wordings, as long as the text on either side still shows the place.

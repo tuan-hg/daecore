@@ -382,12 +382,21 @@ shows the memory.
 For example, a memory that says the upload client retries three times can quote
 `MAX_RETRIES = 3` from `src/client.py`:
 
-- **The words stand anywhere in the file:** the citation is `current`, whatever changed
-  around them. Words match whole, so `3` is never found in `30`.
-- **Other words stand in their place:** it is `changed` and shows both wordings.
+- **The words still stand:** the citation is `current`, whatever changed around them.
+  Words match whole, so `3` is never found in `30`.
+- **Other words stand in their place:** it is `changed` and shows both wordings, even if
+  the old words also stand elsewhere in the file.
 - **Nothing stands there:** it is `gone`.
 - **The file is missing:** it `moved` when exactly one other file of that name holds the
   words, among the files the last background scan listed. Otherwise it is `gone`.
+
+Daecore finds that place by the text stored on either side of the quote. It can't tell the
+place if that text changed too, if it now stands in several places, or if much longer text
+replaced the words. A copy of the words elsewhere then keeps the citation `current`. In a
+block that was copied whole, Daecore still notices a changed number, `true` or `false`.
+
+A line that moved while another took its place also reads `changed`. Quoting the same
+words again with `update_citations` binds them where they stand now.
 
 Markdown, plain text, HTML, PDF, Word and PowerPoint always belong to the index, so such a
 file can't be quoted until it is indexed. The citation itself records who judges it, so
