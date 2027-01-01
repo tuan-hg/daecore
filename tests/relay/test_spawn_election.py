@@ -17,6 +17,7 @@ import pytest
 
 from daecore.daemon import spawning
 from daecore.relay_support import spawn_tracking, startup
+from tests._helpers.held_files import move_when_free
 from tests._helpers.processes import kill_process_tree
 from tests.relay._support import RELAY_FILE, load_relay
 
@@ -283,15 +284,7 @@ def _let_the_time_of_the_start_run_out(root):
     record = json.loads(path.read_text())
     aged = path.with_suffix('.aged')
     aged.write_text(json.dumps({**record, 'written_at': record['written_at'] - record['ready_within_sec']}))
-    deadline = time.monotonic() + 10
-    while True:
-        try:
-            os.replace(aged, path)
-            return
-        except PermissionError:
-            # Windows refuses while the waiting relay reads the record.
-            assert time.monotonic() < deadline
-            time.sleep(.01)
+    move_when_free(aged, path)
 
 
 def test_relay_and_package_share_the_same_lock_in_both_directions():

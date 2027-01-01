@@ -14,6 +14,7 @@ import pytest
 
 from daecore.paths import program_connection_path
 from daecore.relay_support import identity, protocol
+from tests._helpers.held_files import move_when_free
 from tests.relay.contract._page import PROGRAM, SAVING, saved_memory
 from tests.relay.contract._peer import DISCOVERY, serving
 from tests.relay.contract._process import WAIT, result
@@ -94,13 +95,13 @@ def test_a_program_outlasts_an_update(relay, program, monkeypatch, opening, refu
             host.send(opening, 1)
             assert kept_asking.wait(WAIT)
             assert min(after - before for before, after in pairwise(asked)) >= 1, 'it pauses before it asks again'
-            withheld = published.rename(published.with_name('withheld'))
+            withheld = move_when_free(published, published.with_name('withheld'))
             _still_waits(host, 2)
             peer.respond = None
             withheld.rename(published)
             assert 'result' in host.read()
             assert host.call('tools/list', 2) == result(2, {'echo': 2})
-            published.rename(withheld)
+            move_when_free(published, withheld)
             assert 'error' in host.call('tools/call', 3, name='recall'), 'only the first request waits'
             withheld.rename(published)
 

@@ -8,6 +8,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,7 +20,7 @@ from daecore.relay_support import (
     runtime_selection,
     spawn_launch,
 )
-from tests._helpers.processes import require_breakaway
+from tests._helpers.processes import assert_stopped, require_breakaway
 from tests._helpers.runtime_targets import make_runtime_target
 
 
@@ -176,6 +177,11 @@ def unattended(isolated_home):
     _cleanup(attempt)
 
 
+def _set_clock(monkeypatch, *, sleep, monotonic=time.monotonic):
+    """Replace the clock of the start code alone. Outside Windows, waiting for a child sleeps too."""
+    monkeypatch.setattr(spawning, 'time', SimpleNamespace(sleep=sleep, monotonic=monotonic))
+
+
 def _publish(home, attempt):
     (home / 'daemon.pid').write_text(json.dumps({
         'schema': protocol.PIDFILE_SCHEMA, 'pid': attempt.pid,
@@ -193,16 +199,21 @@ def test_only_a_start_on_demand_joins_one_that_lost_its_starter(isolated_home, u
         if len(looks) == 3:
             _publish(isolated_home, unattended)
 
-    monkeypatch.setattr(spawning.time, 'sleep', wait)
+    def start(*_args, **_kwargs):
+        # The old start must not run beside the new one.
+        assert_stopped(unattended.process)
+        started.append(True)
+
+    _set_clock(monkeypatch, sleep=wait)
     monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: bool(looks))
     monkeypatch.setattr(trust, 'daemon_trusted', lambda *_a, **_k: True)
-    monkeypatch.setattr(spawning, 'spawn_detached', lambda *_a, **_k: started.append(unattended.process.poll()))
+    monkeypatch.setattr(spawning, 'spawn_detached', start)
     monkeypatch.setattr(spawning, 'wait_for_daemon', lambda *_a, **_k: True)
     assert spawning.spawn_and_wait('127.0.0.1', 12345, False, recover_untrusted=on_demand)
     if on_demand:
         assert started == [] and len(looks) == 3 and unattended.process.poll() is None
     else:
-        assert looks == [] and len(started) == 1 and started[0] is not None, 'the old start still ran beside the new one'
+        assert looks == [] and started == [True]
     assert not unattended.pending_path.exists()
 
 
@@ -216,7 +227,7 @@ def test_a_start_on_demand_joins_one_that_loses_its_starter_during_the_election(
                 _lose_starter(attempt)
                 starter.close()
 
-            monkeypatch.setattr(spawning.time, 'sleep', starter_dies)
+            _set_clock(monkeypatch, sleep=starter_dies)
             monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: False)
             monkeypatch.setattr(spawning, 'spawn_detached', lambda *_a, **_k: pytest.fail('a second start began'))
             monkeypatch.setattr(spawning, 'wait_for_daemon', lambda *_a, **_k: True)
@@ -243,11 +254,11 @@ def test_a_start_on_demand_replaces_a_joined_start_that_ends(unattended, monkeyp
             unattended.pending_path.write_text(json.dumps({**pending, 'written_at': pending['written_at'] - 60}))
 
     def start(*_args, ready_within_sec, **_kwargs):
-        assert unattended.process.poll() is not None, 'the old start still ran beside the new one'
+        # The old start must not run beside the new one.
+        assert_stopped(unattended.process)
         started.append(ready_within_sec)
 
-    monkeypatch.setattr(spawning.time, 'sleep', wait)
-    monkeypatch.setattr(spawning.time, 'monotonic', lambda: clock[0])
+    _set_clock(monkeypatch, sleep=wait, monotonic=lambda: clock[0])
     monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: False)
     monkeypatch.setattr(spawning, 'spawn_detached', start)
     monkeypatch.setattr(spawning, 'wait_for_daemon', lambda *_a, **_k: True)
@@ -259,8 +270,7 @@ def test_a_start_on_demand_replaces_a_joined_start_that_ends(unattended, monkeyp
 
 def test_a_start_on_demand_leaves_a_joined_start_alone_when_its_own_time_is_up(unattended, monkeypatch):
     clock = [100.0]
-    monkeypatch.setattr(spawning.time, 'monotonic', lambda: clock[0])
-    monkeypatch.setattr(spawning.time, 'sleep', lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    _set_clock(monkeypatch, sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds), monotonic=lambda: clock[0])
     monkeypatch.setattr(spawning, 'spawn_detached', lambda *_a, **_k: pytest.fail('a second start began'))
     assert not spawning.spawn_and_wait('127.0.0.1', 12345, False, budget_sec=5, recover_untrusted=True)
     assert clock[0] == pytest.approx(105.0, abs=.3)

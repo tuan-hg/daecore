@@ -121,9 +121,11 @@ def test_an_app_that_connects_as_an_update_ends_gets_its_tools_later(relay, monk
     with serving(relay) as peer:
         monkeypatch.setenv('DAECORE_DAEMON_PORT', str(peer.port))
         peer.respond = lambda handler, _frame: handler.reply(refusal, status=503)
+        # A lease granted now would announce the tools only when it is renewed, 20 seconds later.
+        peer.refuse_leases = True
         with relay.connect() as host:
             assert 'unavailable' in host.call('initialize', 1)['result']['instructions']
-            peer.respond = None
+            peer.respond, peer.refuse_leases = None, False
             lock.unlink()
             assert host.read() == {'jsonrpc': '2.0', 'method': 'notifications/tools/list_changed'}
             assert host.call('tools/list', 2) == result(2, {'echo': 2})

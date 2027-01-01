@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler
 
 from daecore.daemon import pidfile
 from daecore.daemon.attachments import AttachmentRegistry
-from daecore.relay_support.protocol import unauthenticated_jsonrpc_error
+from daecore.relay_support.protocol import LIFECYCLE_MAINTENANCE_KIND, unauthenticated_jsonrpc_error
 from daecore.server.auth_gate import authenticate
 from tests._helpers.daemon_tls import tls_context
 from tests.relay._attachment_support import current_pidfile_document
@@ -77,6 +77,7 @@ class Peer:
         self.refuse_bare_discovery = False
         self.drop_renewal = False
         self.drop_acquire_reply = False
+        self.refuse_leases = False
         self.close_after = set()
         self.publish()
 
@@ -195,7 +196,9 @@ class _Handler(BaseHTTPRequestHandler):
         principal, failure = authenticate(headers, verify_ticket=g.registry.ticket_valid)
         assert principal is not None and failure is None
         g.tickets.append(headers['authorization'].split()[-1])
-        if self.path == '/attach':
+        if self.path == '/attach' and self.peer.refuse_leases:
+            self.reply({'kind': LIFECYCLE_MAINTENANCE_KIND}, status=503)
+        elif self.path == '/attach':
             assert payload['kind'] == 'conversation'
             key = payload.get('lease_key')
             lease = g.registry.acquire('conversation', lease_key=key)
