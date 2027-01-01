@@ -592,7 +592,10 @@ deploy --back
 """
 
 
-def test_a_card_opens_with_its_nearest_heading_and_runs_its_lists_together(monkeypatch, capsys):
+def test_a_card_opens_with_its_nearest_heading_and_runs_its_lists_together(monkeypatch, capsys, set_clock):
+    from datetime import UTC, datetime
+
+    set_clock(datetime(2026, 11, 1, tzinfo=UTC))  # A date shows its year once that year is over.
     lines = _shown_cards(monkeypatch, capsys, {
         'source_path': 'docs/release.md', 'section_path': 'Runbooks > Rolling back a release', 'excerpt': _STEPS,
         'recorded_at': '2026-10-18', 'time_basis': 'dated_in_document'})
