@@ -23,33 +23,37 @@ from daecore.relay_support import (
 )
 
 SPAWN_OUTCOME_ENV = 'DAECORE_SPAWN_OUTCOME'
+_CHILD_HANDOFFS = (SPAWN_OUTCOME_ENV, 'DAECORE_SERVE_HANDOFF', 'DAECORE_INSTALL_TRANSACTION_ID', 'DAECORE_SEED_VENV')
 
 
-def _read_spawn_progress(payload, path, reason):
-    attempt = None
-    state = None
-    raw_state = {}
+def _read_spawn_progress(payload, pending_path, reason):
+    attempt = _recorded_attempt(payload, pending_path)
+    if attempt is None:
+        return None, None, {}, payload.get('recovery_reason') or reason or 'its start record is incomplete'
+    try:
+        state = attempt._read()
+    except (OSError, ValueError, KeyError, TypeError):
+        return attempt, None, _salvaged_state(attempt.state_path), 'its progress record is missing or unreadable'
+    return attempt, state, state, reason
+
+
+def _recorded_attempt(payload, pending_path: Path) -> DaemonSpawnAttempt | None:
+    """The attempt a reservation names, or None when its path is not that attempt's own."""
     value = payload.get('path')
-    if isinstance(value, str) and Path(value).is_absolute() and Path(value).name == f".daemon-outcome-{payload['attempt']}.json":
-        attempt = DaemonSpawnAttempt.__new__(DaemonSpawnAttempt)
-        attempt.path = Path(value)
-        attempt.identity = payload['attempt']
-        attempt.process = None
-        attempt.pending_path = path
-        try:
-            state = raw_state = attempt._read()
-        except (OSError, ValueError, KeyError, TypeError):
-            reason = 'its progress record is missing or unreadable'
-            try:
-                if attempt.state_path.stat().st_size <= 16384:
-                    raw_state = json.loads(attempt.state_path.read_text(encoding='utf-8'))
-            except (OSError, ValueError):
-                pass
-    else:
-        reason = payload.get('recovery_reason') or reason or 'its start record is incomplete'
-    if not isinstance(raw_state, dict):
-        raw_state = {}
-    return attempt, state, raw_state, reason
+    if not isinstance(value, str) or not Path(value).is_absolute():
+        return None
+    if Path(value).name != f".daemon-outcome-{payload['attempt']}.json":
+        return None
+    return DaemonSpawnAttempt.recorded(Path(value), payload['attempt'], pending_path)
+
+
+def _salvaged_state(path: Path) -> dict:
+    """What a progress record that failed its checks still says."""
+    try:
+        raw = json.loads(path.read_text(encoding='utf-8')) if path.stat().st_size <= 16384 else {}
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
 
 
 def _spawn_recovery_snapshot(home: Path):
@@ -64,9 +68,8 @@ def _spawn_recovery_snapshot(home: Path):
     try:
         payload = spawn_records.read_spawn_pending(path)
     except (OSError, ValueError):
-        # Older or damaged reservations have no readable recorded write time.
-        # Preserve their last write time once in a repaired envelope; polling
-        # and subsequent cancellation must not restart the recovery allowance.
+        # The repaired record keeps the file's last write time, because looking at
+        # it or cancelling it must not restart the recovery allowance.
         payload = {'attempt': uuid.uuid4().hex}
         damaged = True
         reason = 'its start record is unreadable'
@@ -91,18 +94,17 @@ def _spawn_recovery_snapshot(home: Path):
 
 
 def pending_spawn_active(home: Path) -> bool:
-    """Observe a live, unsettled start without repairing or adopting anything.
-
-    A reservation's age or mere presence proves no process is starting. Only
-    a matching process incarnation can support this advisory status.
-    """
+    """Observe a live, unsettled start, changing nothing. Only a running process proves one, never the record alone."""
     snapshot = _spawn_recovery_snapshot(home)
-    if snapshot is None:
-        return False
-    state = snapshot['state'] or {}
-    if state.get('settled') or state.get('cancelled') or snapshot['payload'].get('cancelled'):
+    if snapshot is None or _ended(snapshot):
         return False
     return snapshot['owner'] == 'live' or 'live' in snapshot['child_statuses']
+
+
+def _ended(snapshot) -> bool:
+    """Whether somebody settled this start or called it off."""
+    state = snapshot['state'] or {}
+    return bool(state.get('settled') or state.get('cancelled') or snapshot['payload'].get('cancelled'))
 
 
 def pending_spawn_message(home: Path) -> str | None:
@@ -131,6 +133,7 @@ def _settle_recovery_children(publication_home, snapshot) -> bool:
     statuses = [spawn_process._spawn_record_status(child) for child in children]
     protection = spawn_process._spawn_children_protection(publication_home, children)
     if protection is None and 'live' in statuses:
+        # The running process may be the published service.
         return False
     if protection is False:
         for child, status in zip(children, statuses, strict=True):
@@ -141,10 +144,7 @@ def _settle_recovery_children(publication_home, snapshot) -> bool:
 
 def _retire_spawn_recovery(home, path, attempt, snapshot) -> bool:
     """Retire an expired reservation once its remaining processes are accounted for."""
-    # Unknown publication authorizes no stop. After the bound, lost
-    # evidence may retire only when no recorded child is proven live.
-    # The one election serializes retirement and its audit line. No
-    # later contender can repeatedly announce the same stale record.
+    # The election covers the removal and its log line, so no later start announces the same record again.
     path.unlink()
     log_home = attempt.path.parent.parent if attempt is not None else home
     message = (f"daecore: cleared the record of an abandoned Daecore start after "
@@ -165,27 +165,33 @@ def _retire_spawn_recovery(home, path, attempt, snapshot) -> bool:
 
 
 def _settle_expired_spawn(home, path, attempt) -> bool:
-    # The dispatch lock proves a broker is still alive even after its
-    # requester dies. Never retire its authority while it can create a child.
+    directories, publication_home = [home / 'relay'], home
+    if attempt is not None:
+        directories.append(attempt.path.parent)
+        publication_home = attempt.path.parent.parent
+    with _settlement_locks(directories, publication_home):
+        snapshot = _spawn_recovery_snapshot(home)
+        if snapshot is None:
+            return True
+        if _holds_others_back(snapshot) or not _settle_recovery_children(publication_home, snapshot):
+            return False
+        return _retire_spawn_recovery(home, path, attempt, snapshot)
+
+
+@contextlib.contextmanager
+def _settlement_locks(directories, publication_home):
+    """Hold each dispatch lock once by its file identity, then the publication lock.
+
+    A broker that outlives its requester holds the dispatch lock while it can still create a child.
+    """
     with contextlib.ExitStack() as held:
-        directories = [home / 'relay']
-        if attempt is not None:
-            directories.append(attempt.path.parent)
         locked = []
         for directory in directories:
             if file_probe.path_exists(directory) and not any(os.path.samefile(directory, other) for other in locked):
                 held.enter_context(DaemonSpawnAttempt._locked(directory))
                 locked.append(directory)
-        publication_home = attempt.path.parent.parent if attempt is not None else home
         held.enter_context(spawn_process.pidfile_publication_lock(identity.pidfile_path(publication_home)))
-        snapshot = _spawn_recovery_snapshot(home)
-        if snapshot is None:
-            return True
-        if snapshot['owner'] == 'live' or snapshot['remaining'] > 0:
-            return False
-        if not _settle_recovery_children(publication_home, snapshot):
-            return False
-        return _retire_spawn_recovery(home, path, attempt, snapshot)
+        yield
 
 
 def settle_pending_spawn(home: Path) -> bool:
@@ -197,28 +203,43 @@ def settle_pending_spawn(home: Path) -> bool:
     """
     path = spawn_records.pending_spawn_path(home)
     try:
-        snapshot = _spawn_recovery_snapshot(home)
-        if snapshot is None:
-            return True
-        payload, attempt, state = (snapshot[key] for key in ('payload', 'attempt', 'state'))
-        if snapshot['damaged']:
-            spawn_records.write_spawn_pending(path, payload)
-        cancelled = payload.get('cancelled') or (state or {}).get('cancelled')
-        if state and (state.get('settled') or snapshot['owner'] == 'gone' or cancelled):
-            interrupted = state.get('launching') or state.get('settling')
-            if not interrupted or 'live' in snapshot['child_statuses']:
-                if attempt.finish():
-                    return True
-        snapshot = _spawn_recovery_snapshot(home)
-        if snapshot is None:
-            return True
-        if snapshot['owner'] == 'live' or snapshot['remaining'] > 0:
-            return False
-        return _settle_expired_spawn(home, path, attempt)
+        return _settle_recorded_spawn(home, path)
     except FileNotFoundError:
         return not file_probe.path_exists(path)
     except (OSError, ValueError, KeyError, TypeError):
         return False
+
+
+def _settle_recorded_spawn(home, path) -> bool:
+    snapshot = _spawn_recovery_snapshot(home)
+    if snapshot is None:
+        return True
+    attempt = snapshot['attempt']
+    if snapshot['damaged']:
+        spawn_records.write_spawn_pending(path, snapshot['payload'])
+    if _abandoned(snapshot) and _accounts_for_children(snapshot) and attempt.finish():
+        return True
+    snapshot = _spawn_recovery_snapshot(home)
+    if snapshot is None:
+        return True
+    return not _holds_others_back(snapshot) and _settle_expired_spawn(home, path, attempt)
+
+
+def _abandoned(snapshot) -> bool:
+    return snapshot['owner'] == 'gone' or _ended(snapshot)
+
+
+def _accounts_for_children(snapshot) -> bool:
+    """Whether the record names every process this start created, so that settling it misses none."""
+    state = snapshot['state']
+    if not state:
+        return False
+    interrupted = state.get('launching') or state.get('settling')
+    return not interrupted or 'live' in snapshot['child_statuses']
+
+
+def _holds_others_back(snapshot) -> bool:
+    return snapshot['owner'] == 'live' or snapshot['remaining'] > 0
 
 
 class DaemonSpawnAttempt:
@@ -244,6 +265,14 @@ class DaemonSpawnAttempt:
                 'children': [],
             })
         env[SPAWN_OUTCOME_ENV] = str(self.path)
+
+    @classmethod
+    def recorded(cls, path: Path, attempt_id: str, pending_path: Path | None = None) -> DaemonSpawnAttempt:
+        """An attempt that another process began."""
+        attempt = cls.__new__(cls)
+        attempt.path, attempt.identity, attempt.pending_path = path, attempt_id, pending_path
+        attempt.process = None
+        return attempt
 
     @property
     def state_path(self) -> Path:
@@ -280,35 +309,36 @@ class DaemonSpawnAttempt:
             stream.flush()
             os.fsync(stream.fileno())
 
+    def _holds_reservation(self) -> bool:
+        return (self.pending_path is not None and file_probe.path_exists(self.pending_path)
+                and spawn_records.read_spawn_pending(self.pending_path).get('attempt') == self.identity)
+
     def _release_pending(self) -> None:
-        if self.pending_path is not None and file_probe.path_exists(self.pending_path):
-            state = spawn_records.read_spawn_pending(self.pending_path)
-            if state.get('attempt') == self.identity:
-                self.pending_path.unlink(missing_ok=True)
+        if self._holds_reservation():
+            self.pending_path.unlink(missing_ok=True)
+
+    def _remove_records(self) -> None:
+        self._release_pending()
+        self.path.unlink(missing_ok=True)
+        self.state_path.unlink(missing_ok=True)
 
     def finish(self) -> bool:
         """Cancel dispatch, settle children, then retire the attempt's authority."""
         try:
             if not file_probe.path_exists(self.state_path):
-                return self.pending_path is None or not file_probe.path_exists(self.pending_path) or (
-                    spawn_records.read_spawn_pending(self.pending_path).get('attempt') != self.identity
-                )
+                return not self._holds_reservation()
             if not self._cancel_pending():
                 return False
             with self._locked(self.path.parent), spawn_process.pidfile_publication_lock(identity.pidfile_path(self.path.parent.parent)):
                 state = self._read()
                 if state.get('settled'):
-                    self._release_pending()
-                    self.path.unlink(missing_ok=True)
-                    self.state_path.unlink(missing_ok=True)
+                    self._remove_records()
                     return True
                 if not self._settle_children(state):
                     return False
                 state['settled'] = True
                 self._write(state)
-                self._release_pending()
-                self.path.unlink(missing_ok=True)
-                self.state_path.unlink()
+                self._remove_records()
             poll = getattr(self.process, 'poll', None)
             if callable(poll):
                 poll()  # Reap a directly owned POSIX child.
@@ -366,9 +396,8 @@ class DaemonSpawnAttempt:
     @staticmethod
     @contextlib.contextmanager
     def _locked(directory: Path):
-        # Publication replaces the result inode. Serialize on a separate,
-        # persistent file so close and stale cleanup cannot race that replace.
-        # This lock is independent of spawn.lock, held by the waiting spawner.
+        # Publication replaces the result file, so the lock needs a file of its own.
+        # It is not spawn.lock, which the waiting spawner holds.
         fd = os.open(
             directory / '.daemon-outcomes.lock',
             os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0), 0o600,
@@ -435,33 +464,43 @@ class DaemonSpawnAttempt:
 
 def _channel_attempt(value: str, home: Path) -> DaemonSpawnAttempt:
     path = Path(value)
-    attempt = DaemonSpawnAttempt.__new__(DaemonSpawnAttempt)
-    attempt.path = path
-    attempt.identity = path.stem.removeprefix('.daemon-outcome-')
-    if (not path.is_absolute() or path.parent.resolve() != (home / 'relay').resolve()
-            or not protocol.is_lower_hex(attempt.identity, 32)
-            or path.name != f'.daemon-outcome-{attempt.identity}.json'
-            or not file_probe.path_is_file(path) or not file_probe.path_is_file(attempt.state_path)
-            or not file_probe.path_is_file(path.parent / '.daemon-outcomes.lock')):
+    attempt = DaemonSpawnAttempt.recorded(path, path.stem.removeprefix('.daemon-outcome-'))
+    if not _is_channel_path(attempt, home) or not all(map(file_probe.path_is_file, (
+            path, attempt.state_path, path.parent / '.daemon-outcomes.lock'))):
         raise ValueError('invalid daemon spawn channel')
     return attempt
 
 
+def _is_channel_path(attempt, home: Path) -> bool:
+    path = attempt.path
+    if not path.is_absolute() or path.parent.resolve() != (home / 'relay').resolve():
+        return False
+    return protocol.is_lower_hex(attempt.identity, 32) and path.name == f'.daemon-outcome-{attempt.identity}.json'
+
+
 def _live_spawn_state(attempt, *, reservation_path=None, receiver=False):
     state = attempt._read()
-    if (state.get('cancelled') or state.get('settled')
-            or spawn_process._spawn_record_status(state.get('owner')) != 'live'):
+    ended = state.get('cancelled') or state.get('settled')
+    if ended or spawn_process._spawn_record_status(state.get('owner')) != 'live':
         raise ValueError('daemon spawn owner is no longer live')
     if state.get('reserved'):
-        pending = spawn_records.read_spawn_pending(reservation_path or spawn_records.pending_spawn_path(attempt.path.parent.parent))
-        if (pending.get('attempt') != attempt.identity or pending.get('path') != str(attempt.path)
-                or pending.get('owner') != state['owner'] or pending.get('cancelled')):
-            raise ValueError('daemon spawn reservation was released')
+        _require_reservation(attempt, state['owner'], reservation_path)
     if receiver:
-        current = {'pid': os.getpid(), 'start': processes.process_start_token(os.getpid())}
-        if not current['start'] or current not in spawn_process._spawn_child_tree(state['children']):
-            raise ValueError('process is not a child of this daemon spawn')
+        _require_receiver(state['children'])
     return state
+
+
+def _require_reservation(attempt, owner, reservation_path) -> None:
+    pending = spawn_records.read_spawn_pending(reservation_path or spawn_records.pending_spawn_path(attempt.path.parent.parent))
+    expected = {'attempt': attempt.identity, 'path': str(attempt.path), 'owner': owner}
+    if pending.get('cancelled') or any(pending.get(key) != value for key, value in expected.items()):
+        raise ValueError('daemon spawn reservation was released')
+
+
+def _require_receiver(children) -> None:
+    current = {'pid': os.getpid(), 'start': processes.process_start_token(os.getpid())}
+    if not current['start'] or current not in spawn_process._spawn_child_tree(children):
+        raise ValueError('process is not a child of this daemon spawn')
 
 
 def relinquish_spawn_outcome() -> None:
@@ -502,36 +541,22 @@ def serve_handoff_received() -> bool:
 
 
 def tracked_daemon_popen(cmd, *, reservation_path: Path | None = None, **kwargs):
-    """Serialize child creation/identity publication with attempt cancellation.
+    """Create a child and record it under the attempt's lock, so that cancelling the attempt misses neither.
 
-    The broker and serve handoff use the same reservation as the spawner.
-    Removing it prevents even a broker dispatched after the caller timed out
-    from creating a child. Holding its lock covers the creation-to-record gap.
+    Once the reservation is gone, even a broker that runs late creates no child.
     """
     import subprocess
 
     if os.name == 'nt':
         kwargs['creationflags'] = kwargs.get('creationflags', 0) | subprocess.CREATE_NO_WINDOW
     supplied = kwargs.get('env')
-    kwargs['env'] = environment.child_environment(supplied, handoff={
-        name: supplied[name] for name in (SPAWN_OUTCOME_ENV, 'DAECORE_SERVE_HANDOFF',
-                                         'DAECORE_INSTALL_TRANSACTION_ID', 'DAECORE_SEED_VENV')
-        if supplied is not None and name in supplied
-    })
-    value = supplied.get(SPAWN_OUTCOME_ENV) if supplied is not None else None
-    if not value:
+    handoff = {name: supplied[name] for name in _CHILD_HANDOFFS if name in supplied} if supplied is not None else {}
+    kwargs['env'] = environment.child_environment(supplied, handoff=handoff)
+    if not handoff.get(SPAWN_OUTCOME_ENV):
         return runtime_use.runtime_popen(cmd, **kwargs)
-    try:
-        # The broker has an explicit reservation, independent of its service environment.
-        home = Path(value).parent.parent if reservation_path is not None else home_location.daecore_home()
-        attempt = _channel_attempt(value, home)
-    except (OSError, ValueError, TypeError, RuntimeError) as exc:
-        raise OSError('invalid daemon spawn channel') from exc
+    attempt = _dispatched_attempt(handoff[SPAWN_OUTCOME_ENV], reservation_path)
     with attempt._locked(attempt.path.parent):
-        try:
-            state = _live_spawn_state(attempt, reservation_path=reservation_path)
-        except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
-            raise OSError('daemon spawn attempt was cancelled or released') from exc
+        state = _dispatchable_state(attempt, reservation_path)
         state['launching'] = True
         attempt._write(state)
         try:
@@ -553,22 +578,30 @@ def tracked_daemon_popen(cmd, *, reservation_path: Path | None = None, **kwargs)
         return process
 
 
-def publish_spawn_outcome(outcome: str, *, only_if_pending: bool = False) -> None:
-    """Atomically answer the spawner without changing the CLI exit contract.
+def _dispatched_attempt(value: str, reservation_path: Path | None) -> DaemonSpawnAttempt:
+    try:
+        # The broker has an explicit reservation, independent of its service environment.
+        home = Path(value).parent.parent if reservation_path is not None else home_location.daecore_home()
+        return _channel_attempt(value, home)
+    except (OSError, ValueError, TypeError, RuntimeError) as exc:
+        raise OSError('invalid daemon spawn channel') from exc
 
-    An absent or unwritable channel never changes serving admission. Its
-    consumer treats missing evidence as an unclassified exit, never a peer
-    startup or permission to try another launcher.
-    """
+
+def _dispatchable_state(attempt, reservation_path: Path | None) -> dict:
+    try:
+        return _live_spawn_state(attempt, reservation_path=reservation_path)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
+        raise OSError('daemon spawn attempt was cancelled or released') from exc
+
+
+def publish_spawn_outcome(outcome: str, *, only_if_pending: bool = False) -> None:
+    """Atomically answer the spawner. Without a writable channel the service still runs; its exit stays unclassified."""
     if outcome not in spawn_records.SPAWN_OUTCOMES:
         raise ValueError('unknown daemon spawn outcome')
     value = spawn_outcome_channel()
     if value is None:
         return
     path = Path(value)
-    # Do not append a second UUID to the reservation's full name: on Windows
-    # that can exceed the path limit even when the reservation itself fits.
-    temporary = path.with_name(f'.daemon-outcome-{uuid.uuid4().hex}.tmp')
     try:
         with DaemonSpawnAttempt._locked(path.parent):
             attempt = _channel_attempt(value, home_location.daecore_home())
@@ -579,27 +612,36 @@ def publish_spawn_outcome(outcome: str, *, only_if_pending: bool = False) -> Non
             if not spawn_records.valid_spawn_publication(reservation, path, only_if_pending=only_if_pending):
                 return
             if outcome == 'handed-off':
-                publisher = {'pid': os.getpid(), 'start': processes.process_start_token(os.getpid())}
-                if publisher not in state['children']:
-                    state['children'].append(publisher)
-                    attempt._write(state)
-            payload = {
+                _record_publisher(attempt, state)
+            _replace_outcome(path, {
                 'schema': spawn_records.SPAWN_OUTCOME_SCHEMA_VERSION, 'attempt': reservation['attempt'],
                 'outcome': outcome, 'pid': os.getpid(),
-            }
-            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-                json.dump(payload, stream)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, path)
+            })
     except (OSError, ValueError, TypeError, KeyError, RecursionError, RuntimeError):
         pass
+
+
+def _record_publisher(attempt, state: dict) -> None:
+    publisher = {'pid': os.getpid(), 'start': processes.process_start_token(os.getpid())}
+    if publisher not in state['children']:
+        state['children'].append(publisher)
+        attempt._write(state)
+
+
+def _replace_outcome(path: Path, payload: dict) -> None:
+    # Do not append a second UUID to the reservation's full name: on Windows
+    # that can exceed the path limit even when the reservation itself fits.
+    temporary = path.with_name(f'.daemon-outcome-{uuid.uuid4().hex}.tmp')
+    try:
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            json.dump(payload, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
     finally:
-        try:
+        with contextlib.suppress(OSError):
             temporary.unlink(missing_ok=True)
-        except OSError:
-            pass
 
 
 def report_spawn_failure(function):
