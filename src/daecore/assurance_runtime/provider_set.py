@@ -121,10 +121,7 @@ def _add_installation(checks: _Checks) -> None:
 
 
 def _reserve_unknown(_status: Any) -> bool:
-    raise ObservationUnavailable(
-        'model_probe_unavailable',
-        details=('the settings could not be read, so the GPU reserve is unknown',),
-    )
+    raise ObservationUnavailable('configuration_not_loaded')
 
 
 def _add_models(checks: _Checks, config: Any) -> None:
@@ -133,7 +130,7 @@ def _add_models(checks: _Checks, config: Any) -> None:
     # The model checks load models in probe processes that only Doctor's own thread can stop
     # on Ctrl-C, so they run there, one at a time.
     if config is None:
-        checks.leave_out('configuration_authority_unreadable', ModelInferenceProvider.provider_id)
+        checks.leave_out('configuration_not_loaded', ModelInferenceProvider.provider_id)
         # Without settings the operator's GPU reserve is unknown: discovery still
         # reports, but the execution probe would admit against a zero reserve.
         checks.add_planned(AccelerationProvider(runtime_verifier=_reserve_unknown), on_caller=True)
@@ -206,7 +203,7 @@ def _add_index(checks: _Checks, config: Any, master_key: bytes | None, *, worksp
     )
 
     if master_key is None or config is None:
-        checks.leave_out(without_key if master_key is None else 'configuration_authority_unreadable',
+        checks.leave_out(without_key if master_key is None else 'configuration_not_loaded',
                          RetrievalProvider.provider_id, f'{FILE_CHECK}.provider', f'{FOLDER_CHECK}.provider')
         return
     checks.add_planned(RetrievalProvider(config, master_key, workspace_count=workspace_count))

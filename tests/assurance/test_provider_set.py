@@ -70,7 +70,7 @@ def test_without_settings_the_acceleration_probe_never_runs(tmp_path, monkeypatc
     assert acceleration.observe(_health(acceleration.provider_id)).verdict.value == "pass"
     with pytest.raises(ObservationUnavailable) as raised:
         acceleration.observe_campaign(_health(acceleration.provider_id), None)
-    assert raised.value.reason_code == "model_probe_unavailable"
+    assert raised.value.reason_code == "configuration_not_loaded"
 
 
 def test_storage_provider_ignores_empty_sqlite_wal_creation(tmp_path) -> None:
@@ -193,7 +193,7 @@ def test_runtime_context_keeps_unknown_workspace_count_when_registry_is_unreadab
 
 
 @pytest.mark.parametrize(('count', 'verdict', 'reason'), [
-    (None, 'fail', 'workspace_registry_unavailable'),
+    (None, 'fail', 'configuration_not_loaded'),
     (0, 'not_applicable', 'retrieval_not_initialized'),
     (1, 'fail', 'retrieval_generation_missing'),
 ])

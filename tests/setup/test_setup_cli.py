@@ -165,6 +165,21 @@ def test_setup_refusal_uses_the_designed_error_frame(monkeypatch, capsys):
     assert 'unexpected error' not in captured.err
 
 
+def test_setup_names_the_repair_of_an_unusable_workspace_list(wired, capsys):
+    from daecore.paths import home
+    from tests._helpers.workspace_registry import damage_beyond_repair
+
+    home().mkdir(parents=True, exist_ok=True)
+    damage_beyond_repair()
+
+    assert run_host_setup(['--check', '--host', 'claude']) == 2
+
+    err = ' '.join(capsys.readouterr().err.split())
+    assert 'Setup refused' in err and 'workspaces.toml is damaged' in err
+    # Once, as the fix, and not the help page, which could not help.
+    assert err.count('correct that place in the file') == 1 == err.count('fix: correct that place') and '--help' not in err
+
+
 # === Host selection ===
 
 

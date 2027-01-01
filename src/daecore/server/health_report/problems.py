@@ -36,6 +36,9 @@ HEALTH_PROBLEMS: dict[str, HealthProblem] = {
     'corpus_index_unavailable': HealthProblem(
         doctor=('retrieval_index_unusable', 'retrieval_index_format_unknown', 'retrieval_generation_missing',
                 'provider_crashed')),
+    'workspace_registry_unavailable': HealthProblem(
+        'The workspace list cannot be used, so tools refuse documents and most searches. Saving a memory still works.',
+        doctor=('workspace_registry_unavailable',)),
     'capacity_blocked': HealthProblem(action='Reduce the served population or increase the search cache budget.'),
     'search_timeouts_repeating': HealthProblem(doctor=('search_timeouts_repeating',)),
     # Doctor sees the reranker as it is now, so a pass there does not contradict the failures counted here.

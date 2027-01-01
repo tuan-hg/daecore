@@ -25,7 +25,8 @@ def read_service(report: Report, refusals, *, offer_cleanup: bool) -> None:
         return
     config, index_fault = get_context().config(), refused.get('index_fault')
     _read_memory(report)
-    _read_index(report, config, faulted=index_fault is not None)
+    if _workspace_list_usable(report):
+        _read_index(report, config, faulted=index_fault is not None)
     if index_fault is not None:
         # Every content call refuses, memory included, until a valid generation is published.
         report.readiness.update(memory='unavailable', index='unavailable')
@@ -94,6 +95,18 @@ def _judge_index(report: Report, *, faulted: bool) -> None:
             report.problem('index_schema_mismatch')
     elif not building and not memory_only_home():
         report.problem('index_missing')
+
+
+def _workspace_list_usable(report: Report) -> bool:
+    """Without the list no index can serve a document, because nothing says which workspace it belongs to."""
+    from daecore.workspace.registry import load_registry_cached
+
+    try:
+        load_registry_cached()
+    except (OSError, ValueError):
+        report.problem('workspace_registry_unavailable')
+        return False
+    return True
 
 
 def _read_content(report: Report, *, offer_cleanup: bool) -> None:

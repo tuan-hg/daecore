@@ -597,6 +597,31 @@ def test_a_home_with_no_workspace_and_no_memory_serves_nothing(configured, monke
     assert {notice['code'] for notice in packet['notices']} == {'memory_store_unavailable'}
 
 
+def test_health_names_an_unusable_workspace_list_because_tools_refuse_documents(indexed):
+    from daecore.server.tools.browse import browse
+    from tests._helpers.workspace_registry import damage_beyond_repair
+
+    assert surfaces()[0]['outcome'] == 'healthy'
+    damage_beyond_repair()
+
+    refused = _served(browse(workspaces='all'))['error']['code']
+    for arguments in ({}, {'queue': 'citations'}):
+        packet, readiness = surfaces(**arguments)
+        assert packet['outcome'] == 'degraded' and packet['notices'][0]['code'] == refused
+        assert (readiness['memory'], readiness['index']) == ('ready', 'unavailable')
+        # A count that could not be read is null, never zero.
+        assert packet['content']['corpus_chunks'] is None
+
+
+def test_without_a_usable_workspace_list_health_gives_no_step_for_the_index(configured):
+    """No index was built, but `daecore refresh`, the step for that, cannot run before the list is repaired."""
+    from tests._helpers.workspace_registry import damage_beyond_repair
+
+    assert [notice['code'] for notice in surfaces()[0]['notices']] == ['index_missing']
+    damage_beyond_repair()
+    assert [notice['code'] for notice in surfaces()[0]['notices']] == ['workspace_registry_unavailable']
+
+
 def test_health_reports_last_index_duration(indexed):
     from daecore.retrieval.build.global_build import LAST_INDEX_DURATION_MS_META
 

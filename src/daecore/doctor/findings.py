@@ -96,6 +96,15 @@ FINDINGS: dict[str, Finding] = {
         "The settings file and the workspace list do not name the same workspaces, so the settings do not load.",
         fix="Do what the message here says, then run `daecore doctor` again.",
     ),
+    "workspace_registry_unavailable": Finding(
+        "The workspace list cannot be used, so the settings do not load.",
+        fix="Do what the message here says, then run `daecore doctor` again.",
+    ),
+    # For the checks that need the settings; the settings check gives the cause.
+    "configuration_not_loaded": Finding(
+        "Daecore's settings do not load, so this check could not run.",
+        fix="Do what the Settings file check says, then run `daecore doctor` again.",
+    ),
     "configuration_keys_ignored": Finding(
         "The settings file has keys this version ignores.",
         fix="Correct or remove the listed keys in `daecore.toml`.",
@@ -464,10 +473,6 @@ FINDINGS: dict[str, Finding] = {
     ),
     "workspace_folders_unlisted": Finding(
         counts=(Count("unlisted_folders", "folder Daecore cannot list", "folders Daecore cannot list"),),
-    ),
-    "workspace_registry_unavailable": Finding(
-        "The workspace list could not be read.",
-        fix="Restore read access to the workspace list before you rely on which workspaces are covered.",
     ),
 
     # Background services

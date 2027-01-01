@@ -20,7 +20,7 @@ from daecore.time_utils import utc_now
 
 class RetrievalProvider:
     provider_id = "index.retrieval.provider"
-    provider_version = "6"
+    provider_version = "7"
 
     def __init__(self, config: Any, master_key: bytes, *, workspace_count: int | None,
                  inspector: Callable[[], RetrievalInspection] | None = None,
@@ -80,7 +80,7 @@ class RetrievalProvider:
     def _judge(self, inspection: RetrievalInspection) -> tuple[ObservationVerdict, str]:
         if not inspection.present:
             if self._workspace_count is None:
-                return ObservationVerdict.FAIL, 'workspace_registry_unavailable'
+                return ObservationVerdict.FAIL, 'configuration_not_loaded'
             if self._workspace_count:
                 return ObservationVerdict.FAIL, "retrieval_generation_missing"
             return ObservationVerdict.NOT_APPLICABLE, "retrieval_not_initialized"

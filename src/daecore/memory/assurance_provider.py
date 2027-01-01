@@ -434,7 +434,6 @@ _LOG_UNREADABLE = (
     "The daemon log could not be read, or holds a check record of a shape this version does not write, as after "
     "returning to an older version; such a record stops counting once the log rotates it out."
 )
-_REGISTRY_UNREADABLE = "The project list (workspaces.toml) could not be read."
 
 
 def _enabled_workspaces(home: Path) -> dict[str, str]:
@@ -451,7 +450,7 @@ class CodeReferenceChecksProvider:
     check. It reads the checks' records in the daemon's log and the registry, never the store."""
 
     provider_id = "memory.code-references.provider"
-    provider_version = "1"
+    provider_version = "2"
 
     def __init__(self, home: Path | str, *, records: Callable[[], tuple[CheckRecord, ...]] | None = None,
                  workspaces: Callable[[], Mapping[str, str]] | None = None, clock=utc_now) -> None:
@@ -473,8 +472,7 @@ class CodeReferenceChecksProvider:
         try:
             enabled = self._workspaces()
         except (OSError, ValueError, TimeoutError, UnicodeError):
-            return self._result(ObservationVerdict.WARN, "code_reference_records_unavailable",
-                                {"unavailable_sources": 1}, (_REGISTRY_UNREADABLE,))
+            return self._result(ObservationVerdict.WARN, "configuration_not_loaded", {"unavailable_sources": 1})
         reason, counts, details = summarize_round_records(records, enabled)
         verdict = ObservationVerdict.PASS if reason in _CHECKS_PASS else ObservationVerdict.WARN
         return self._result(verdict, reason, counts, details)

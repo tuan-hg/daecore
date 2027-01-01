@@ -89,12 +89,24 @@ def _unreadable(_monkeypatch):
     return lambda: _store_check(MemoryLifecycleProvider, 'memory.lifecycle.health')
 
 
+def _unusable_list(_monkeypatch):
+    from daecore.assurance_runtime.builtin import build_builtin_catalog
+    from daecore.daemon.assurance_provider.settings_file import SettingsFileProvider
+    from daecore.paths import home
+    from tests._helpers.workspace_registry import damage_beyond_repair
+
+    damage_beyond_repair()
+    health = build_builtin_catalog().health_contracts['runtime.settings.health']
+    return lambda: SettingsFileProvider(home()).observe(health)
+
+
 @pytest.mark.usefixtures('canonical_store_authority')
 @pytest.mark.parametrize(('code', 'plant'), [
     ('native_memory_sync_failed', _failed_sync),
     ('search_timeouts_repeating', _timeouts),
     ('projection_failed', _unpublished),
     ('memory_record_unreadable', _unreadable),
+    ('workspace_registry_unavailable', _unusable_list),
 ])
 def test_doctor_reports_what_health_sends_its_reader_there_for(measured, monkeypatch, code, plant):  # noqa: F811
     check = plant(monkeypatch)

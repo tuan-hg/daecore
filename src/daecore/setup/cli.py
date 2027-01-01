@@ -152,8 +152,10 @@ def run(args) -> int:
         try:
             rc = _run(options, flow=flow)
         except ValueError as exc:
-            # The refusal and its fix are told once, on their own rows; the verdict only closes the run.
-            term.step('fail', 'Setup refused', detail=str(exc), fix='daecore setup --help', stream=sys.stderr)
+            # The refusal and its fix are told once, on their own rows; the verdict only closes the run. An error with
+            # a repair of its own knows better than the help page, also when nothing helps.
+            term.step('fail', 'Setup refused', detail=getattr(exc, 'problem', str(exc)),
+                      fix=getattr(exc, 'repair', 'daecore setup --help'), stream=sys.stderr)
             flow.finish('failed')
             return 2
         if not flow.finished:

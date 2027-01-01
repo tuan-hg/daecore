@@ -1,4 +1,4 @@
-"""The settings file: whether every consumer can use it, and the port it gives the service."""
+"""The settings file: whether the settings load beside the workspace list, and the port they give the service."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -37,10 +37,7 @@ def _load_settings_document(path: Path):
 
     document = load_authority_document(path)
     resolve_authority_values(document, Registry())
-    try:
-        registry = load_registry(path.parent)
-    except (OSError, ValueError):
-        return document  # An unreadable list is no fault of this file.
+    registry = load_registry(path.parent)
     try:
         validate_against_registry(document, registry)
     except ValueError as exc:
@@ -62,10 +59,11 @@ def _unreadable(path: Path) -> tuple[str, int] | None:
 
 
 class SettingsFileProvider(Check):
-    """The settings file: present, readable, valid, and holding only keys this release reads."""
+    """Whether the settings load: the file is there, readable and valid, the workspace list can be used and names the
+    same workspaces, and the file holds only keys this release reads. Checks that need the settings point here."""
 
     provider_id = "runtime.settings.provider"
-    provider_version = "2"
+    provider_version = "3"
 
     def __init__(self, home: Path, *, document_loader: Callable[[Path], object] | None = None, clock=utc_now) -> None:
         super().__init__(clock=clock)
@@ -84,18 +82,25 @@ class SettingsFileProvider(Check):
         try:
             ignored_keys = self._document_loader(self._path).unknown_keys
         except Exception as exc:  # noqa: BLE001 - an invalid file is the evidence
-            from daecore.config import setting_at_fault
-
-            differ = isinstance(exc, _WorkspacesDiffer)
-            fault = setting_at_fault(exc.__cause__ if differ else exc, self._path)
-            return self._failed("configuration_workspaces_differ" if differ else "configuration_authority_invalid", 1,
-                                (fault,) if fault else ())
+            reason, fault = self._fault(exc)
+            return self._failed(reason, 1, (fault,) if fault else ())
         if not ignored_keys:
             return self._result(ObservationVerdict.PASS, "settings_file_verified", {"configuration_files": 1})
         # Names only, never values: a key path is structure, not content.
         shown = ignored_keys if len(ignored_keys) <= 20 else (*ignored_keys[:19], f"and {len(ignored_keys) - 19} more")
         return self._result(ObservationVerdict.WARN, "configuration_keys_ignored",
                             {"configuration_files": 1, "ignored_keys": len(ignored_keys)}, tuple(shown))
+
+    def _fault(self, exc: Exception) -> tuple[str, str | None]:
+        """Why the settings do not load, and the file and place where that is known."""
+        from daecore.config import setting_at_fault
+        from daecore.workspace.registry import RegistryError
+
+        if isinstance(exc, RegistryError):
+            return "workspace_registry_unavailable", exc.brief
+        if isinstance(exc, _WorkspacesDiffer):
+            return "configuration_workspaces_differ", setting_at_fault(exc.__cause__, self._path)
+        return "configuration_authority_invalid", setting_at_fault(exc, self._path)
 
     def _failed(self, reason: str, files: int, details: tuple[str, ...] = ()) -> ProviderResult:
         return self._result(ObservationVerdict.FAIL, reason, {"configuration_files": files}, details)

@@ -291,14 +291,14 @@ def test_no_caller_can_build_a_record_that_contradicts_itself():
             build()
 
 
-def test_doctor_names_which_file_it_could_not_read(tmp_path):
+def test_doctor_names_the_log_or_points_to_the_check_of_the_workspace_list(tmp_path):
     def unreadable():
         raise ValueError('the registry could not be read')
 
     write_log(tmp_path, [checked(**BOTH)])
     result = CodeReferenceChecksProvider(tmp_path, workspaces=unreadable).observe(health_contract())
-    assert (result.reason_code, result.details) == (
-        'code_reference_records_unavailable', ('The project list (workspaces.toml) could not be read.',))
+    assert (result.verdict, result.reason_code, result.details) == (
+        ObservationVerdict.WARN, 'configuration_not_loaded', ())
     write_log(tmp_path, [{**checked(**BOTH), 'stuck_unstable': {'ws-a': -1}}])
     result = CodeReferenceChecksProvider(tmp_path, workspaces=lambda: ENABLED).observe(health_contract())
     assert result.details[0].startswith('The daemon log could not be read, or holds a check record')
@@ -391,7 +391,7 @@ def test_the_provider_reads_the_records_the_daemon_log_holds():
         raise ValueError('the registry could not be read')
 
     blind = CodeReferenceChecksProvider(home(), workspaces=unreadable)
-    assert blind.observe(health_contract()).reason_code == 'code_reference_records_unavailable'
+    assert blind.observe(health_contract()).reason_code == 'configuration_not_loaded'
 
 
 def test_a_check_record_that_cannot_be_read_makes_the_records_unavailable(tmp_path):
