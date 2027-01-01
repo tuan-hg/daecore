@@ -8,7 +8,7 @@ installers and removal.
 
 ## Other ways to install
 
-Use uv unless pipx is already part of your setup; uv works even on a machine
+Use uv unless you already use pipx; uv works even on a device
 without Python. On Windows, install uv in PowerShell with
 [WinGet](https://learn.microsoft.com/windows/package-manager/winget/):
 
@@ -66,8 +66,8 @@ every agent app that Daecore detects:
 daecore setup --host detected --yes
 ```
 
-It grants no permission to sync agent memory. Review the
-[unattended setup rules](reference/approvals.md#setup-and-unattended-runs)
+It does not connect agent memory. Read the
+[rules for setup in a script](reference/approvals.md#setup-and-unattended-runs)
 before adding flags or a plan file.
 
 ## Updating
@@ -104,12 +104,12 @@ A finished update lists its steps and the old and new version:
 > use. Run `daecore update`.
 
 Update also refreshes Daecore's sections in your agent apps' files, including
-ones you edited, without asking per file. Keep personal instructions outside
-Daecore's marked sections, and persistent Daecore settings in
-[the settings file](configuring.md). Other MCP entries and your own content are
-preserved.
+ones you edited, without asking for each file. Keep your own instructions outside
+Daecore's marked sections, and your settings for Daecore in
+[the settings file](configuring.md). Other MCP entries and your own content stay as
+they are.
 
-To review those changes yourself, check for drift, then refresh:
+To review those changes yourself, check what differs, then refresh:
 
 ```bash
 daecore setup --check
@@ -119,12 +119,12 @@ daecore setup --check
 daecore setup --refresh-templates
 ```
 
-`--check` reports drift without changing anything. An interactive refresh shows
-each diff and lets you accept, decline, accept the rest or quit. With `--yes` it
-replaces every item in the plan, including unmarked content that collides with
-Daecore's entries. Edits inside Daecore's markers need no approval, because
-every setup run and update restores them; they are not saved as separate files.
-See [edited agent app files](reference/approvals.md#edited-agent-app-files) and
+`--check` reports differences and changes nothing. In a terminal, the refresh shows
+each difference and lets you accept, decline, accept the rest or quit. With `--yes` it
+replaces everything in the plan, also text of your own that stands where Daecore's entry
+belongs. Inside Daecore's markers it asks nothing, because every setup and update puts
+Daecore's text back there, and it keeps no copy of your edit. See
+[edited agent app files](reference/approvals.md#edited-agent-app-files) and
 [managed files](integrations/README.md#managed-files).
 
 ## Switching installers
@@ -177,12 +177,12 @@ daecore uninstall
 ```
 
 Uninstall stops Daecore and removes its connections from your agent apps. It
-removes the managed runtime, indexes, model caches, settings and backups in
-Daecore's folder, and keeps an encrypted memory bundle with its key material for
-a later `daecore setup`, along with the keychain entries that read it. Your agent
-apps and their memory files stay. After that setup, connecting an agent's memory
-folder again brings back the memory Daecore kept for it, with its notes and
-citations.
+removes the programs, the index, the models, the settings and the backups in
+Daecore's folder. It keeps an encrypted copy of your memory for a later
+`daecore setup`, with the key that opens it. Some messages call this copy the
+*memory bundle*. Your agent apps and their own memory files stay. If you connect
+the same agent memory after that setup, the notes that agents added to it come back
+too, and so do the citations of it.
 
 Once everything else is removed, uninstall removes the `daecore` command too,
 through the installer that installed it: uv or pipx, found on your `PATH`. On
@@ -199,8 +199,8 @@ Uninstall affects the whole installation. To disconnect one agent, follow the
 manual removal on [that agent's page](integrations/README.md#agent-apps).
 
 > [!WARNING]
-> `daecore uninstall --purge` also removes the retained bundle, its key material
-> and its lock files, and cannot be undone.
+> `daecore uninstall --purge` also removes the encrypted copy of your memory and
+> its key, and cannot be undone.
 
 A small record of the purge stays in
 Daecore's per-user control folder (`%LOCALAPPDATA%\DaecoreControl` on Windows,
@@ -213,8 +213,8 @@ Close your agent apps before a purge. On Windows, an open chat can hold the
 program that connects it to Daecore, and the purge then names the files that
 remain so you can delete them once the chat is closed.
 
-Review [purge approvals](reference/approvals.md#uninstall-and-purge) first. To
-remove selected memories while keeping Daecore, use [erasure](erasure.md).
+Read [what a purge asks for](reference/approvals.md#uninstall-and-purge) first. To
+remove single memories and keep Daecore, [erase them](erasure.md).
 
 ### If uninstalling stops partway
 

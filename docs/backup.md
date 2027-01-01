@@ -59,19 +59,19 @@ has the exact rule.
 
 A backup is encrypted. It holds:
 
-- **All saved memory:** current and retired memories with their history,
-  corrections, notes and citations, and the synced copy of agent memory.
+- **All memory:** current and retired saved memories with their history,
+  corrections, notes and citations, and agent memory.
 - **Daecore's health records,** such as the checks it ran and the backups it
   verified.
-- **Files that tie it to this installation.** It opens only under your user
-  account on this device.
+- **What ties it to this installation.** It opens only under your user account on
+  this device.
 
 It leaves out:
 
 - your settings file `daecore.toml`, the list of workspaces, and which agent
   memory is connected;
 - your documents and other files;
-- the search index, which a restore builds again, and the models;
+- the index, which a restore builds again, and the models;
 - the query logs.
 
 > [!NOTE]
@@ -106,15 +106,15 @@ your own yourself. See
 
 Restore when `daecore doctor` tells you to, after the steps its `fix:` line
 names, or to undo an import. To undo one wrong correction, ask your agent to
-[revert it](architecture/memory.md#undo-a-correction) instead.
+[undo it](architecture/memory.md#undo-a-correction) instead.
 
 > [!WARNING]
 > A restore replaces all saved memory. What was saved after the backup is lost,
 > so make a backup of the present state first if you may need it.
 
 **Before you start,** connect any drive that holds a folder you added to
-Daecore. A restore reads those folders again to build the search index, and
-stops if it cannot.
+Daecore. A restore reads those folders again to build the index, and stops if it
+cannot.
 
 1. Look at a backup without changing anything. Daecore lists the ones it keeps,
    with when and why each was made, and you choose one.
@@ -134,8 +134,8 @@ stops if it cannot.
    ```
 
 3. Wait for **Memory restored**. Daecore stops its service, replaces the memory,
-   then builds and checks the search index. This can take as long as the first
-   index did, and agents cannot use Daecore until it ends.
+   then builds and checks the index. This can take as long as the first time, and
+   agents cannot use Daecore until it ends.
 
 For a backup you made yourself, add its folder to both commands, for example
 `daecore memory restore D:/daecore-backup-1 --dry-run`.
