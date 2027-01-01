@@ -150,10 +150,12 @@ def test_a_folder_that_another_process_makes_anew_meanwhile_is_no_failure(tmp_pa
 
     def after_another_process(area, **budget):
         monkeypatch.setattr(collection, 'collect_area', collect_area)
-        assert outside().collect_released(group.path).status == 'removed'
-        assert not area.root.exists()
-        with outside().allocate('export', state='retained', reason='new work'):
-            pass
+        # Linux can give a new folder the number of one just removed, but not while that one is open.
+        with contextlib.nullcontext() if os.name == 'nt' else os.scandir(area.root):
+            assert outside().collect_released(group.path).status == 'removed'
+            assert not area.root.exists()
+            with outside().allocate('export', state='retained', reason='new work'):
+                pass
         return collect_area(area, **budget)
 
     monkeypatch.setattr(collection, 'collect_area', after_another_process)
