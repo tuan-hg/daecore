@@ -4,10 +4,10 @@ When an agent saves a memory, Daecore stores it first and then adds it to search
 you can open a new memory by its ID before a search finds it. When a memory is
 corrected, the old text leaves search but stays in the history.
 
-This page follows a memory through its life: how it is saved, corrected, returned to
-agents and reviewed. The last section covers the memory that agent apps keep in their
-own files. The [MCP reference](../reference/mcp-tools.md) lists the tools and their
-arguments.
+This page follows a saved memory through its life: how it is saved, corrected, returned
+to agents and reviewed. The last section covers agent memory, the synced copy of the notes
+that Claude Code and Codex keep for themselves. The
+[MCP reference](../reference/mcp-tools.md) lists the tools and their arguments.
 
 **On this page:** [Save](#save-information-worth-retaining) · [What a save checks](#what-a-save-checks) · [Publication](#commit-the-record-before-publishing-it) · [Corrections](#correct-the-claim-that-is-already-saved) · [Recall returns](#recall-returns) · [Review queues](#review-flagged-memories) · [Agent memory](#keep-agent-memory-connected-to-its-source)
 
@@ -54,7 +54,7 @@ refuses and says why. It never changes the text by itself.
   with the default model. Longer text is refused with its token count. Split it into one
   memory per claim, or keep the long material in a document. If the model's tokenizer is
   missing, the save asks you to finish setup or repair the models.
-- **Citations.** A citation of a document, a passage, a source file or an imported memory
+- **Citations.** A citation of a document, a passage, a source file or agent memory
   must quote the words the claim rests on. See
   [what a citation preserves](documents.md#citations-preserve-what-was-cited). A saved
   memory can be cited whole.
@@ -63,7 +63,7 @@ refuses and says why. It never changes the text by itself.
   the call that adds it once it is repaired. If no citation can be checked at that moment,
   for example because the index can't be read, nothing is saved and the agent retries. A
   list of citations that Daecore can't read, or a relative path from a Git worktree that
-  isn't registered, still refuses the whole save.
+  you haven't added, still refuses the whole save.
 - **Who saved it.** The record can name the workspace, the agent app and the model. What
   isn't known stays unknown. The workspace says where a memory came from and doesn't
   limit where it is used.
@@ -97,8 +97,8 @@ After a save, the reply lists up to three saved memories that are similar, with 
 similarity of at least 0.40. The agent decides whether they repeat or contradict the new
 one. Daecore never merges them, and never refuses a memory because a similar one exists.
 
-A listed memory whose citation is flagged shows its `citation_status`, so that changed
-evidence isn't taken as settled. The lookup takes at most eight seconds. If it fails or
+A listed memory whose citation is flagged shows its `citation_status`, so that nobody
+takes it for settled. The lookup takes at most eight seconds. If it fails or
 runs out of time, the new memory stays saved and a notice says what happened.
 
 ## Commit the record before publishing it
@@ -142,7 +142,7 @@ fix the cause.
 
 **Search never trusts the index alone.** A memory in the results must match a saved
 record with the same text. So an old index entry can't bring back a retired memory, an
-earlier wording, or an import that you disconnected. If the memory store can't be read,
+earlier wording, or agent memory that you disconnected. If the memory store can't be read,
 search returns documents only and says that memory is unavailable.
 
 ## Correct the claim that is already saved
@@ -211,8 +211,8 @@ true.
 
 ### Citations carried by a correction
 
-Without `citations`, a correction keeps the citations that still fit. Each keeps its
-original evidence, so support that has changed still reads `changed` and doesn't look
+Without `citations`, a correction keeps the citations that still fit. Each keeps the
+words it quoted, so one whose source has changed still reads `changed` and doesn't look
 newly checked. A citation with quoted words carries over only if the new text holds those
 words exactly once.
 
@@ -220,7 +220,7 @@ These are dropped:
 
 - citations of memories that the correction retires;
 - quotes whose words are gone from the new text;
-- stale citations, and any beyond the limit.
+- citations whose source is gone, and any beyond the limit.
 
 The reply lists `citations_carried` and `citations_dropped`, with a reason for each. If
 the citations can't be read, the correction fails and can be tried again; none are lost
@@ -275,7 +275,7 @@ If a memory is right but needs a condition or a warning, add a note with
 
 - A note changes neither the text nor its place in search, and it doesn't count as a
   recall return.
-- Saved and imported memories can have notes. Correct a document at its source.
+- Saved memory and agent memory can have notes. Correct a document in its file.
 - The number of active notes on a memory is limited. Editing a note overwrites it and
   withdrawing it deletes it, without a record in the history. Both need the note's own
   token, so nobody overwrites another's change unseen.
@@ -308,7 +308,7 @@ numbers say what Daecore sent, not whether the agent used it.
 - New wording from a correction starts at zero. An existing memory used as the replacement
   keeps its numbers. Moving memories between devices follows the same rule.
 - A recall changes neither the wording, the revision nor `updated_at`.
-- Imported agent memory has no such numbers.
+- Agent memory has no such numbers.
 
 To list saved memories that recall has never returned, use `browse` with
 `query: {"where": {"times_returned_by_recall": {"max": 0}}}`. Add
@@ -336,7 +336,7 @@ Read the source or the code, then:
 
 To review everything, work through both lists in their order:
 
-- **Citations:** saved memories before imported ones, then the worst flag (gone, changed,
+- **Citations:** saved memory before agent memory, then the worst flag (gone, changed,
   unresolved, moved), the latest recall return, the newest memory and the ID.
 - **Code references:** the latest recall return, then the most recently missing reference
   and the ID.
@@ -347,23 +347,24 @@ end.
 
 ## Keep agent memory connected to its source
 
-Some agent apps keep their own memory in files. Daecore can sync those files, so that
-every connected agent can find what they say. The files stay in charge: Daecore keeps a
-copy that follows them. [Connecting agents](../integrations/README.md) lists which apps
-can sync.
+Claude Code and Codex keep notes for themselves in files. Once you connect them, Daecore
+syncs these files as agent memory, so that every connected agent can find what they say.
+The files stay in charge, and agent memory follows them.
+[Working with agent memory](../agent-memory.md) shows how to connect them.
 
-Syncing reads only the app's memory folders. Your project documents are indexed
-separately, and instruction files, skills and conversation logs aren't read here.
+Sync reads only the apps' memory folders. Your project documents are indexed separately,
+and instruction files, skills and conversation logs aren't read here.
 
-- **To change a synced memory,** edit the original file and let sync pick it up. You can
-  add a note to the copy, but replacing or merging saved memories doesn't change the
-  file.
-- **When you disconnect a source,** its memories leave search at once, even while old
-  index entries exist.
+- **To change agent memory,** edit the original file and let sync pick it up. You can add
+  a note to it in Daecore, but correcting a saved memory doesn't change the file.
+- **When you disconnect a source,** its text leaves search at once, even while old index
+  entries exist.
 - **A file that can't be read safely,** is too large, holds invalid text or changes while
   it is read is reported and not taken over.
 
-### Dates of synced memory
+<a name="dates-of-synced-memory"></a>
+
+### Dates of agent memory
 
 The date belongs to a section's text, not to the first sync of its file:
 
@@ -372,22 +373,29 @@ The date belongs to a section's text, not to the first sync of its file:
 - A changed section takes the new write time.
 - Recall, browse and date filters use this date as `recorded_at`, with
   `time_basis: "source_written"`. When Daecore made its copy is recorded separately.
-- Without a write time, the memory uses the time it was recorded here and says so. A date
-  written in the text is never used.
+- Without a write time, the section has the time when Daecore first recorded it, and the
+  reply says so. A date written in the text is never used.
 
 ### When a file disappears
 
-A folder that can't be reached isn't a deleted folder. Daecore withdraws a synced memory
-only after clear evidence that its source was removed, or after the folder was readable
-several times, far enough apart, without it. A partial scan decides only about the part it
-read.
+A folder that can't be reached isn't a deleted folder. Daecore removes a text from agent
+memory only after clear evidence that it was deleted from its source, or after the folder was
+readable several times, far enough apart, without it. A partial scan decides only about
+the part it read.
 
-A withdrawn memory is deleted with its notes and history. If the same text returns to the
-same file, it is imported as a new memory without the old notes. A saved memory that cited
-it keeps the citation, flagged as unresolved, so that you can cite something else or
-correct the claim.
+The notes on that text, and its history, go too. If the same text returns to the same
+file, it syncs as new, without the old notes. A saved memory that cited it keeps the
+citation, flagged as unresolved, so that an agent can cite something else or correct the
+claim.
 
-An agent app that can't be reached for a while never causes this. Removing a synced memory
-yourself is a separate step with its own checks.
+An agent app that can't be reached for a while never causes this. To remove agent memory
+from Daecore yourself, disconnect its source.
 
-[Documentation index](../README.md) · [How search works](search.md)
+## Related pages
+
+- [How search works](search.md): how a question finds a memory.
+- [Documents and indexing](documents.md#citations-preserve-what-was-cited): how Daecore
+  checks what a memory cites.
+- [Tool replies](../reference/mcp-results.md): how agents read and edit memories.
+- [Working with agent memory](../agent-memory.md): connecting it, and what Daecore reads.
+- [Erasing memory](../erasure.md): removing a memory for good.

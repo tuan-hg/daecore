@@ -108,7 +108,7 @@ Project files say how things are. They rarely say why, what was tried before or 
 things belong together, and that is what a memory is for. Daecore
 [searches both](architecture/search.md#start-with-an-evidence-question) at once, so a
 decision can come back along with the document behind it. A memory cites a file instead of
-copying from it, because a copied value goes stale without anyone noticing.
+copying from it, because a copied value goes out of date without anyone noticing.
 
 Daecore can only ask agents to work this way. It tells them to save what only the work in
 hand knows and to cite a document for the rest, and nothing forces them to.
@@ -132,8 +132,8 @@ company's service.
 
 What an agent reads is a different matter. A connected agent handles what Daecore returns
 under its own settings and its provider's policies. Running on your device also ties the speed
-to your computer, and search is much slower without a
-[supported graphics card](limitations.md#retrieval-and-models).
+to its hardware, and search is much slower without a
+[supported graphics card](limitations.md#search-and-models).
 
 ## Related pages
 

@@ -1,127 +1,117 @@
 # Storage and recovery
 
-Daecore separates saved state from the structures used to search it. Saved
-memory must survive an index rebuild, and an index can be replaced only after
-its replacement has been checked. Recovery coordinates both so you never read
-restored memory through an unrelated index.
+This page explains where Daecore keeps your data, and what happens to it during a
+backup, a restore, a move or a crash.
 
-This page follows those boundaries, then traces backups, restore, folder
-relocation, device transfer and crash recovery. For commands and approval
-prompts, see [Backing up and restoring memory](../backup.md) and
+One rule stands behind all of it: saved memory can't be replaced, and the index can. So
+saved memory is kept apart from the index, and a new index is used only after it was
+checked. After a restore, Daecore builds the index again, so that a search never reads
+memory from one time through an index from another.
+
+For the commands, see [Backing up and restoring memory](../backup.md),
+[Moving to another device](../moving.md) and
 [Approvals and unattended commands](../reference/approvals.md).
 
 **On this page:** [Data and keys](#which-files-own-the-data) · [Backups](#what-a-backup-includes) · [Restore](#a-restore-begins-with-a-proved-plan) · [Folder location](#where-daecores-folder-is-recorded) · [Moving memories](#moving-memories-between-devices) · [Crash recovery](#recovering-after-a-process-dies)
 
 ## Which files own the data
 
-Three things are sources of truth, and the index is built from them:
+Three things are originals, and the index is built from them:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/stores-dark.svg">
   <img src="../../assets/diagrams/stores-light.svg" alt="Your workspace files, agent memory files and saved memory are the sources of truth, and the index is built from them. Saved memory also keeps the synced copy of agent memory, and each commit to it is on disk before the write returns. A full build writes a new index file beside the served one. It is verified, with plaintext rejected, before a pointer is replaced to name it and read back; only then do searches read it. A failed candidate is set aside for diagnosis, a file update changes the served index in one transaction, and the previous index is kept for about a day. A backup holds saved memory, encrypted metadata, key envelopes and the home identity, and no index." width="911">
 </picture>
 
-- **Your workspace files** stay in your folders, where Daecore indexes them in
-  place.
-- **Agent memory files** belong to the agent app that wrote them. Daecore keeps
-  a synced copy of their passages in saved memory, and the index reads each
-  file's text when it publishes that file.
-- **Saved memory** lives in one installation-wide encrypted store owned by the
-  [memory location owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/memory/canonical/location.py).
-  Each commit is on disk before the write returns. It also keeps project names
-  and confirmed links, so a memory keeps its original project identity when its
-  folder is removed or linked again. A workspace root records where documents
-  come from; it does not select a separate memory database.
-- **Encrypted metadata** holds installation records used by integrity and
-  recovery checks. Neither saved memory nor metadata is interchangeable with
-  the retrieval index: rebuilding search cannot reconstruct lost memory from
-  your original documents.
-- **The retrieval index** holds passages, document structure, filtering data
-  and search representations derived from all three sources. Because it can be
-  rebuilt, no backup includes it. A full build writes a new file beside the
-  served one and switches to it only after verification.
+- **The files of your workspaces** stay in your folders, and Daecore reads them there.
+- **The memory files of Claude Code and Codex** belong to those apps. Daecore keeps agent
+  memory, its synced copy, in the same store as saved memory, and the index reads each
+  file's text when it adds that file.
+- **Saved memory** is in
+  [one encrypted store](https://github.com/tuan-hg/daecore/blob/main/src/daecore/memory/canonical/location.py)
+  for the whole installation. Each change is on disk before Daecore reports success. The
+  store also keeps the names of projects and the links you confirmed, so a memory still
+  knows its project when the folder is removed or linked again. A workspace has no memory
+  store of its own.
 
-Settings, workspace registration, model files and operation journals have their
-own owners. A recovery operation names the exact files it replaces rather than
-treating the home directory as an undifferentiated backup. See
-[privacy and security](../privacy-and-security.md#stored-data-and-keys) for
-which files remain readable as ordinary files, and
-[files and folders](../reference/files.md) for each file by name.
+Two more files belong to them:
+
+- **Encrypted metadata** holds records that integrity checks and recovery use.
+- **The index** holds passages, the structure of documents and the data that searches
+  need, all made from the three originals. Because it can be built again, no backup
+  includes it. It can't replace lost memory, because your documents don't hold what
+  agents saved. A full build writes a new file beside the one in use, and switches to it
+  only after it was checked.
+
+Settings, the list of workspaces, models and the journals of unfinished work are files of
+their own. A recovery names exactly the files it replaces.
+[Privacy and security](../privacy-and-security.md#stored-data-and-keys) says which files
+are not encrypted, and [Files and folders](../reference/files.md) lists every file by name.
 
 ## Keys have one owner
 
-The [key-material interface](https://github.com/tuan-hg/daecore/blob/main/src/daecore/security/key_material/__init__.py)
-selects a provider, resolves an existing master key, proves it against
-encrypted data and derives separate keys for memory, indexes, backups,
-transfer staging and query logs. Callers ask for the key their purpose
-needs; they never choose a provider on their own or mint replacement material
-when opening a database fails.
+One [part of Daecore](https://github.com/tuan-hg/daecore/blob/main/src/daecore/security/key_material/__init__.py)
+handles all keys. It gets the master key from the system's key store, tests it on the
+encrypted data, and derives a separate key from it for memory, the index, backups, exports
+and query logs. No other part chooses a key store, or makes a new key when a database
+doesn't open.
 
-- **New home:** Daecore selects an available supported provider and records the
-  choice. Windows tries DPAPI before Credential Manager; macOS uses the login
-  Keychain and Linux uses a desktop keyring (such as GNOME Keyring or KWallet).
-  A device with none of these is refused, because keys are never stored in plain
-  files.
-- **Later starts:** Daecore uses only the recorded provider. If that provider
-  is unavailable, startup refuses rather than silently switching to another
-  key.
-- **Guarding existing data:** a caller needs permission to initialize key
-  storage before creating a key, and existing encrypted artifacts prevent
-  minting over data. An inconclusive check refuses conservatively.
+- **A new installation** uses a key store that the system offers, and records which one.
+  On Windows that is DPAPI, or else Credential Manager; on macOS the login Keychain; on
+  Linux a desktop keyring, such as GNOME Keyring or KWallet. Setup refuses a device with
+  none of these, because Daecore never keeps a key in a plain file.
+- **Later starts** use only the recorded key store. If it isn't available, Daecore refuses
+  to start and never switches to another key silently.
+- **Encrypted data that exists** prevents a new key. If Daecore can't tell whether there is
+  such data, it refuses too.
 
 ## What a backup includes
 
-`daecore memory backup BACKUP_DIR` creates an authenticated,
-installation-bound backup through the
-[backup command owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/cli/commands/memory/backup.py).
+[`daecore memory backup`](https://github.com/tuan-hg/daecore/blob/main/src/daecore/cli/commands/memory/backup.py)
+makes a backup that only this installation can open. It carries an authenticated list of its
+files, so that Daecore notices any change to them.
 
-| Included | Excluded |
+| In the backup | Not in the backup |
 |---|---|
-| Encrypted saved-memory stores (including synced agent memory) | Derived retrieval indexes |
-| Encrypted installation metadata | Model bundles |
-| Key envelopes and home identity | Query log archives |
-| Authenticated manifest | Original workspace files and agent app settings |
+| The encrypted memory store, with saved memory and agent memory | The index |
+| The encrypted metadata | The models |
+| What opens it: the sealed keys and the identity of the installation | The query log |
+| The list of its files | Your project's files, and the settings of your agent apps |
 
-Even an empty backup requires initialized key custody, because restoring it
-replaces saved state. Rebuilding search after a restore uses this
-installation's model assets and enabled workspaces.
+Even an empty backup needs the key store, because restoring it replaces saved memory. After
+a restore, Daecore builds the index again with the models and enabled workspaces that the
+installation has then.
 
 ## Making and checking a backup
 
-When an automatic backup is due, Daecore looks for a quiet period so the
-copy and its checks are less likely to slow a search. It waits for a minute
-without a new session or completed call while a client is connected, or
-10 seconds if all clients have disconnected. After five minutes of waiting,
-the next idle check can start the backup even after a shorter gap.
-An active request still takes priority. This delay does not apply to manual
-backups or to those made before an update.
+When an automatic backup is due, Daecore waits for a quiet moment, so that the copy does
+not slow a search. While an agent app is connected, that is a minute without a new session
+or a finished call. When all have disconnected, it is 10 seconds. After five minutes of
+waiting, a shorter pause is enough. A request that is running always goes first. Backups
+you make yourself, and those before an update, don't wait.
 
 The [backup engine](https://github.com/tuan-hg/daecore/blob/main/src/daecore/backup/checkpoint/engine.py)
-pins participating database snapshots under coordinated access and copies them
-into private working storage so ordinary writers can continue. It checks key
-envelopes and identity bytes against the inventory, then verifies the completed
-copy before publishing the directory.
+fixes the state of the databases at one moment and copies them into a private folder, so
+agents can go on saving meanwhile. Then it reads the whole copy back and checks it, and
+only then does the backup get its final name.
 
-The [verifier](https://github.com/tuan-hg/daecore/blob/main/src/daecore/backup/checkpoint/verify.py)
-checks manifest authentication, declared file set, sizes, digests, installation
-identity, database formats and contents. Extra or missing files and symbolic
-links fail verification; an unavailable scratch area is reported as a
-verification failure rather than proof of corruption.
+The [check](https://github.com/tuan-hg/daecore/blob/main/src/daecore/backup/checkpoint/verify.py)
+covers the list, the files and their sizes and fingerprints, the identity of the
+installation, and the format and content of the databases. An extra file, a missing one or
+a link fails it. If Daecore has no room to run the check, it says so and doesn't call the
+backup damaged.
 
 ## Publication and retention are separate
 
-Making a backup requires an unoccupied destination and rechecks it before
-renaming the verified directory into place, never merging into or overwriting
-an existing backup. The engine records creation and verification afterward;
-an interruption between rename and record can leave a directory without a
-completed receipt.
+A backup needs a folder that doesn't exist yet. Daecore never adds to an existing backup or
+writes over one. It records the backup after the folder has its final name, so an
+interruption in between can leave a complete folder without that record.
 
-Manual backups, scheduled backups and those made before a change use the same engine with
-different rules under the
-[backup retention policy](https://github.com/tuan-hg/daecore/blob/main/src/daecore/backup/checkpoint/contracts.py).
-Managed cleanup authenticates candidates, runs with bounded effort, defers when
-busy and reports unreadable evidence instead of deleting it. Managed retention
-does not delete backups you wrote to separate destinations.
+All backups are made the same way. How long they stay depends on
+[who made them](https://github.com/tuan-hg/daecore/blob/main/src/daecore/backup/checkpoint/contracts.py).
+Daecore never deletes one that you made in a folder of your own. Before it deletes one of
+its own, it checks that the backup is genuine, and it reports one it can't read and keeps
+it.
 
 Automatic backups, scheduled or made before a change, share three places:
 the newest, the first one of the latest week, and the first one of the latest
@@ -136,14 +126,13 @@ month before that week.
   version that made it.
 - The backup made before the newest import stays for seven days beside
   these three, so that the import can be undone.
-- An unreadable old backup is kept and shown without blocking a valid new
-  one. An unsafe backup folder, missing key storage or an incomplete inventory
-  still blocks a new one.
+- An old backup that can't be read is kept and shown, and doesn't block a new one. An
+  unsafe backup folder, a missing key store or an incomplete list of the backups does.
 
-Recovery health counts only kept, compatible automatic backups whose
-recorded verification matches. Doctor verifies recovery contents independently,
-because metadata alone does not prove recovery. Manual backups stay
-available by their paths, but do not count toward this coverage.
+When Daecore says whether you have a working backup, it counts only its own automatic ones
+that this version can restore and that passed their check. Backups you made yourself stay
+usable, but don't count. Doctor doesn't rely on the record of a check. It reads the backups
+again, because a record doesn't prove that a backup works.
 
 ## A restore begins with a proved plan
 
@@ -152,143 +141,127 @@ available by their paths, but do not count toward this coverage.
   <img src="../../assets/diagrams/restore-light.svg" alt="Restoring a backup: a preview verifies it without changing anything; after approval, which is rechecked, the saved state is replaced under maintenance, the index is rebuilt and verified, and Daecore reopens with memory and index matching. If any step after approval fails, the restore rolls back." width="914">
 </picture>
 
-Preview a trusted backup first with
-`daecore memory restore BACKUP_DIR --dry-run`. The
-[restore planner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/backup/checkpoint/restore.py)
-verifies the backup and binds the proposed replacement to the destination's
-current state without replacing saved content or starting the service (though
-verification uses scratch storage and database coordination files).
+`daecore memory restore --dry-run` shows what a restore would do. The
+[planner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/backup/checkpoint/restore.py)
+checks the whole backup and writes down what it would replace, in the state that the
+installation has now. It changes nothing and doesn't start the service.
 
-Approval applies to that exact resolved plan. Before changing anything,
-restore rechecks the backup's digest, live installation and erasure evidence;
-any change invalidates the plan. Damaged database contents are disclosed as the
-reason for replacement, whereas missing key custody, identity or required
-erasure evidence can block the restore from running.
+Your approval covers exactly that plan. Before it changes anything, the restore checks the
+backup, the installation and the record of your erasures again, and any change makes the
+plan invalid. If the present memory is damaged, the plan says so. If the key, the identity
+or the record of erasures is missing, the restore can refuse to run.
 
 ## Replacement stays closed until verification
 
-Applying the approved plan enters offline maintenance and saves rollback
-material first. Restore prepares the incoming files separately, records the
-cutover, installs the backed-up state, verifies it, applies retained erasure
-evidence and rebuilds the retrieval index without changing workspace
-configuration.
+A restore stops the service, so nobody can use Daecore until it ends. First it saves what
+it needs to go back. Then it puts the memory from the backup in place, checks it, leaves
+out what you erased, and builds the index again. Your workspaces and settings stay as they
+are.
 
-If sources, models or registered workspaces are unavailable for the required
-rebuild, restore fails as incomplete rather than reopening with a mismatched
-index. An empty backup can legitimately restore no saved memory, which the
-plan and receipt state explicitly. See [restoring a backup](../backup.md#restore-a-backup)
-for the step-by-step commands.
+If a workspace's folder or a model is missing, the index can't be built. The restore then
+fails and goes back, because memory and index would not match. A backup can also be empty,
+and the plan and the result say so. [Restore a backup](../backup.md#restore-a-backup) has
+the commands, step by step.
 
 ## Failure returns to the previous state or stays blocked
 
-A failure during replacement, verification or the required index rebuild rolls
-back saved state and the index together. If rollback also fails, the recovery
-snapshot stays in place, the maintenance barrier stays closed and the error
-names the recovery action.
+If a step fails, the restore puts back the memory and the index you had, both together. If
+that fails too, Daecore keeps what the recovery needs, stays closed, and the error names
+the next step.
 
-- A disconnected client, killed process or visible file never proves restore
-  completed: durable operation evidence decides what the next attempt may do.
-- Reopening can fail after verified replacement, so an error does not always
-  mean the previous data is still installed.
-- Replaced damaged databases can be preserved under `recovery/damaged-<id>/`.
-  Failure to preserve them triggers rollback rather than silent loss. These
-  copies remain for inspection or manual deletion; a later
-  [forget operation](../erasure.md) does not erase them, backup folders
-  or retained query logs.
+- A closed terminal or a file that is in its place doesn't prove that a restore finished.
+  Each restore keeps a journal on disk, and the journal decides how it continues.
+- Daecore can also fail to start after the new memory is in place and checked. So an error
+  doesn't always mean that you still have the previous memory.
+- A damaged database that a restore replaces is kept under `recovery/damaged-<id>/`. If it
+  can't be kept, the restore goes back. [Erasing a memory](../erasure.md) later doesn't
+  change these copies, so delete them yourself when you no longer need them.
 
 ## Erasure survives supported recovery
 
-Restore consults the live erasure record before republishing saved memories and
-refuses missing or rolled-back evidence when a store's recorded floor requires
-it. If damaged state cannot disclose every earlier erasure, approval discloses
-that limit. See
-[retained-copy boundaries](../privacy-and-security.md#erasure-and-retained-copies)
-for the difference between enforcing known erasures and physical sanitization.
+Daecore keeps a record of what you erased. A restore reads it before it brings memories
+back, and leaves those out. If that record is missing, or older than the memory says it
+must be, the restore refuses. If damaged memory can't show every earlier erasure, the
+review says so before you approve. [Erasure and retained copies](../privacy-and-security.md#erasure-and-retained-copies)
+says what erasing does not reach.
 
 ## Where Daecore's folder is recorded
 
-Every Daecore process, including the helper that the relay runs, resolves
-Daecore's folder through one
-[location owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/relay_support/home_location.py),
-in order:
+Every Daecore program finds Daecore's folder in
+[the same way](https://github.com/tuan-hg/daecore/blob/main/src/daecore/relay_support/home_location.py).
+It uses the first of these that applies:
 
 1. `DAECORE_HOME`, when set (intended for tests, development or a one-off
    `daecore setup` into a chosen folder).
-2. `home.json` in a per-user control directory outside every Daecore folder
+2. `home.json`, in a folder of your user account outside Daecore's folder
    (`%LOCALAPPDATA%\DaecoreControl\control` on Windows).
 3. `~/.daecore`.
 
-Each lookup reads the record again, so running processes follow a move. Setup
-records the chosen folder in `home.json`, so `DAECORE_HOME` need not stay set,
-and `daecore status` warns if the variable disagrees with the record. A corrupt
-or untrusted `home.json` refuses every command rather than falling back to
-`~/.daecore` and creating a second empty installation; the refusal directs you
-to run `daecore setup` once with `DAECORE_HOME` pointing at your folder.
+Programs that are running read this again each time, so they follow a move. Setup records
+the folder in `home.json`, so `DAECORE_HOME` doesn't have to stay set, and
+`daecore status` warns if the two disagree. If `home.json` is damaged or not to be trusted,
+every command refuses. Otherwise Daecore would start with an empty memory in `~/.daecore`.
+The message tells you to run `daecore setup` once, with `DAECORE_HOME` set to your folder.
 
-Because agent apps start the relay from beside Daecore's private Python outside
-Daecore's folder, moving the folder changes no agent app settings.
-`daecore relocate` renames when possible and otherwise copies and verifies,
-then records the new location as its commit point: an interruption before that
-record keeps the old folder, and one afterward finishes the move. The old
-folder is removed once nothing uses it, while `daecore status` and Doctor
-report anything still pointing at it.
+The relay that agent apps start is outside Daecore's folder, so a move changes no settings
+of your agent apps. `daecore relocate` renames the folder if it can, and otherwise copies
+it and checks the copy. Then it records the new place. An interruption before that keeps
+the old folder, and one after it finishes the move. The old folder goes once nothing uses
+it, and `daecore status` and Doctor name what still does.
 
 ## Moving memories between devices
 
-`daecore memory export [FOLDER]` reads the store in one transaction and stages
-the selected records, events and corrections under the exporting device's key.
-After you review exact counts and approve, the writer encrypts the file in the
-destination folder, checks for erasures made meanwhile and publishes
-without overwriting an existing file before displaying the six-word code.
+`daecore memory export [FOLDER]` reads all memories at one moment. After you have seen the
+counts and approved, it writes the encrypted file. It stops if you erased something
+meanwhile, and it never replaces an existing file. Only at the end does it show the six-word
+code.
 
-- **What transfers:** saved memories keep their identities, history, repeat
-  saves and adoption authorship. The encrypted manifest describes each named
-  project's ID and label, while document access stays scoped to the receiving
-  device's registered folders. Agent memory converts to saved memory with its
-  references converted, keeping a project when every contributing note belonged
-  to that project.
-- **What stays local:** recall returns, agent connections and each device's
-  forget ledger stay local. An export made before a forget can still contain
-  the forgotten memory, and an intentional later save of the same words starts
-  a new incarnation.
-- **Corrections and undos:** corrections carry their participants, effects and
-  any recorded undo. Independent matching undos on both devices agree even when
-  audit details differ; an incompatible restored state refuses publication.
-  A memory that an undo removed here stays out when the other device still
-  holds it, unless memories there rely on it, which refuses the file.
+- **What moves:** each saved memory with its ID, its history and who saved it. The file
+  names the project of each memory, but the other device can read only the folders that you
+  added there. Agent memory becomes saved memory, and the links to it change with it. It
+  keeps its project if all the notes it was made from belong to that project.
+- **What stays:** recall returns, agent connections and the record of what you erased. An
+  export from before an erasure can still hold the memory. If somebody saves the same words
+  again later, that is a new memory.
+- **Corrections and undos:** a correction moves with all its memories, and with its undo if
+  there is one. If you undid the same correction on both devices, that is no conflict. If
+  the two states can't fit together, the import refuses. A memory that an undo removed here
+  stays out when the other device still holds it. If memories there rely on it, the import
+  refuses the file.
 
 ## Recovering after a process dies
 
-The [maintenance coordinator](https://github.com/tuan-hg/daecore/blob/main/src/daecore/daemon/fence.py)
-separates operation identity and progress from whether a process still holds a
-lock. Automatic recovery checks for a live owner and validates durable
-evidence, then lets the owning operation continue or roll back (including
-automatically carrying on if the service exits cleanly mid-pause). Ambiguous,
-incompatible or invalid evidence leaves the installation blocked with an action
-rather than letting generic lock deletion reopen partially replaced data.
+An update, a restore or a move writes its progress to disk as it goes. When one is
+interrupted, the
+[coordinator](https://github.com/tuan-hg/daecore/blob/main/src/daecore/daemon/fence.py)
+first checks whether its process still runs. If not, it reads the progress, and the work
+continues or goes back. If the progress is unclear or doesn't fit, Daecore stays blocked
+and names a step for you. That is why deleting a lock by hand is dangerous: it could open
+data that is only half replaced.
 
-Temporary operation files live in
-[leased work areas](https://github.com/tuan-hg/daecore/blob/main/src/daecore/operation_files/work_area.py).
-The owning operation decides when a dependency ends, and bounded restartable
-cleanup runs only inside that area without assuming a dead process's recovery
-evidence expired. `daecore status -v` names retained files needing attention,
-and `daecore status --json -v` lists what was checked; treat those reports as
-diagnostic guidance, not permission to delete files manually.
+Work in progress has
+[its own folder](https://github.com/tuan-hg/daecore/blob/main/src/daecore/operation_files/work_area.py),
+and Daecore cleans up only there. It doesn't assume that files of a dead process are
+useless, because a recovery may still need them. `daecore status -v` names the files that
+need your attention, and `daecore status --json -v` lists everything it checked. Such a
+report is no permission to delete them;
+[Troubleshooting](../troubleshooting.md#status-warns-that-retained-files-need-attention)
+says what to do.
 
-On Windows another program, such as a virus scanner, can block a step on a file
-it has open, and always blocks renaming the folder around that file. Daecore
-then [tries again](https://github.com/tuan-hg/daecore/blob/main/src/daecore/file_replace.py)
-for half a second. It tries for five seconds where a failure costs more: putting
-a finished backup, a new index, an update's recovery copy or a copied home in
-place, and putting stored data back in a restore or an undo. Each try repeats
-the step's own checks, and a name that is already taken is an error at once.
+On Windows, another program, such as a virus scanner, can block a step while it has a file
+open. It always blocks renaming the folder around that file. Daecore then
+[tries again](https://github.com/tuan-hg/daecore/blob/main/src/daecore/file_replace.py)
+for half a second, or for five seconds where a failure costs more: when it puts a finished
+backup, a new index, an update's recovery copy or a copied folder in place, or puts data
+back in a restore or an undo. Each try repeats the checks of that step. If the name is
+already taken, it reports an error at once.
 
 ## Related pages
 
-- [Architecture](README.md): the running processes and shared owners.
+- [Architecture](README.md): the running parts, and how they work together.
 - [Storage internals](https://github.com/tuan-hg/daecore/blob/main/docs/development/storage-internals.md): databases, index
   publication, cleanup and import, for contributors.
 - [How memory works](memory.md): saves, corrections, recall returns and review queues.
-- [Moving to another device](../moving.md): step-by-step export, import and relocation.
+- [Moving to another device](../moving.md): export, import and a move of Daecore's folder, step by step.
 - [Backing up and restoring memory](../backup.md): the commands, step by step.
-- [Troubleshooting](../troubleshooting.md#restoring-a-backup): a refused backup and maintenance recovery commands.
+- [Troubleshooting](../troubleshooting.md#restoring-a-backup): a backup that is refused or not offered.

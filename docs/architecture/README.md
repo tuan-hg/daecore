@@ -1,19 +1,20 @@
 # Architecture
 
-When you edit a guide, Daecore updates its search index. If you change a
-passage that an agent cited, Daecore flags the citation and leaves the
-saved decision intact. The next agent sees the warning and can compare the
-saved explanation with the current guide.
+This page shows the parts of a running Daecore, and how a question travels from your
+agent to the service and back.
 
-One local service connects the agents you use. It keeps saved decisions and
-their history separate from the search index. At query time, it ranks
-memories and document passages together and identifies where each came from.
+One service on your device answers all your agents. It keeps saved memory apart from the
+index. Saved memory is the original, and the index is built from it and from your files.
+When an agent searches, the service ranks memories and passages together, and says where
+each came from.
 
-Start with [how search works](search.md) to follow a question through the
-service or [how memory works](memory.md) to follow a decision through a
-correction.
-Continue with the deep dives on [storage](storage.md),
-[documents](documents.md), [discovery](discovery.md) and [chunking](chunking.md).
+The other architecture pages go into detail:
+
+- [How search works](search.md) follows a question.
+- [How memory works](memory.md) follows a decision to its correction.
+- [Documents and indexing](documents.md) follows a file into search, with
+  [How discovery chooses files](discovery.md) and [How chunking works](chunking.md).
+- [Storage and recovery](storage.md) covers encryption, backups and moving memories.
 
 **On this page:** [Running parts](#the-parts-of-a-running-installation) · [Agent to service](#from-your-agent-to-the-service) · [Scope](#scope-belongs-to-each-request) · [Service lifetime](#the-service-starts-on-demand-and-stops-when-idle) · [Updates](#an-update-never-pulls-a-runtime-from-under-a-process) · [Settings and packages](#settings-and-packages) · [Shared owners](#shared-owners)
 
@@ -24,12 +25,13 @@ Continue with the deep dives on [storage](storage.md),
   <img src="../../assets/diagrams/system-light.svg" alt="The parts of a running installation. Each agent app starts a relay, which speaks MCP over stdio to the app and reaches the service over loopback with pinned TLS; the command line reaches the service the same way, without a relay. One service per installation runs the tools, saved memory, indexing and search, starts on demand and stops 30 seconds after its last connection ends. Memory writes the encrypted saved-memory store, and the encrypted index holds a copy of saved memory beside the passages indexing takes from your files. Search reads the index. Search and indexing use the model workers, one for GPU sessions and one for CPU sessions, and indexing sends PDF, Word, PowerPoint and HTML files to a sandboxed decoder with time and memory limits; both are child processes of the service." width="911">
 </picture>
 
-- **Agent apps and the relay.** Each agent app starts its own relay when it
-  opens its MCP connection. The relay speaks MCP over stdio to the app and
-  forwards each request to the service. It is a small Rust program kept outside
-  the versioned runtime, so it stays connected while an update replaces the
-  service. A Python helper installed beside it finds Daecore's folder and starts
-  the service when needed; it never reads the app's requests.
+- **Agent apps and the relay.** The *relay* is the small program that connects an
+  agent app. On Windows, Task Manager shows it as Daecore Agent Connection. Each app
+  starts its own relay, which speaks MCP with the app over standard input and output (stdio)
+  and passes each request on to the service. It is written in Rust and kept outside
+  the runtime, so it stays connected while an update replaces the service. A Python
+  helper installed beside it finds Daecore's folder and starts the service when
+  needed; it never reads the app's requests.
 - **The connection.** The relay reaches the service on the loopback address
   over TLS 1.3, pinned to the certificate the running service published. Each
   request carries a single-use ticket derived from a secret that the service
@@ -46,142 +48,122 @@ Continue with the deep dives on [storage](storage.md),
   model library ends a worker and not the service. Search, indexing and the
   publication of saved memory all use them. When the CPU runs every model, the
   service stops that worker after 30 minutes without use, and the next use
-  starts it again. Indexing sends PDF, Word,
-  PowerPoint and HTML files to a decoder, a child process that the operating
-  system confines: it reads only its own program files and, on Windows, what
-  the system grants to every app; it cannot write files, reach the network or
-  start a process; and it has a time limit for each document and a 512 MiB
-  memory limit. Every change tests this confinement on Windows, Linux and
-  macOS.
+  starts it again. Indexing sends PDF, Word, PowerPoint and HTML files to a
+  *decoder*, which Task Manager on Windows shows as Daecore Document Reader. The
+  operating system confines it in a sandbox. It can read only its own program files and, on
+  Windows, what the system lets every app read. It can't write files, reach the
+  network or start a process, and it has a time limit for each document and a
+  512 MiB memory limit. Every change to Daecore tests this sandbox on Windows, Linux
+  and macOS.
 - **The stores.** Saved memory lives in one encrypted store and is the source
   of truth for what agents saved. The index is encrypted too. It holds passages
   from your files and a searchable copy of saved memory, and it can be rebuilt;
   saved memory cannot. [Storage and recovery](storage.md#which-files-own-the-data)
   covers both.
 
-On Linux and macOS the decoder confines itself each time it starts. On Windows
-it runs in an app container that stays on the device, and Daecore lets that
-container open a private copy of the decoder and the Python it runs on. The
-service repairs these in the background, and sets them up again if someone
-deleted, moved or restored Daecore's folder by hand.
+On Linux and macOS the decoder sets its sandbox up each time it starts. On Windows
+the sandbox is an app container that stays on the device. It may open only a private
+copy of the decoder and the Python it runs on. The service repairs these in the
+background, and sets them up again if someone deleted, moved or restored Daecore's
+folder by hand.
 
-Setup and update check the decoder's sandbox, and the service checks it again on
-the running system. While a protection cannot be confirmed, Daecore decodes
-nothing: passages read earlier stay searchable, new or changed documents wait,
-and Doctor reports the cause.
-The command line and the service apply the same checks, and the installation
-keeps the selected runtime pinned while its decoder is in use.
+Setup and update check the sandbox, and the service checks it again while it runs.
+If Daecore can't confirm a protection, it decodes nothing: passages read earlier stay
+searchable, new or changed documents wait, and Doctor reports the cause. The command
+line makes the same checks.
 
 ## From your agent to the service
 
-The relay stands between the agent app's MCP stream and the service. It
-discovers the service's tools, forwards each request and stamps it with the
-folder the relay was started in, which is how a request selects its workspace.
-It loads none of the compiled search and model libraries, which is what lets it
-survive an update to the managed runtime. The service owns the tools and
-everything they use; the relay keeps no memory store or search pipeline of its
-own.
+The relay asks the service which tools it has, and passes each request on. It adds the
+folder it was started in, and from that folder the service knows the workspace. The
+relay holds no memory and runs no search. It also loads none of the search and model
+libraries, so an update can replace those while it stays connected.
 
-When the service starts, it registers the public tools from one fixed
-description of what agents may do, then checks them against the published
-inventory, so the tools an agent sees always match the implementation. Each tool
-validates its arguments and calls the shared read or memory services; internal
-helpers never become tools. The generated [MCP reference](../reference/mcp-tools.md)
-lists every argument and reply, and the [CLI reference](../reference/cli.md)
-gives command syntax.
+When the service starts, it sets up its tools from one fixed description of what agents
+may do, and compares them with the published list. So the tools an agent sees always match
+what the service can do. Each tool checks its arguments before it reads or changes
+anything. The [MCP reference](../reference/mcp-tools.md) lists every tool with its
+arguments, and the [CLI reference](../reference/cli.md) lists the commands.
 
 ## Scope belongs to each request
 
-By default, the folder a request comes from selects the deepest registered
-workspace that contains it. A request can name workspaces explicitly to widen a
-document search. There is no service-wide "current workspace" borrowed from
-whichever agent app connected first, so two apps can share the service while
-keeping their document scopes separate.
+The *scope* of a request is the set of documents it searches. By default, the folder that
+the request comes from decides: Daecore picks the workspace that contains it, or the
+innermost one when a workspace lies inside another. A request can also name workspaces.
+The service itself has no "current workspace", so two apps can use it at once, each with
+the documents of its own project.
 
-- If no usable workspace can be resolved, document search is left out with a
-  notice rather than silently widened.
-- A readable, empty workspace registry is a normal memory-only setup: it selects
-  no documents and needs no such notice.
+- If Daecore can't tell the workspace, it searches no documents, and the reply says so. It
+  never widens the search silently.
+- If you haven't added any workspace, there are no documents to search, and the reply
+  needs no such notice.
 
-Saved memory is installation-wide. The workspace a memory was saved from is
-attribution, not a visibility boundary or a ranking boost. Imported memory also
-passes source-consent checks, and retired or otherwise ineligible records are
-excluded before search selects anything. A reusable decision therefore travels
-across workspaces, without every document in every workspace joining every
-query.
+Saved memory belongs to the whole installation. A memory names the workspace it was saved
+from, but that neither hides it in other projects nor ranks it higher. Agent memory is
+searched only while its source is connected, and retired memories are left out before the
+search chooses anything. So every project can find a decision, and the documents of other
+projects stay out of the way.
 
 ## The service starts on demand and stops when idle
 
-One serving context owns the searcher, the model resources, the memory store,
-the file watchers and the background work that publishes saved memory to the
-index. Resources can load on first use or warm up before a request arrives.
-While a required search part is still loading, a request can get a retryable
-warm-up reply; when only the reranker is unavailable, search can use its
-[documented fallback](search.md#rerank-when-the-selected-profile-supports-it).
-A service that accepts connections is therefore not, on its own, proof that
-every read is ready.
+The service loads its parts, such as the models, when they are first needed or shortly
+before. While a part that a search needs is still loading, the reply can say so and ask
+the agent to try again. If only the reranker is missing, the search uses its
+[fallback](search.md#when-a-model-is-loading-or-fails). So a service that accepts a
+connection isn't always ready for every request.
 
-The service stays up while an authenticated connection is open or accepted work
-is running. Once the last connection ends and its work finishes, an idle grace
-period lets it stop; `[daemon] keep_running` keeps a service started on demand
-running instead. On a normal stop it ends the watchers, refuses new work, waits
-for accepted work to finish, then stops the publication worker and closes what
-it owns. A failure while closing is reported and kept for another attempt,
-never treated as a completed shutdown.
+The service runs while a connection is open or accepted work is unfinished. After that it
+waits a moment and stops, unless `[daemon] keep_running` is set. On a normal stop it stops
+following your files, takes no new work, finishes what it accepted and then closes
+everything. If closing fails, it reports that and tries again. It never counts as stopped
+before it is.
 
-When you sign out or restart the computer, the system may allow only a few
-seconds. The service then closes saved memory and exits without waiting for the
-rest.
+When you sign out or restart the device, the system may allow only a few seconds. The
+service then closes saved memory and exits without waiting for the rest.
 
-A start checks every row of saved memory. If the last stop closed it, and
-neither the file nor Daecore's version has changed since, reads begin at once
-and the check runs beside them. Saves wait for the check to finish. After a
-crash, a stop that ran out of time or any change to the file, the check comes
-first.
+Each start checks all of saved memory. If the last stop closed it properly, and neither
+the file nor the version of Daecore has changed since, searches work at once and the check
+runs beside them. Saves wait until it ends. After a crash, a stop that ran out of time or
+any change to the file, the check comes first.
 
 ## An update never pulls a runtime from under a process
 
-An update installs a new managed runtime beside the running one. The `daecore`
-command, the relay's helper and the application share one standard-library
-module that enrolls each new runtime before its first process starts and tracks
-which processes use it.
-Every managed process holds the runtime it started from until it exits, and a
-launcher passes that hold to its child before Python starts, so the child is
-never unprotected. Cleanup retires an old runtime only after those processes
-have ended and no recovery record still refers to it. The copies in the command
-and the helper are generated from the same module.
+A *runtime* is an installed version of Daecore, with its own Python and packages. An
+update installs the new runtime beside the one in use. Each process marks the runtime
+it started from as in use, until it ends. A program that starts another one passes this
+mark on before Python starts, so there is no moment without it. Daecore deletes an old
+runtime only when no process uses it and no recovery needs it.
+
+One small module keeps these marks for the `daecore` command, the relay's helper and the
+application. The copies in the command and the helper are generated from it.
 
 ## Settings and packages
 
-The installation settings file controls the service and each workspace's source
-rules; the workspace registry records where the workspaces are. The running
-service uses its resolved configuration, not the folder that happened to start
-it.
+The settings file, `daecore.toml`, controls the service and which files each workspace
+includes. A second file, `workspaces.toml`, lists where the workspaces are. The service
+always uses these two, whichever folder it was started from.
 
-- Ordinary reads can use a validated copy of the last accepted settings when an
-  edited file is invalid.
-- Operations that must check the active file exactly, such as update, refuse an
-  invalid file instead.
-- A damaged or missing workspace registry is read from its last good copy, and
-  the running service puts it back by itself.
-- With no usable configuration, the error is reported rather than replacing your
-  established settings with defaults.
+- While an edited settings file is invalid, searches use the last valid copy.
+- Work that needs the exact file, such as an update, refuses an invalid one.
+- If the list of workspaces is damaged or missing, Daecore reads its last good copy, and
+  the running service puts the file back by itself.
+- If there are no usable settings at all, Daecore reports an error. It never replaces your
+  settings with defaults.
 
 [Settings](../configuring.md) lists every setting and when it takes effect.
 
-The Python application package owns the command line, the MCP application and
-the coordination of search and memory work. Its matching `daecore-core` package
-supplies the compiled storage and retrieval components and starts the decoder
-inside the operating system's sandbox. The relay stays free of both. Within the
-application, a saved memory record and its history are kept apart from the
-search entry published from them: a save can finish before it is searchable,
-and a check against the current record stops a stale search entry from bringing
-back a retired memory.
+Daecore comes in two packages. The Python package `daecore` holds the command line and the
+service. The compiled package `daecore-core`, in the matching version, holds the storage
+and the search, and starts the decoder in its sandbox. The relay uses neither.
+
+A saved memory and its entry in the index are two different things. A save can finish
+before a search finds the memory. And when a search finds an entry, Daecore compares it
+with the saved memory, so an old entry can't bring back a retired one.
 
 ## Shared owners
 
-A few small modules each own one rule that several parts share, so a change to
-that rule lands in one place:
+This section is for people who read the code. A few small modules each own one rule that
+several parts share, so a change to that rule lands in one place:
 
 | Owner | What it owns |
 |---|---|
@@ -192,7 +174,7 @@ that rule lands in one place:
 | `server/reads` | One compiler that turns a written request into the selection, order, grouping and optional parts of a list or a count, for agents and for programs such as memory health alike. |
 | `stage_timings` | Content-free stage times for a tool call or a file update. |
 | `evidence_dates` | The vocabulary and calendar display of evidence dates. It reads no stored state. |
-| `disk_capacity` | Free-space readings grouped by volume. Each operation sets its own requirement, margin and response to missing information. |
+| `disk_capacity` | Free-space readings grouped by volume. Each operation decides how much it needs, its margin, and what it does when information is missing. |
 | `artifact_cleanup` | Scheduled and low-space cleanup, model downloads included. |
 
 **Stage times.** A tool call records how long it waited for a worker, a reader
@@ -224,8 +206,12 @@ instead. Backups, index publication and update rollback copies each check
 their own extra space before copying, and existing recovery material stays
 protected.
 
-For setup and daily use, follow [Quickstart](../quickstart.md) and
-[Everyday use](../usage.md). [Environment variables](../reference/environment.md)
-describes supported environment settings, and
-[troubleshooting](../troubleshooting.md) explains what to check when connection,
-readiness or publication fails.
+## Related pages
+
+- [How Daecore works](../how-daecore-works.md): the basic ideas and the words.
+- [Quickstart](../quickstart.md) and [Everyday use](../usage.md): setup, and daily work.
+- [Files and folders](../reference/files.md): each file that Daecore keeps.
+- [Environment variables](../reference/environment.md): settings for one run or for
+  troubleshooting.
+- [Troubleshooting](../troubleshooting.md): what to check when a connection, a start or an
+  update fails.

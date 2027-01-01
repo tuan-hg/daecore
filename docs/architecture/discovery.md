@@ -1,20 +1,20 @@
 # How discovery chooses files
 
-Discovery decides which undeclared files in a workspace are read for the
-searchable index. It decides from each file's name, place and size without
-opening it, so the same rules give the same answer on every scan and no model
-runs before [chunking](chunking.md). Once a file is read, one narrow rule leaves
-out a file made almost entirely of unreadable tokens. Anything else its content
-suggests, such as a copy of another file, is offered to you for review and never
-applied on a guess. The limitation follows from that: an unwanted file in a
-supported format is indexed until an ignore rule names it.
+Discovery is how Daecore finds the files of a workspace by itself. This page explains
+which files it takes, which it leaves out, and how to see why.
 
-Discovery governs undeclared files only. A
-[declared source](documents.md#declared-sources-and-discovery-take-different-routes)
-is your explicit selection and answers to its own `files` lines, although
-filesystem safety boundaries still apply. [Settings](../configuring.md#workspace-sources-and-discovery)
-describes how to choose. [Documents and indexing](documents.md#the-path-of-one-file)
-follows a chosen file into the index.
+Discovery looks only at the name, the place and the size of a file, and doesn't open it. So
+the same rules give the same answer on every scan. Once a file is read, one narrow rule can
+still leave it out, when it is made almost entirely of unreadable tokens. If its content
+suggests anything else, such as a copy of another file, Daecore shows you the file for
+review and doesn't decide by itself. That has a price: a file you don't want, in a format
+Daecore reads, is indexed until an ignore rule names it.
+
+You can also choose files yourself with a
+[declared source](documents.md#declared-sources-and-discovery-take-different-routes). Its
+own `files` lines then decide, and discovery doesn't.
+[Settings](../configuring.md#workspace-sources-and-discovery) describes both, and
+[Documents and indexing](documents.md#the-path-of-one-file) follows a file into the index.
 
 **On this page:** [Eligible files](#what-makes-a-file-eligible) · [After a read](#after-an-eligible-file-is-read) · [Unreadable files](#files-made-of-unreadable-tokens) · [Review](#files-the-review-suggests) · [Read a decision](#read-a-decision)
 
@@ -35,34 +35,36 @@ A file is taken when all of these hold:
 Discovery treats every eligible folder alike, so a file under a documentation
 folder gets no special route.
 
-Structured data such as CSV, JSON, JSONL and NDJSON needs a declared source, and
-so do plain `.txt` files, logs and HTML. A reader that can read a format does
-not make its files eligible: sweeping them up would index copied corpora, run
-logs, generated sites and datasets. [Document formats](../reference/document-formats.md)
-lists what each reader extracts.
+Record files, such as CSV, JSON, JSONL and NDJSON, need a declared source, and so do plain
+`.txt` files, logs and HTML. Daecore can read these formats, but taking every such file
+would fill the index with logs, datasets, generated sites and copied text.
+[Document formats](../reference/document-formats.md) lists what is read from each.
 
 ## After an eligible file is read
 
-The file ledger, one record per eligible file in the index, records what
-happened:
+The index keeps one entry for each eligible file, which says what happened:
 
-- A file with searchable passages is indexed.
-- A property of the file itself, such as a PDF with no text layer or a file over
-  a size limit, leaves it out with the reader's reason.
-- A temporary failure, such as a file changing during the read, records an
-  attempt and a time to try again, and the file keeps its last good passages.
+- **Indexed:** the file has passages that a search can find.
+- **Left out:** the reason lies in the file itself, such as a PDF with no text layer or a
+  file over a size limit.
+- **Tried again later:** the reason will pass, such as a file that changed while it was
+  read. Its last good passages stay.
 
 [Documents and indexing](documents.md#a-failure-costs-only-what-it-belongs-to)
 lists every kind of failure and what it costs.
 
 ## Files made of unreadable tokens
 
-Discovery leaves out a text document when it has at least five non-empty lines
-and at least 95 percent of them consist of at least 60 percent unreadable
-tokens by character count. These tokens include long hexadecimal runs, UUIDs,
-long base64-like runs, memory addresses and terminal escape codes. Table rows
-count toward the total and are always treated as readable, and so is a line
-that also holds three or more words, such as a checksum with a short note.
+Some files hold almost no words, such as a list of checksums. Discovery leaves out a text
+document when both of these hold:
+
+- it has at least five lines that are not empty;
+- in at least 95 percent of them, unreadable tokens make up 60 percent or more of the
+  characters.
+
+Unreadable tokens are long hexadecimal numbers, UUIDs, long base64-like text, memory
+addresses and terminal escape codes. A table row always counts as readable, and so does a
+line with three or more words, such as a checksum with a short note.
 
 Declared sources, PDF, Word, PowerPoint and HTML documents, and files a `!` line
 in your own `daecore.toml` patterns names, are never left out this way. For a
@@ -71,14 +73,12 @@ it back.
 
 ## Files the review suggests
 
-When a file is indexed, Daecore stores evidence beside its passages, at no model
-cost: the original file's SHA-256, the fingerprint of each reader unit in source
-order after whitespace normalization, and measurements of its lines. A refresh
-that keeps a file's passages keeps this evidence with them.
-`daecore sources --review` reads it and lists the files you may want to leave
-out. It never leaves one out itself.
+`daecore sources --review` lists files you may want to leave out. It never leaves one out
+itself. The suggestions come from measurements that Daecore stores when it indexes a file,
+without a model: a fingerprint of the file, one of each *unit*, such as a paragraph or a
+table row, and figures about its lines.
 
-| Suggestion | When a file is flagged |
+| Suggestion | When Daecore suggests a file |
 |---|---|
 | Copy | Its content equals another file's, or at least 90 percent of its units are in one other file |
 | Older version | At least 60 percent of its units are in a file changed later |
@@ -88,23 +88,20 @@ out. It never leaves one out itself.
 
 - **Older versions.** When the two filenames match apart from their version
   numbers, those numbers must also agree with the date order.
-- **Words and sentences.** The word count treats each letter of an unspaced
-  script as a word. Table rows, including CSV headers and multiline cells, are
-  exempt from the sentence and line-pattern checks.
-- **Copies.** Exact file copies form groups of any size. A unit in more than 32
-  files cannot nominate a pair for comparison, but it still counts when another
-  unit nominates the pair. A file made mostly of such common units is listed as
-  not fully compared.
+- **Words and sentences.** In a script without spaces between words, each character counts
+  as a word. Table rows, with CSV headers and cells of several lines, are left out of the
+  checks for sentences and line patterns.
+- **Copies.** Exact copies form groups of any size. A unit in more than 32
+  files cannot nominate a pair of files for comparison, because such text is too common. It
+  still counts when another unit nominates the pair. A file made mostly of common units is
+  listed as not fully compared.
 
-Each flagged file comes with its evidence, whether a memory cites it and whether
-anything links to it. A discovered file also gets a suggested ignore line that
-follows the workspace's current rules: a folder line only where every eligible
-file it would exclude is flagged and none is cited, otherwise the file's own
-line. A cited file gets no line, and a declared file names its declaration
-instead, because ignore rules do not apply to it. `daecore sources --test-ignore`
-shows what candidate lines would exclude or bring back, against the same file
-paths a build records, and works on a registered workspace before its index is
-serving.
+Each suggestion shows its reason, whether a memory cites the file and whether anything
+links to it. It also shows the ignore line that would leave the file out. That is a line
+for the whole folder only if every file it would leave out is suggested and none is cited.
+A cited file gets no line. For a declared file, the list names its declaration, because
+ignore rules don't apply to it. `daecore sources --test-ignore` shows what a line would
+leave out or bring back before you save it.
 
 You can act on the list in three ways:
 
@@ -112,7 +109,7 @@ You can act on the list in three ways:
   anything is indexed. Choose `s` to save the shown lines in the new workspace's
   settings and index the rest, `y` to index everything, or `n` to change
   nothing.
-- **With your agent.** Daecore counts each workspace's flagged files in the
+- **With your agent.** Daecore counts the suggested files of each workspace in the
   background. When the count is new or has grown, the agent's `health` tool
   marks the workspace with `offer_cleanup`, and the agent offers once to review
   the files with you. It proposes lines, tests them, and writes them only after
@@ -120,34 +117,31 @@ You can act on the list in three ways:
 - **By hand.** Save a line with `daecore sources --ignore`, or paste the
   printed block into `daecore.toml`.
 
-`daecore status` shows the flagged count beside each workspace's out-of-date,
-not-indexed-yet and left-out files. `health` lists a workspace only when one of
-those counts is not zero, and shows its flagged count only beside the cleanup
-offer. With the service stopped,
-status counts from the local index within its read deadline. A count that could
-not be measured shows as unknown, never as zero.
+`daecore status` shows the number of suggested files beside each workspace's out-of-date,
+not-indexed-yet and left-out files. `health` lists a workspace only when one of those
+counts is not zero, and shows the number of suggestions only beside the offer to clean up.
+A count that could not be measured shows as unknown, never as zero.
 
-Search treats exact copies on its own. Recall returns identical text once and
-shows up to three other files containing it as `also_in`. Its count covers every
-distinct eligible workspace and path, apart from the file shown, and each
-continuation page checks those locations again against the serving workspaces
-and the original date filter.
+A search needs no cleanup to handle exact copies. It returns the same text once, and
+`also_in` names up to three other files that hold it.
 
 ## Read a decision
 
-`daecore sources --path <file>` first says whether a source takes the file now,
-decided from its name and the rules without reading it. Given a folder, it names
-the rule that excludes it, and it answers for a workspace waiting for its first
-build as well. If the ledger holds a row, the command also shows the recorded
-state, reason and passage count. For example, an indexed file has searchable
-passages, and a file left out after reading has the reader's reason. Ignore
-rules can explain the live decision even for a file that has never had a ledger
-row.
+To see why a file is in the index or not, run `daecore sources --path <file>`. It answers
+two questions:
 
-To index a file discovery leaves out, declare it as a source; to drop a kept
-one, add an [ignore rule](../configuring.md#ignore-policy).
-[`daecore sources`](../reference/cli.md#daecore-sources) lists the options, and
-[Adding project documents](../project-documents.md#see-what-is-indexed) shows the
-command in use.
+1. **Would Daecore take the file now?** It decides from the name and the rules, without
+   reading the file, and names the rule that leaves it out. You can also ask about a
+   folder.
+2. **What happened when it was read?** If the index has an entry for the file, you see its
+   state, the reason and the number of its passages.
 
-[Documentation index](../README.md) · [Documents and indexing](documents.md)
+To index a file that discovery leaves out, [declare it](../project-documents.md#add-files-daecore-does-not-find-by-itself).
+To leave out one that it takes, add an [ignore rule](../configuring.md#ignore-rules).
+
+## Related pages
+
+- [Adding project documents](../project-documents.md): the commands, step by step.
+- [Documents and indexing](documents.md): what happens to a file after it is chosen.
+- [Document formats](../reference/document-formats.md): which formats discovery takes.
+- [`daecore sources`](../reference/cli.md#daecore-sources): every option of the command.

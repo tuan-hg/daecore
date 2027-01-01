@@ -34,8 +34,8 @@ need to know which one holds the answer. The reply says which passages are docum
 and which are memories.
 
 **Documents come from one workspace by default.** Daecore takes the folder the agent
-works in and picks the deepest registered workspace that contains it. A request can
-name other workspaces, or search all enabled ones.
+works in and picks the workspace that contains it, or the innermost one when a workspace
+lies inside another. A request can name other workspaces, or search all enabled ones.
 
 **Memories come from everywhere.** A memory records the workspace it was saved in, but
 every project can find it.
@@ -47,22 +47,24 @@ and still searches memory. The reply says so and names the workspaces the reques
 could choose. So when a passage is missing, check the reply's workspace and notices
 before you change the question.
 
-- With no workspace registered at all, memory is all there is to search, and the
-  reply has nothing to report.
+- If you haven't added any workspace, memory is all there is to search, and the reply
+  has nothing to report.
 - A workspace name that is unknown or ambiguous is refused.
 
-[Settings](../configuring.md) covers how to register workspaces and choose sources.
+[Adding project documents](../project-documents.md) covers how to add a workspace and
+choose its files.
 
 ### Git worktrees
 
-A linked Git worktree that you haven't registered can use the index of its main
-checkout. Daecore first checks three things: the worktree points to that checkout, the
-checkout points back to the same worktree, and the checkout is registered at its root,
-enabled and available. A clone with the same remote, or a copied `.git` file, doesn't pass.
+A linked Git worktree that you haven't added can use the index of its main checkout.
+Daecore first checks three things: the worktree points to that checkout, the checkout
+points back to the same worktree, and the root of the checkout is a workspace that is
+enabled and available. A clone with the same remote, or a copied `.git` file, doesn't
+pass.
 
 - A verified worktree inside another project still uses its own main checkout, unless
   the workspace around it is disabled or unavailable.
-- A worktree that you register yourself gets its own index entries.
+- A worktree that you add as a workspace gets its own index entries.
 - Using the main checkout's index changes nothing about which files are discovered,
   watched or indexed.
 
@@ -104,8 +106,8 @@ into one list.
 Documents and memories share the list. Neither has places reserved for it.
 
 **Only eligible evidence can enter.** Before the list is cut to size, Daecore checks each
-memory against the saved record. It leaves out a retired memory, an imported one whose
-source is no longer connected, one that is held out of search for the moment, and any
+memory against the saved record. It leaves out a retired memory, agent memory whose
+source is no longer connected, a damaged memory that is held out of search, and any
 whose text no longer matches its record. That way an ineligible memory never takes
 the place of an eligible passage.
 
@@ -203,7 +205,8 @@ fit. It scores documents and memories in one pass, so both compete for the same 
 It changes only their order.
 
 If the reranker can't score the candidates, the reply keeps the fusion order and
-says why. You can also turn reranking off in the settings. The reply
+says why. You can also turn reranking off with the environment variable
+[`DAECORE_RERANK_MODE`](../reference/environment.md#troubleshooting). The reply
 distinguishes that choice from a failure.
 
 ### When the device is slow
@@ -393,7 +396,7 @@ Each result says what kind of evidence it is, through the start of its ID:
 | ID starts with | It is |
 |---|---|
 | `mem_` | A saved memory |
-| `imp_` | A passage of an agent's own memory, synced from its files |
+| `imp_` | Agent memory: a section of the notes that Claude Code or Codex keeps for itself |
 | `corp_` | A passage of a document |
 
 `id_prefix` limits a search to some of these kinds, before anything is ranked.
@@ -435,7 +438,7 @@ question holds a file path, the listing shows the memories that name that file i
 |---|---|
 | The reranker | Results in fusion order, marked unconfirmed |
 | The memory store | Documents only. The reply says that memory could not be searched |
-| The search index | An error, and no results |
+| The index | An error, and no results |
 | The index and memory keep changing during the read, or too many searches run at once | An error that you can retry |
 
 The last case exists because search reads index and memory at one matching moment. It
@@ -474,8 +477,8 @@ and, when present, `replaced_by`. The
 
 **Pages.** A page can be short or empty while more remains, because each read does a
 limited amount of checking and some records may be unreadable. To get everything, follow
-the returned cursor with the same options. If a cursor is refused as stale, start the
-listing again.
+the returned cursor with the same options. If a cursor is refused, start the listing
+again.
 
 **Nothing found.** Unlike recall, a complete listing can show that words are missing. Its
 reply then says that none of the records it searched contains them, and what to try next.
@@ -489,7 +492,7 @@ Each record has a `recorded_at` date, and `time_basis` says where it comes from:
 | Record | Date |
 |---|---|
 | Saved memory | When it was saved |
-| Synced agent memory | When its section was written (`source_written`) |
+| Agent memory | When its section was written (`source_written`) |
 | Document passage | The document's own date |
 | A passage without one | `first_indexed`. It sorts last in both directions and falls outside date filters |
 
@@ -533,4 +536,11 @@ there never was a policy.
 
 Exact reads don't change the numbers behind [recall returns](memory.md#recall-returns).
 
-[Documentation index](../README.md) · [How memory works](memory.md)
+## Related pages
+
+- [How memory works](memory.md): how memories are saved, corrected and reviewed.
+- [Documents and indexing](documents.md): how files become passages.
+- [Tool replies](../reference/mcp-results.md): how agents read each part of a reply.
+- [Limitations](../limitations.md#search-and-models): what a search can miss.
+- [Results look wrong or incomplete](../troubleshooting.md#results-look-wrong-or-incomplete):
+  what to check first.

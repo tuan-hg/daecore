@@ -4,7 +4,8 @@ This page follows a file from your folder into search. Daecore finds the file, r
 into a document, cuts the document into passages and makes them searchable. If a step
 fails, search usually keeps the file's last good text and tries again later.
 
-For everyday commands, see [Everyday use](../usage.md).
+For the commands, see [Everyday use](../usage.md) and
+[Adding project documents](../project-documents.md).
 [How discovery chooses files](discovery.md) covers which files are taken.
 
 **On this page:** [The path](#the-path-of-one-file) · [Sources](#declared-sources-and-discovery-take-different-routes) · [Reading](#the-build-reads-each-file-once) · [Failures](#a-failure-costs-only-what-it-belongs-to) · [File states](#each-file-has-one-state) · [Passages and documents](#sections-and-passages-have-different-jobs) · [Links and citations](#written-links-are-evidence-not-filesystem-instructions) · [Staying current](#following-one-edited-guide)
@@ -43,16 +44,16 @@ carries it. So two workspaces can each have a `README.md` without overwriting ea
 other, and an update touches only its own workspace. After you remove or move a
 workspace, a late notice about one of its files can't bring the old one back.
 
-Workspaces limit documents only. Saved memories and connected agent memory belong to the
+A workspace limits only documents. Saved memory and connected agent memory belong to the
 whole installation, even when they record where they came from.
 
 Three things decide what is read:
 
 | What | Decides |
 |---|---|
-| The registry | Where a workspace is |
+| The list of workspaces | Where a workspace is |
 | The [settings](../configuring.md#workspace-sources-and-discovery) | Which files to read there |
-| Your consent | Which agent memory is read. Registering a workspace gives it only for Claude Code's memory of that project |
+| Your consent | Which agent memory is read. Adding a workspace gives it only for Claude Code's memory of that project |
 
 ## Declared sources and discovery take different routes
 
@@ -290,8 +291,8 @@ The command line prints the same text whole. For a record file, which has no hea
 ID reads all its record text in order, a blank line apart, as `browse` shows it with
 `full_text`.
 
-This is always the indexed text, not the live file. The workspace must be available, and
-your consent for imported memory must still hold.
+This is always the indexed text, not the live file. The workspace must be available, or,
+for agent memory, its source still connected.
 
 ## Written links are evidence, not filesystem instructions
 
@@ -324,7 +325,7 @@ fingerprints of the file and the cited part. Later edits don't rewrite it.
 
 ### Making a citation
 
-A citation of a document, a passage or an imported memory must quote the words its claim
+A citation of a document, a passage or agent memory must quote the words its claim
 rests on. Without a quote it is refused, because a citation of a whole file would be
 flagged by any edit. There are two exceptions:
 
@@ -353,8 +354,8 @@ agent picks the place its claim rests on.
   folder, Daecore can still find a text file by its name, because the quote proves which
   file is meant. That doesn't work for a record file cited without a quote.
 - `explore_link` finds a document by filename before you cite it.
-- From a Git worktree that isn't registered, cite the document by its ID or by its
-  absolute path in a registered checkout, because two branches can say different things
+- From a Git worktree that you haven't added, cite the document by its ID or by its
+  absolute path in a checkout that you added, because two branches can say different things
   under the same heading. A relative path there refuses the whole write, even a new memory.
 
 ### What the status means
@@ -424,11 +425,11 @@ about a second, and the remaining citations wait for a later one.
 
 ## Following one edited guide
 
-Suppose you edit the publishing guide of a registered static-site project:
+Suppose you added a static-site project, and now edit its publishing guide:
 
 1. The [watcher](https://github.com/tuan-hg/daecore/blob/main/src/daecore/server/watch/intake.py)
    gets the notice, finds the workspace and queues the file. Before the work starts, it
-   checks that the workspace is still registered, enabled and available.
+   checks that the workspace still exists, and is enabled and available.
 2. Daecore judges the file by the rules the index was built with. After you change the
    rules, the file waits until the new ones are applied.
 3. The [update](https://github.com/tuan-hg/daecore/blob/main/src/daecore/server/watch/corpus_mutation.py)
@@ -508,8 +509,11 @@ Every indexed document counts as current. To keep one out of search, ignore it. 
 agent follows links from a decoded document, each item carries its `source_document`
 details and its state.
 
-To write documents that search finds well, see
-[writing retrievable documents](../project-documents.md#writing-retrievable-documents). For
-how the index files are protected, continue with [storage and recovery](storage.md).
+## Related pages
 
-[Documentation index](../README.md) · [How discovery chooses files](discovery.md)
+- [How discovery chooses files](discovery.md): which files Daecore takes by itself.
+- [How chunking works](chunking.md): how a document becomes passages.
+- [Document formats](../reference/document-formats.md): what is read from each format.
+- [Write documents that search finds](../project-documents.md#write-documents-that-search-finds):
+  headings, reasons and dates.
+- [Storage and recovery](storage.md): how the index files are protected.
