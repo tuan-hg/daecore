@@ -18,7 +18,7 @@ You can try this before adding any project documents.
 Automatic setup times search ranking on the CPU and an eligible GPU. It can
 switch to CUDA on NVIDIA GPUs, Vulkan on AMD and Intel GPUs, or Metal on Apple
 silicon when the GPU is clearly faster. Search also runs on the CPU.
-[Limitations](limitations.md#retrieval-and-models) explains what happens when a
+[Limitations](limitations.md#search-and-models) explains what happens when a
 search has too little time to rank every candidate.
 
 Search and its models run on your device. Connected agents receive what Daecore returns and handle it under their own settings and their provider's policies.

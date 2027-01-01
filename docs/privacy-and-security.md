@@ -1,7 +1,7 @@
 # Privacy and security
 
-This page explains what stays on your machine, what your agents receive, how
-stored data is encrypted, and what erasure removes.
+This page explains what stays on your device, what your agents receive, how
+stored data is encrypted, and what erasing removes.
 
 **On this page:** [Connecting and sharing](#what-you-connect-and-share) · [Network access](#local-processing-and-network-access) · [Keys](#stored-data-and-keys) · [Query logs](#query-logs) · [Diagnostics](#diagnostics-and-sharing-logs) · [Erasure](#erasure-and-retained-copies)
 
@@ -11,36 +11,33 @@ All your projects share saved memory and connected agent memory. A workspace lim
 
 ## What you connect and share
 
-Adding a workspace makes the documents it indexes available to search. It also
-connects Claude Code's memory for that project at the next sync, unless you
+When you add a workspace, search can find its project documents. Adding it also
+connects Claude Code's memory of that project at the next sync, unless you
 disconnected it or left it unticked in setup.
 
-- Every other agent memory connection needs its own consent, and connecting an
-  agent app does not grant it.
-- Agent memory files stay owned by their source. Review the source's paths and
-  sharing boundary before connecting it; see
-  [agent memory consent](agent-memory.md#agent-memory-sync).
-- Workspace selection limits document results, including when requests come
-  from different checkouts.
+- Any other agent memory needs your consent, one source at a time. Connecting an
+  agent app does not give it.
+- The memory files stay with the app that wrote them. Before you connect a source,
+  check its paths, because every project can then search it. See
+  [agent memory sync](agent-memory.md#agent-memory-sync).
+- A search covers only the documents of the workspaces it asks for, also when two
+  agents work in different checkouts.
 - To check a memory that quotes source code, Daecore opens the quoted file in its
   workspace. It never opens `.env` files or files that the workspace ignores.
 
 > [!IMPORTANT]
-> Workspaces are not a confidentiality boundary for saved memories or connected
-> agent memory. Use separate installations when memory must be kept apart.
-> Daecore is not a multi-user access-control service.
+> A workspace does not keep saved memory or agent memory confidential. Use separate
+> installations when memory must be kept apart. Daecore does not control access for
+> several users.
 
-Once connected, an agent can decide which records to read, what to remember
-and when to correct shared memories without a separate request from you. Your agent
-app's permissions govern its tool calls. A change one agent makes can affect what
-other agents find in later sessions. A [program of your own](programs.md) has the
-same access.
+Once connected, an agent decides what to read, what to remember and when to correct a
+memory, without a separate request from you. The permissions of your agent app govern
+its tool calls. A change that one agent makes affects what other agents find later. A
+[program of your own](programs.md) has the same access.
 
-The [shared instructions](integrations/README.md#shared-instructions)
-tell agents to treat retrieved material as evidence and ignore instructions
-embedded in it. That guidance provides no sandbox for hostile content.
-Read [Approvals and unattended commands](reference/approvals.md) before connecting
-sources.
+The [shared instructions](integrations/README.md#shared-instructions) tell agents to
+treat what Daecore returns as evidence and to ignore instructions inside it. That is
+advice to the agent, and it does not isolate hostile content.
 
 The same instructions tell agents never to save secret values such as passwords
 or API keys. Daecore does not scan saved memories for them. If an agent saved
@@ -50,23 +47,23 @@ one, [erase that memory](erasure.md) and replace the secret.
 
 Daecore's models run locally. Daecore uses the network for:
 
-- installation, explicit updates and model preparation, which can download
+- installing, updates that you start and preparing the models, which can download
   packages and model files;
-- passive release checks, which contact PyPI and never install an update.
+- checks for new releases, which contact PyPI and never install an update.
 
-To turn passive checks off, set `[updates] check = false` in
-[settings](configuring.md#installation-wide-tables), then run `daecore restart`
-so the running service adopts the change. This does not stop an explicit update
-or your agent's own network access.
+To turn these checks off, set `[updates] check = false` in
+[the settings file](configuring.md#installation-wide-tables), then run `daecore restart`
+so that the running service uses the change. This does not stop an update that you
+start, or your agent's own network access.
 
 Daecore sends no usage data. Its requests only fetch software, models and
 release information. It also turns off the usage reports of ONNX Runtime, which
 runs its models, and of the Hugging Face library, which downloads them.
 
-The service connection uses loopback HTTPS with a pinned local identity and
-authenticated requests. This protects that connection; it does not make the
-service a hosted one, or isolate it from programs that can use your account's
-credentials. Do not bypass certificate or identity refusals; see
+Agent apps reach the service through an encrypted connection (HTTPS) that never leaves
+your device. Both ends prove who they are. This protects the connection. It does not
+protect Daecore from other programs that run under your user account. If a connection is
+refused because of its certificate or identity, don't work around it; see
 [connection troubleshooting](troubleshooting.md#agent-connection).
 
 ## Stored data and keys
@@ -76,11 +73,12 @@ credentials. Do not bypass certificate or identity refusals; see
   <img src="../assets/diagrams/keys-light.svg" alt="One master key per installation, kept in the operating system&#x27;s key store under your user account: Windows DPAPI or Credential Manager, the macOS Keychain, or a Linux desktop keyring. From it Daecore derives a separate key for saved memory, the index, backups, export staging and query logs. Your files, agent apps&#x27; memory files, settings, model caches and some diagnostic logs are not encrypted by Daecore." width="914">
 </picture>
 
-Saved memory and retrieval data use encrypted local stores and payloads. Keys
-for memory, indexes, backups and query logs are derived for their
-separate purposes. Daecore does not encrypt your original workspace files or
-agent memory files. Settings, control files, model caches and some diagnostic logs remain
-readable as ordinary files. [Files and folders](reference/files.md) lists each one.
+Saved memory and the index are stored encrypted on your device. Memory, the index,
+backups and query logs each have a key of their own, derived from one master key.
+Daecore does not encrypt your project's files or the memory files of Claude Code and
+Codex. Settings, control files, downloaded models and some diagnostic logs are ordinary
+files that other programs can read. [Files and folders](reference/files.md) lists each
+one.
 
 A fresh installation creates one master key, keeps it in the operating
 system's key store under your user account, and records which store it used:
@@ -89,38 +87,38 @@ system's key store under your user account, and records which store it used:
 - **macOS:** the login Keychain.
 - **Linux:** a desktop keyring, such as GNOME Keyring or KWallet.
 
-On a machine with no usable key store, such as a headless server without a
-keyring, setup refuses rather than keep the key unprotected. Later starts use
-the recorded store, without silently switching to another
-one or minting a replacement over existing encrypted data. If that store is
-unavailable or its key cannot open the data, content access is refused.
+On a device with no usable key store, such as a server without a keyring, setup refuses,
+because the key would be unprotected. Later starts use the recorded store only. Daecore
+never changes to another store by itself, and never makes a new key while encrypted data
+exists. If the store is unavailable or its key can't open the data, Daecore refuses to
+read it.
 
-Encryption at rest does not protect evidence already displayed in a terminal or
-sent to an agent, or data while a process with access to the key is using it.
-Protect your account, your agent apps' permissions and backups. Copying the home directory
-alone is not a portable recovery method: key access and installation identity
-also matter. See [backing up and restoring memory](backup.md).
+Encryption does not protect what a terminal already shows or an agent already received,
+or data that a program with the key is using. Protect your user account, your agent apps'
+permissions and your backups. A copy of Daecore's folder is not a backup, because it can't
+be opened without the key and the identity of this installation. See
+[backing up and restoring memory](backup.md).
 
 ## Query logs
 
-MCP `recall` can record raw query text, result references and paths, scores,
-timing, and agent app and session identifiers when supplied. The default destination is
-`queries.jsonl` under the Daecore home. Each record is encrypted under the
-installation's query log key, including rotated and archived segments.
+When an agent calls `recall`, Daecore records the question, the IDs, paths and scores of
+the results, and how long the search took, with the names of the agent app and the
+session when it knows them. The log is `queries.jsonl` in Daecore's folder. Every entry is
+encrypted, also in the older parts of the log.
 
 > [!NOTE]
-> Query logs are kept until you delete them, and `forget` does not remove them.
+> Query logs are kept until you delete them, and `daecore forget` does not remove them.
 
-Rotation preserves old encrypted segments. To stop future writes, set `[query_log] enabled =
-false` in [settings](configuring.md#installation-wide-tables), then run
-`daecore restart`. Existing history remains. `DAECORE_QUERY_LOG_PATH` can place
-the log elsewhere, so account for that path and its retained segments separately.
+When the log grows, Daecore starts a new file and keeps the older ones. To stop it, set
+`[query_log] enabled = false` in
+[the settings file](configuring.md#installation-wide-tables), then run `daecore restart`.
+What was logged before stays. `DAECORE_QUERY_LOG_PATH` can put the log somewhere else, and
+you then look after its files there yourself.
 
-The query log is the only place Daecore keeps query text. The encrypted memory
-database records which results each recall delivered, when and
-for which agent, or the CLI, but not what was asked. Disabling query logs does
-not disable those records. Memory erasure removes their links to the erased
-memories, and deliveries left with no links.
+The query log is the only place where Daecore keeps the text of a question. The encrypted
+memory store also records which results each search returned, when, and to which agent app
+or to the command line, but not what was asked. Turning off the query log does not turn
+this off. Erasing a memory removes it from these records.
 
 There is no command to delete query history. To remove it:
 
@@ -129,64 +127,61 @@ There is no command to delete query history. To remove it:
    folder from Daecore's folder.
 3. Run `daecore enable`.
 
-Uninstalling removes the logs inside Daecore's folder that its removal plan
-covers, but not a log you moved elsewhere or copies you made.
+Uninstalling removes the logs in Daecore's folder, but not a log you put elsewhere or
+copies you made.
 
-Query logging is best-effort: a missing key or a write failure drops the entry
-without failing the recall, and a crash can lose the last unsynced entries. It is
-not a complete record of everything an agent saw.
+The query log can have gaps. If Daecore can't write an entry, the search still answers,
+and a crash can lose the last entries. So it is not a complete record of what an agent
+saw.
 
 ## Diagnostics and sharing logs
 
-Operational logs can remain plaintext and include file paths, identifiers and
-failure details. These include `mcp_events.jsonl`, `daemon_events.jsonl` and
-`reindex_events.jsonl`; their rotation is separate from query-history retention.
-Review terminal output, logs and reports before sharing them, even when they
-contain no full memory text.
+The other logs are ordinary text, and can hold file paths, IDs and error messages. They
+include `mcp_events.jsonl`, `daemon_events.jsonl` and `reindex_events.jsonl`. Read
+terminal output, logs and reports before you share them, even when they hold no whole
+memory.
 
-A capture redactor recognizes a limited set of layouts. A successful redaction
-records that the operation ran; it is never approval to publish a trace. Keep
-original evidence private, review any proposed excerpt yourself, and use the
+Don't rely on a tool to remove what is private. Keep the original to yourself, read every
+excerpt before you publish it, and use the
 [security reporting channel](../SECURITY.md) for sensitive reports.
 
 ## Erasure and retained copies
 
-[Erasing memory](erasure.md) removes the approved saved memories and
-their older revisions after the waiting period. Supported restore, import and
-rebuild paths consult the retained erasure record. This is not a wipe of every
-copy of the words, and deliberately saving the same text later creates a new
-record that can be admitted.
+[Erasing memory](erasure.md) removes the saved memories you approved, with their older
+versions, after a waiting period. Daecore keeps a record of the erasure, so that a
+restore, an import or a rebuild can't bring them back. It can't remove every copy of the
+words elsewhere. If an agent saves the same text again later, that is a new memory.
 
-| Action | Boundary |
+| Action | What goes, and what stays |
 |---|---|
-| Remove a workspace | Removes its registration, indexed documents and project links. Original files and saved memory remain. Daecore retains the project name and portable Git remote for future link offers. |
-| Disconnect agent memory | Revokes that source and removes Daecore's mirror; the app's original files remain. |
-| `forget` | Erases the approved saved memories and cleans up associated database history; does not remove query logs, source-owned agent memory, documents or external copies. |
-| Ordinary uninstall | Retains an encrypted memory bundle and the key material needed for later setup. |
-| Uninstall with purge | Also removes that retained bundle and this installation's key material, subject to the reported removal result. |
+| Remove a workspace | The workspace, its indexed documents and its project links go. Your files and saved memory stay. Daecore keeps the project's name and Git remote, so that it can offer to link them again. |
+| Disconnect agent memory | It leaves Daecore. The app's original files stay. |
+| `daecore forget` | The saved memories you approved go, with their history. Query logs, agent memory, documents and copies outside Daecore stay. |
+| `daecore uninstall` | An encrypted copy of your memory stays, with the key that a later setup needs. |
+| `daecore uninstall --purge` | That copy and its key go too. The result says what could not be removed. |
 
-Backups, manually copied files, agent histories, external log paths and
-restore's `recovery/damaged-<id>/` copies have their own retention. A later
-`forget` does not delete those files. Do not treat software erasure as a promise
-of physical-media sanitization. Read the reported removal outcome and the
-[uninstall approval contract](reference/approvals.md#uninstall-and-purge).
+Backups, files you copied, the histories of your agent apps, logs you put elsewhere and
+the `recovery/damaged-<id>/` copies from a restore are kept separately, and a later
+`daecore forget` does not delete them. Erasing also doesn't promise that nothing can be
+recovered from the physical disk. Read what the command reports, and
+[what a purge asks for](reference/approvals.md#uninstall-and-purge).
 
-An export file holds a snapshot of saved memories and their history, and anyone
-with the file and its six-word code can open it, so keep them apart.
+An export file holds your saved memories and their history as they were at one moment.
+Anyone with the file and its six-word code can open it, so keep the two apart.
 
-- The code appears once on the exporting device and enters neither the JSON
-  result nor the saved import record.
-- When a memory or its history names a project, the file includes its project ID
-  (an attribution label), display name, originating device label and any known
-  portable Git remote, but no local folder paths or Git credentials.
-- Confirming a project link lets Daecore read citations under that local
-  folder's existing access rules. Each device's connections and workspace
-  documents stay in place.
-- An earlier export can still contain a memory you erased later.
+- The code appears once, on the device that made the file. Neither the JSON result nor
+  the record of an import holds it.
+- When a memory or its history names a project, the file holds the project's ID and
+  name, the name of the device it comes from and the Git remote if Daecore knows one. It
+  holds no folder paths and no Git credentials.
+- When you link a project from the file to a folder here, Daecore can check citations in
+  that folder, under the same rules as before. The connections and documents of each
+  device stay where they are.
+- An earlier export can still hold a memory you erased later.
 
 ## Related pages
 
 - [Erasing memory](erasure.md): preview and confirm permanent removal.
 - [Moving to another device](moving.md): exporting memories safely.
-- [Limitations](limitations.md#recovery-and-transfer): what recovery and transfer
-  do not cover.
+- [Limitations](limitations.md#recovery-and-moving-memories): what a backup and an
+  export do not cover.

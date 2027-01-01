@@ -1,115 +1,112 @@
 # Limitations
 
 This page lists what Daecore does not do and where its results need care.
-Daecore provides local memory and document search for one installation; it is
-not a hosted knowledge service, a multi-user permission system or a replacement
-for your source files.
+Daecore is a memory and a document search for one person on one device. It is not a
+hosted service, it has no permissions for several users, and it does not replace your
+files.
 
-**On this page:** [Retrieval and models](#retrieval-and-models) · [Documents](#documents-and-synchronization) · [Memory scope](#workspace-and-memory-scope) · [Recovery and transfer](#recovery-and-transfer) · [Operating conditions](#tested-systems-and-operating-conditions)
+**On this page:** [Search and models](#search-and-models) · [Documents](#documents-and-sync) · [Memory scope](#workspace-and-memory-scope) · [Recovery and moving](#recovery-and-moving-memories) · [Operating conditions](#tested-systems-and-operating-conditions)
 
-## Retrieval and models
+<a name="retrieval-and-models"></a>
 
-Retrieval can miss useful evidence or return irrelevant passages. Candidate
-selection, document structure and query context affect what a reranker can see.
-Read result notices and inspect source passages before relying on an answer;
-relevance scores do not establish that the content is true.
+## Search and models
 
-Search reads indexed passages, not your files. A passage can lag behind its
-file until sync reads the edit, so check the file itself when it matters that
-the text is current.
+A search can miss something useful, or return a passage that doesn't help. Read the
+notices in a reply, and look at the source before you rely on an answer. A relevance
+score says how well a passage fits the question, not whether it is true.
 
-Each release pins its models: you cannot swap in another embedding model or
-reranker. The models' development measurements do not establish quality on
-unrelated documents. Component scores and provider checks have the limits
-described on [the evaluation page](evaluation.md).
+Search reads indexed passages, not your files. A passage can be older than its file
+until sync reads the edit, so check the file itself when it matters that the text is
+current.
+
+Each release comes with its own models, and you can't use another embedding model or
+reranker. How well they did in development doesn't say how well they do on your
+documents. [Evaluation](evaluation.md) explains what the published measurements cover.
 
 Search on the CPU can be much slower than on a fast GPU:
 
-- On a slower or busier machine, a search that cannot rerank all 50 candidates
-  within the default 30-second tool limit reranks only the top 25 of them, or
-  keeps the first-stage (fusion) order when even those do not fit; the reply
-  says which. Two overlapping searches on the CPU wait for each other.
+- On a slower or busier device, a search may not have the time to rerank all 50
+  candidates, because a tool call has 30 seconds by default. It then reranks only the
+  top 25, or keeps the first order (the *fusion order*) when even those do not fit. The
+  reply says which. Two searches on the CPU at the same time wait for each other.
 - After 30 minutes without use the models are unloaded, so the next search takes
   a few seconds longer and can reach that limit sooner. If other programs have
-  taken the memory by then, searches match words only until enough is free.
+  taken the RAM by then, searches match words only until enough is free.
   [`model_idle_minutes`](configuring.md#installation-wide-tables) changes the time.
-- The CPU profile reranks with the same model, with a relevance mapping
-  measured on the CPU's own scores.
-- While a GPU's reranker cannot serve, search reranks on the CPU at the CPU's
-  speed, or keeps the first-stage (fusion) order when too little time remains.
+- While the reranker can't run on the GPU, search reranks on the CPU at the CPU's
+  speed, or keeps the fusion order when too little time remains.
 
 Some GPUs, often integrated ones, rank passages more slowly than the CPU. Setup
 therefore times both and [uses the GPU only when it is clearly faster](troubleshooting.md#setup-keeps-the-cpu-on-a-device-with-a-gpu).
 
-Results can be unconfirmed:
+Results can be *unconfirmed*, which means that the last step, reranking, gave no usable
+scores:
 
-- `unconfirmed_no_reranker` means reranking was turned off with
-  `DAECORE_RERANK_MODE=off`.
-- A reranker failure or a missing relevance calibration gives an `unconfirmed`
-  selection with its reason.
+- `unconfirmed_no_reranker`: reranking is turned off with `DAECORE_RERANK_MODE=off`.
+- `unconfirmed`: the reranker failed, or the measurement that turns its scores into a
+  relevance estimate is missing. The reply gives the reason.
 
-Unconfirmed results keep a valid reranker's order if there is one, and the
-first-stage order otherwise. They carry no calibrated confidence. A saved memory
-in such a reply can add a [recall return](architecture/memory.md#recall-returns)
-but cannot add a distinct return. Status, Doctor and result notices say what
-is available.
+Unconfirmed results come in the reranker's order if it has one, and in the fusion order
+otherwise. They carry no relevance estimate. A saved memory in such a reply can count as
+a [recall return](architecture/memory.md#recall-returns), but not as a distinct one.
+Status, Doctor and the notices in a reply say what is available.
 
-A query that exceeds a configured ranking model's query window is refused with
-`query_too_long` before searching. Shorten it or split independent questions;
-Daecore does not silently search only the beginning.
+A question that is too long for the search models is refused with `query_too_long`
+before the search starts. Shorten it, or ask separate questions. Daecore never searches
+only its beginning.
 
-## Documents and synchronization
+<a name="documents-and-synchronization"></a>
 
-Not every format is found automatically: plain text, logs, local HTML and records
-such as CSV and JSON need a declared source.
-Document extraction reads existing text with explicit coverage and resource limits.
-OCR, protected files, legacy Office formats and embedded active content are
-unsupported. See [document formats](reference/document-formats.md) and
-[source settings](configuring.md#workspace-sources-and-discovery).
+## Documents and sync
 
-A registered directory does not index every file in it: ignore policy, source
-containment, supported formats and parser decisions can leave a file out. Use
-`daecore sources` to inspect the stored decision. Automatic
-synchronization covers local workspace files and connected agent memory; it is
-not hosted synchronization between machines.
+Daecore doesn't find every format by itself: plain text, logs, local HTML and record
+files such as CSV and JSON need a
+[declared source](configuring.md#workspace-sources-and-discovery). It reads the text a
+file already holds. It doesn't recognize text in images (OCR), and it can't read
+protected files, old Office formats or active content such as macros.
+[Document formats](reference/document-formats.md) has the details and the limits.
+
+Daecore doesn't index every file of a workspace. An ignore rule, the location, the
+format or the content of a file can leave it out, and `daecore sources` shows why.
+Automatic sync covers the files of your workspaces and connected agent memory on this
+device. It does not sync two devices with each other.
 
 A quote of a source file proves that its words still stand, not that the claim
 resting on them holds. On a feature branch, quotes are compared with that
 branch's files. A text document that no index holds, such as `requirements.txt`
 or an ignored Markdown file, cannot be quoted.
 
-A workspace scan visits at most 1,000,000 files and 500,000 directories outside
-excluded folders. A scan that reaches either limit is incomplete, so Daecore
-keeps the last complete index instead of publishing part of the workspace.
-Scan time grows with the number of folders listed, and a large tree can take
-minutes when its folders are not in the disk cache, so exclude large data folders
-with [ignore rules](configuring.md#ignore-policy).
+A scan of a workspace visits at most 1,000,000 files and 500,000 folders, without the
+excluded ones. A scan that reaches either limit is incomplete, so Daecore keeps the last
+complete index and doesn't publish part of a workspace. A scan takes longer the more
+folders there are, and a large tree can take minutes when its folders are not in the
+disk cache. So exclude large data folders with
+[ignore rules](configuring.md#ignore-policy).
 
-Available memory and the selected models limit what a machine can process:
+The free RAM and GPU memory of the device limit what Daecore can build:
 
-- A background rebuild that cannot fit beside serving is deferred. The existing
-  index stays available but can be stale until the reported foreground repair
-  completes.
-- A foreground rebuild can need an offline maintenance window, during which
-  content reads are refused.
+- A rebuild in the background waits when there is no room for it beside the running
+  search. The index you have stays in use, and can be out of date until you run the
+  repair that Daecore names.
+- A rebuild that you start can pause Daecore. Until it ends, searches are refused.
 
 ## Workspace and memory scope
 
-Workspace selection scopes documents. Saved memories and connected agent memory
-are shared across the installation, even when their metadata records an
-originating workspace.
+A workspace limits which documents a search covers. All your projects share saved memory
+and connected agent memory, even when a memory records the workspace it came from.
 
-- Removing a workspace keeps those memories, and adding the folder again offers
-  to link them to its new registration.
-- Disconnecting an agent memory source removes Daecore's mirror without deleting
-  the agent app's original files.
-- Memory that must stay isolated needs a separate installation.
+- When you remove a workspace, its memories stay. When you add the folder again, Daecore
+  offers to link them to it.
+- When you disconnect agent memory, it leaves Daecore and the original files stay.
+- Memory that must stay apart needs a separate installation.
 
-## Recovery and transfer
+<a name="recovery-and-transfer"></a>
+
+## Recovery and moving memories
 
 A [backup](backup.md) restores only the installation that made it, so it does
 not help when a device is lost. Restoring replaces all saved memory; it cannot
-bring back selected memories. Your settings file, documents and search index
+bring back selected memories. Your settings file, your documents and the index
 are not in it.
 
 For a lost device, export now and then with `daecore memory export`, and keep
@@ -127,22 +124,22 @@ other device. Both need an interactive terminal.
 - Agent memory from the exporting device arrives as saved memory. Documents,
   settings and agent app connections stay on their original device.
 - The file captures one point in time; export again to capture later changes.
-- Export works while Daecore is disabled if no forget request is outstanding.
-  Enable Daecore to run a forget request during export or to import.
+- Export works while Daecore is disabled, unless a request to erase memories is
+  waiting. To run such a request, or to import, enable Daecore.
 
-A stored format this version cannot read is refused, and nothing changes. When a
-release changes a stored format, the conversion ships inside that release and
-`daecore update` runs it; there is no separate converter. When a compatibility
-check fails, keep the files and the runtime that can read them, and do not
-delete or relabel data to get past it. Recovery can stay blocked when its
-journal, key or other required evidence cannot establish a safe continuation or
-rollback.
+If this version can't read a stored format, it refuses and changes nothing. When a
+release changes a stored format, `daecore update` converts your data; there is no
+separate converter. If a check of the format fails, keep the files and the version of
+Daecore that can read them, and don't delete or rename data to get past it. A recovery
+stays blocked while Daecore can't tell whether it is safe to continue or to go back, for
+example when a key is missing.
 
-[Erasure](erasure.md) removes saved memories through Daecore's supported
-paths. It does not delete query history, source documents, agent app histories,
-external backups or kept damaged-store copies, and neither encryption nor purge
-promises to sanitize the physical disk. The full boundaries are on
-[the privacy page](privacy-and-security.md#erasure-and-retained-copies).
+[Erasing](erasure.md) removes saved memories from Daecore. It does not delete your query
+history, your documents, the histories of your agent apps, backups you keep elsewhere or
+the copies of a damaged memory store. Neither encryption nor a purge promises that
+nothing can be recovered from the physical disk.
+[Privacy and security](privacy-and-security.md#erasure-and-retained-copies) lists what
+each action removes.
 
 ## Tested systems and operating conditions
 
@@ -153,29 +150,26 @@ needs macOS 15 or later, and Linux needs glibc 2.28 or later.
 
 Daecore's agent connection program and compiled core are built for those three
 systems only, so an Intel Mac, ARM Linux or a musl-based Linux such as Alpine
-cannot complete setup. Apple silicon can use a Metal execution profile; Intel
-Macs cannot.
+cannot complete setup. On Apple silicon, the models can run on the GPU through Metal.
 
-The encrypted stores need a verified local filesystem and usable key storage:
+Daecore's encrypted files need a local drive and a place for their key:
 
-- On Linux, usable key storage means a running desktop keyring, such as GNOME
-  Keyring or KWallet. A headless server, container or minimal WSL install often
-  has none, and setup then refuses.
-- A cloud-synced or network home can be refused. Changing `DAECORE_HOME` selects
-  a path; it does not move existing state. Use the reported
-  [relocation action](troubleshooting.md#setup-refuses-a-cloud-synced-or-network-home).
+- On Linux, that place is a running desktop keyring, such as GNOME Keyring or KWallet.
+  A server, a container or a minimal WSL install often has none, and setup then refuses.
+- Setup can refuse a folder on a network drive or in a cloud-synced folder. Changing
+  `DAECORE_HOME` names another folder and moves nothing. See
+  [how to move Daecore's folder](troubleshooting.md#setup-refuses-a-cloud-synced-or-network-home).
 
-Daecore supports one installation per user account. The installation keeps a
-private Python and the agent connection program outside its folder, and
-`daecore uninstall --purge` removes both. A second home on the same account
-would share them: purging either home removes them, and the other then needs
-`daecore update` to repair its installation. On Windows, both would also share
-the sandbox that reads PDF, Word, PowerPoint and HTML files. It goes to the home
-that starts last, unless the other one is running.
+Daecore supports one installation per user account. It keeps a Python of its own and the
+agent connection program outside Daecore's folder, and `daecore uninstall --purge`
+removes both. A second folder on the same account would share them: purging one removes
+them for the other too, which then needs `daecore update` as a repair. On Windows, both
+would also share the sandbox that reads PDF, Word, PowerPoint and HTML files. It goes to
+the one that starts last, unless the other is running.
 
-A tested system does not mean every GPU or driver is qualified. Setup and
-Doctor check the selected execution profile, and a repair can need a package or
-model download. Installing from source needs Rust to build the
+Not every GPU or driver works, even on a tested system. Setup and Doctor check the one
+you have, and a repair can need to download packages or models. Installing from source
+needs Rust to build the
 [agent connection program](https://github.com/tuan-hg/daecore/blob/main/relay/README.md#build-from-a-checkout-or-source-archive),
 unless the installed one already matches the source. Without a prebuilt core
 wheel it also needs the core build toolchain; see
