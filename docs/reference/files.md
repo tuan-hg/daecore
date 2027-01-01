@@ -6,7 +6,7 @@ and which ones you may delete.
 Most of them are in Daecore's folder, normally `~/.daecore`. Some appear only when
 they are needed, so your folder may not have them all.
 
-**On this page:** [What you can delete](#what-you-can-delete) · [Memory and keys](#saved-memory-and-keys) · [Search index](#search-index) · [Settings](#settings-and-choices) · [Programs](#programs-and-models) · [Logs](#logs) · [State](#state-and-work-in-progress) · [Other places](#outside-daecores-folder)
+**On this page:** [What you can delete](#what-you-can-delete) · [Memory and keys](#saved-memory-and-keys) · [Index](#index) · [Settings](#settings-and-choices) · [Programs](#programs-and-models) · [Logs](#logs) · [State](#state-and-work-in-progress) · [Other places](#outside-daecores-folder)
 
 ## What you can delete
 
@@ -16,7 +16,7 @@ each other, so delete only these by hand:
 | What | When |
 |---|---|
 | Your query history | At any time, [with Daecore disabled](../privacy-and-security.md#query-logs) |
-| `recovery/damaged-<id>` | When you no longer need the [damaged memory](../backup.md#what-a-restore-leaves-alone) it keeps |
+| `recovery/damaged-<id>` | When you no longer need the [damaged memory](../backup.md#what-a-restore-leaves-alone) it holds |
 | Orphaned work that status names | After you [look at what it holds](../troubleshooting.md#status-warns-that-retained-files-need-attention) |
 
 For everything else there is a command:
@@ -39,7 +39,7 @@ These files can't be rebuilt from anything else.
 
 | Name | What it holds | Encrypted |
 |---|---|---|
-| `projects/default/store.enc` | All saved memory, with the synced copy of agent memory | Yes |
+| `projects/default/store.enc` | All saved memory and agent memory | Yes |
 | `meta.enc` | Records that integrity checks and recovery use | Yes |
 | `erasure.enc` | Erasures that are waiting, and the record that keeps erased memories from coming back | Yes |
 | `.keystore` | Which key store holds the master key, and this installation's identity. With Windows DPAPI, also the key itself | The key is |
@@ -49,7 +49,9 @@ A database can have two companions with the same name and `-wal` or `-shm` at th
 end. The newest changes can be in the first of them, so never copy or delete one
 of these files alone.
 
-## Search index
+<a name="search-index"></a>
+
+## Index
 
 Daecore can build the index again from your files and saved memory. Still, don't
 delete parts of it: these files refer to each other. To rebuild it, run

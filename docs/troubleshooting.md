@@ -211,7 +211,7 @@ can download GPU software and take several minutes.
 Status notices a new driver only after `daecore restart`. When the CPU wins, Daecore
 deletes the GPU software it downloaded for the comparison.
 
-Changing between the CPU and the GPU can require rebuilding the search index.
+Changing between the CPU and the GPU can require a rebuild of the index.
 
 ### Doctor reports access by another account
 
@@ -276,7 +276,7 @@ Then run `daecore update` again.
 An update shows its steps, such as `step 4 of 6`, and the time each one took. These
 make it longer:
 
-- **It rebuilds the search index.** Each workspace shows its current step and file.
+- **It rebuilds the index.** Each workspace shows its current step and file.
 - **It leaves files to automatic sync.** The update ends and says that files are
   queued. Follow them with `daecore status --watch`.
 - **It compares the GPU with the CPU,** or downloads packages.
@@ -398,7 +398,7 @@ notices say that this step was cut short:
 
 The first two are not faults. Search again if other programs were slowing the device;
 otherwise expect the same result.
-[Limitations](limitations.md#retrieval-and-models) describes search on the CPU.
+[Limitations](limitations.md#search-and-models) describes search on the CPU.
 
 ### A question is refused as too long
 
@@ -422,7 +422,7 @@ app's settings, the service, and the tools the app loaded.
 ### Tools do not appear or the connection has the wrong identity
 
 1. Run `daecore setup --check`, and follow what it says.
-   [Your agent's guide](integrations/README.md#agent-apps) lists the files.
+   [The page of your agent app](integrations/README.md#agent-apps) lists the files.
 2. Start a new session in the agent app.
 3. Ask the agent to call Daecore's `health` tool.
 
@@ -457,7 +457,7 @@ A search has a fixed time limit. When it runs out, the agent's reply says
 
 **When a save timed out,** the memory may still have been stored. The same agent
 app can repeat the identical call within an hour: Daecore then returns the first result instead of
-saving twice. See [recovering a lost response](reference/mcp-results.md#recover-a-lost-response-or-continue-a-read).
+saving twice. See [recovering a lost reply](reference/mcp-results.md#recover-a-lost-response-or-continue-a-read).
 
 In `daecore status --json`, `recall_ready` says whether Daecore accepts searches, and
 `search_timeouts.repeating` whether recent ones kept running out of time.
@@ -491,7 +491,7 @@ update does not lift the block; it exits with code `4`. With `--json`, status an
 name the command in `blocker.action`.
 
 **If setup cannot read `orphaned.json`,** give your account access to that file again,
-then repeat setup with the same data folder.
+then repeat setup with the same Daecore folder.
 
 **If an agent's settings changed after the review,** look at the file, close programs
 that edit it, then run the command again and approve the new review.
@@ -598,7 +598,7 @@ backup a *checkpoint*.
   available. Leave the folder as it is and choose another backup.
 - **The installation changed after you approved.** Something was saved in between. Run
   the restore again and read the new review.
-- **The restore stops while it builds the search index.** A workspace's folder or a file
+- **The restore stops while it builds the index.** A workspace's folder or a file
   in it cannot be read. Connect the drive or close the program that holds the file, then
   restore again. Daecore has put back the memory you had.
 

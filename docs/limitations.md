@@ -81,7 +81,7 @@ excluded ones. A scan that reaches either limit is incomplete, so Daecore keeps 
 complete index and doesn't publish part of a workspace. A scan takes longer the more
 folders there are, and a large tree can take minutes when its folders are not in the
 disk cache. So exclude large data folders with
-[ignore rules](configuring.md#ignore-policy).
+[ignore rules](configuring.md#ignore-rules).
 
 The free RAM and GPU memory of the device limit what Daecore can build:
 

@@ -129,7 +129,7 @@ As in Git, a later line overrides an earlier one. But a `!` line can't bring bac
 while its folder is left out. Leave out the contents of the folder instead, as in
 `/drafts/*`. Ignore lines apply only to files that Daecore finds by itself, and not to
 [files you declared](#add-files-daecore-does-not-find-by-itself).
-[Ignore rules](configuring.md#ignore-policy) explains the patterns.
+[Ignore rules](configuring.md#ignore-rules) explains the patterns.
 
 ## Add files Daecore does not find by itself
 

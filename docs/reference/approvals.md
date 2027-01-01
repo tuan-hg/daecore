@@ -1,63 +1,60 @@
 # Approvals and unattended commands
 
 This reference covers what each command asks you to approve, and how to run it
-from a script. Daecore resolves the changes and checks that they can be applied
-before asking. Approval covers the changes shown. In a shared agent settings
-file, setup and uninstall preserve edits the agent saves to other entries
-after the review. A conflicting edit to Daecore's entry requires a fresh review.
+from a script. Before it asks, Daecore works out the changes and checks that it can make
+them. Your approval covers the changes it shows, and no others. An agent app can save to
+its own settings file while you read. Setup and uninstall then keep what it saved, and ask
+again only if Daecore's own entry changed.
 
 **On this page:** [Setup](#setup-and-unattended-runs) · [Edited agent app files](#edited-agent-app-files) · [Workspaces](#workspace-changes-and-previews) · [Sources](#source-connections) · [Corrections and moves](#corrections-and-moves) · [Uninstall and purge](#uninstall-and-purge) · [Scripts](#scripts-and-results)
 
 `--yes` answers a yes/no approval prompt. It does not:
 
-- choose agent apps or memory sources;
-- skip validation;
-- enlarge a removal;
+- choose agent apps, or agent memory to sync;
+- skip a check;
+- remove more than the command showed;
 - replace the typed confirmation that purge asks for.
 
 Preview commands need no approval.
 
 ## Setup and unattended runs
 
-Full `daecore setup` prepares Daecore, selects agent apps and agent memory sources,
-and shows the resulting changes for approval. Interactive selection lets you
-review the paths before continuing. When setup plans to rebuild registered
-workspaces, its approval shows document suggestions for those files. First
-setup has no workspace files to review. Use `daecore add PATH` to choose a
-workspace and review its first build.
+In a terminal, `daecore setup` lets you select the agent apps and the agent memory to
+sync, with their paths, and then shows all changes for your approval. When it must rebuild
+the index of your workspaces, it also shows which files you may want to leave out. To add
+a workspace, use `daecore add PATH`.
 
-In unattended runs, name the agent apps:
+In a script, name the agent apps:
 
 ```bash
 daecore setup --host claude --host codex --yes
 ```
 
-Or deliberately choose detection-based defaults:
+Or connect every app that setup finds:
 
 ```bash
 daecore setup --host detected --yes
 ```
 
-Without `--host` or `--plan`, a non-interactive full setup refuses rather than
-choosing agent apps. Detection checks user configuration directories; it does not
-install the apps. You can name a supported app that was not detected.
+Without `--host` or `--plan`, setup in a script refuses, because it doesn't choose agent
+apps for you. To find an app, it looks for the app's settings folder, and it installs no
+app. You can also name a supported app that it doesn't find.
 
-Connecting a new agent memory source needs separate approval:
+Syncing agent memory needs your consent as well:
 
-- `--yes` never selects newly detected sources. Add `--confirm-detected` only after
-  approving a connection to **every** newly detected source; otherwise unattended
-  setup shows and skips new sources while keeping earlier consent.
-- To connect selected sources later, use
-  [the exact actions shown by sources](#source-connections).
-- Sources you disconnected stay out unless you explicitly reconnect them.
-- The one exception is Claude Code memory for a registered workspace, which
-  [connects by itself](../agent-memory.md#agent-memory-sync) at the next sync unless you
+- `--yes` never connects a new source. Setup then shows the new ones and skips them, and
+  keeps those you connected before. Add `--confirm-detected` only if you want to connect
+  **every** source it finds.
+- To connect single sources later, see [source connections](#source-connections).
+- A source you disconnected stays out until you connect it again.
+- There is one exception. Claude Code's memory of a workspace
+  [connects by itself](../agent-memory.md#agent-memory-sync) at the next sync, unless you
   disconnected it or left it unticked in setup.
 
 ### Plan files
 
-A plan file selects the agent apps for an unattended setup. Save one as UTF-8, naming
-each app to connect under `hosts`:
+A plan file names the agent apps for a setup in a script. Save it as UTF-8, with each app
+to connect under `hosts`:
 
 ```yaml
 version: 1
@@ -85,96 +82,92 @@ daecore setup --plan setup.yaml --yes
 - `--plan -` reads the plan from standard input. `--plan` and `--host` are
   alternative selectors.
 
-A plan file selects agent apps. Agent memory sync needs separate consent, and the
-usual rules for customized files still apply. `--yes` approves the changes
-Daecore resolved from that selection.
+A plan file selects agent apps and nothing else. Syncing agent memory still needs your
+consent, and the rules for [edited files](#edited-agent-app-files) still apply. `--yes`
+approves the changes that follow from the plan.
 
 ### Inspection and completion
 
-`--check` and `--guide` apply no installation changes.
-`--check` reports current managed files with exit `0`, or drift with exit `1`.
-It and `--refresh-templates` can derive their targets from files Daecore already
-manages, without `--host` or `--plan`. `--guide` prints connection instructions for
-apps that can run a local MCP server. Use `--guide` or `--accelerator MODE`
-without `--yes`.
-If the Windows installation cannot supply its connection command, the guide
-prints the cause and troubleshooting instructions and exits with code `1`.
+`--check` and `--guide` change nothing.
 
-Full setup verifies the service, MCP initialization, the tool inventory and
-`health`, along with its required setup checks. Its final states distinguish:
+- `--check` exits `0` when the files that Daecore manages are up to date, and `1` when
+  one differs. Like `--refresh-templates`, it finds these files without `--host` or
+  `--plan`.
+- `--guide` prints how to connect an app that can run a local MCP server. If Daecore on
+  Windows can't give its connection command, the guide prints the cause and what to do,
+  and exits `1`.
+- Use `--guide` or `--accelerator MODE` without `--yes`.
 
-| Result | Meaning |
-|---|---|
-| `ready` | Service, MCP and a populated ready index were verified. |
-| `memory-ready` | Service, MCP and memory were verified; no workspace index was applicable. |
-| `partial` | Some requested work was skipped, customized content was preserved, or acceleration remains unfinished. Read the stated remaining action; exit `4`. |
-| `failed` | A required step or readiness check failed; exit `1`. |
+At its end, setup checks the service, the MCP connection, the list of tools and `health`.
+It reports one of these results:
 
-- A completed setup exits `0`.
-- Interrupted selection exits `130`.
-- Declining approval of the resolved plan exits `1` without applying it.
+| Result | Meaning | Exit code |
+|---|---|---|
+| `ready` | The service, the connection and an index with documents work | `0` |
+| `memory-ready` | The service, the connection and memory work. There are no documents to search yet | `0` |
+| `partial` | Something was skipped, text of your own was kept, or the GPU isn't set up. Follow the step it names | `4` |
+| `failed` | A required step or check failed | `1` |
 
-A file being written does not prove an agent app loaded it: open a new session in the
-agent app and check its Daecore connection. Setup keeps an adopted memory
-bundle's recovery marker until readiness is verified, and a failed finalization
-stays visible as a failure.
+If you stop the selection, setup exits `130`. If you decline the changes, it exits `1` and
+changes nothing.
+
+A written file does not prove that an agent app loaded it. Open a new session in the app
+and check its Daecore connection.
 
 ## Edited agent app files
 
-Daecore maintains everything inside its markers: setup and update put its
-content back wherever it was edited there, so keep your own instructions and
-settings outside the markers. When unmarked content collides with one of
-Daecore's entries, ordinary setup keeps the customization and reports that
-app as unfinished.
+Daecore looks after everything inside its markers. Setup and update put its text back
+there, so keep your own instructions and settings outside the markers. If text of your own
+stands where Daecore's entry belongs, `daecore setup` keeps yours and reports that app as
+unfinished.
 
-Interactive `daecore setup --refresh-templates` shows each difference and offers
-accept, decline, accept the rest, or quit. Unattended refresh with `--yes` has
-the same meaning as accepting the rest: colliding unmarked content is replaced,
-not saved to a sidecar. Review or save your changes first.
+| Command | What happens to text of your own in that place |
+|---|---|
+| `daecore setup` | Stays. The app is reported as unfinished |
+| `daecore setup --refresh-templates` | You see each difference, and can accept it, decline it, accept the rest or quit |
+| `daecore setup --refresh-templates --yes` | Replaced, as if you accepted all. No copy is kept, so save your changes first |
+| `daecore update` | Replaced without asking, in the apps that are already connected |
 
-`daecore update` refreshes already-managed agent app content with that replacement
-policy, without another per-file prompt. Newly detected apps are not connected
-by that refresh. Keep personal instructions outside Daecore's marked sections
-and use [the settings file](../configuring.md) for persistent settings. Unrelated
-instructions, MCP servers and hooks are preserved.
+Other instructions, MCP servers and hooks stay as they are. Settings for Daecore belong in
+[the settings file](../configuring.md).
 
-See [managed files](../integrations/README.md#managed-files) and the agent apps' pages
-for exact paths and ownership markers.
+See [managed files](../integrations/README.md#managed-files) and the page of each agent
+app for the exact paths and markers.
 
 ## Workspace changes and previews
 
-`daecore add` previews suggestions before indexing a new workspace. The review
-shows how many files each proposed ignore line covers. It offers a folder line
-only when every eligible file the line would exclude was flagged. Other flagged
-files get individual lines when their names can be represented. Choose `s` to save the
-shown lines under their dated comment in the new workspace stanza, `y` to index
-the full listing, or `n` to cancel. For PDF, Word, PowerPoint and HTML, the
-preview checks exact copies. After indexing, `daecore sources --review` shows
-the remaining signals. With `--yes`, add indexes the full listing.
+Before `daecore add` indexes a new workspace, it lists files you may want to leave out,
+with the ignore lines that would do it and how many files each line covers. It suggests a
+line for a whole folder only when every file in it is on the list. Choose:
 
-`daecore remove` shows the affected workspace and asks for approval. An empty workspace
-can still be registered. Removing one leaves original files and saved memory
-intact and does not disconnect agent-memory sources.
+- `s` to save these lines in the settings of the workspace and index the rest;
+- `y` to index everything;
+- `n` to change nothing.
+
+With `--yes`, it indexes everything. PDF, Word, PowerPoint and HTML files are compared only
+for exact copies at this point. Once they are indexed, `daecore sources --review` shows the
+[other suggestions](../architecture/discovery.md#files-the-review-suggests) too.
+
+`daecore remove` names the workspace and asks for approval. Your files, saved memory and
+connected agent memory stay.
 
 `add`, `remove`, `forget` and `memory restore` support `--dry-run`, and refuse
 it combined with `--yes`.
 
-- A preview saves no approval and does not authorize a later, changed plan.
-- A preview leaves the installation's content unchanged, although read-only
-  database checks can create empty coordination files, and restore verification
-  uses temporary scratch.
-- Applying rechecks the relevant source and destination state.
+- A preview approves nothing.
+- A preview changes no content. It can create empty helper files beside a database, and
+  the preview of a restore uses temporary files.
+- When you run the command, it checks everything again.
 
-[Erasing memory](../erasure.md) asks before it schedules erasure and keeps a
-24-hour undo window. Neither a saved filter nor a successful preview is approval
-to erase.
+[Erasing memory](../erasure.md) asks first and then waits 24 hours, in which you can undo
+the request. Neither a saved filter nor a successful preview approves it.
 
 ## Source connections
 
-Use the exact source reference printed by `daecore sources -v`. `sync connect` and
-`sync disconnect` support `--dry-run`, then ask you to approve their resolved
-scope. For a non-interactive change, including JSON output, provide `--yes`.
-To connect a source:
+To sync agent memory, connect its source. Use the exact reference that
+`daecore sources -v` prints. `daecore sync connect` and `daecore sync disconnect` support
+`--dry-run`, and otherwise show what they would do and ask for approval. In a script, add
+`--yes`, also with `--json`. To connect a source:
 
 ```bash
 daecore sync connect SOURCE --yes --json
@@ -186,8 +179,9 @@ To disconnect one:
 daecore sync disconnect SOURCE --yes --json
 ```
 
-`--json` selects output format, not approval. Disconnection removes Daecore's
-mirror without changing original files. See [agent memory consent](../agent-memory.md#agent-memory-sync).
+`--json` chooses the output format and approves nothing. Disconnecting removes that agent
+memory from Daecore and leaves the original files as they are. See
+[agent memory sync](../agent-memory.md#agent-memory-sync).
 
 ## Corrections and moves
 
@@ -200,11 +194,10 @@ mirror without changing original files. See [agent memory consent](../agent-memo
 
 ## Uninstall and purge
 
-Ordinary `daecore uninstall` uses yes/no approval and accepts `--yes` for a
-script. It removes the installation while retaining its encrypted memory bundle.
-Purge also removes that bundle and its key material, so it requires the exact
-confirmation token `PURGE`. Read [what uninstall removes](../install.md#uninstalling)
-first, then preview the purge:
+`daecore uninstall` asks for a yes or no, and takes `--yes` in a script. It removes
+Daecore and keeps an encrypted copy of your memory. With `--purge`, that copy and its key
+go too, so you must type the word `PURGE`. Read
+[what uninstall removes](../install.md#uninstalling) first, then preview the purge:
 
 ```bash
 daecore uninstall --purge --dry-run
@@ -217,42 +210,35 @@ The preview changes nothing. To purge interactively, run the command without
 daecore uninstall --purge
 ```
 
-In an interactive run, `--confirm-purge` alone does not replace the typed
-confirmation.
+In a terminal, `--confirm-purge` alone does not replace the typed word.
 
 > [!CAUTION]
-> The unattended form below erases the retained memory bundle and its keys
-> without asking. Run it only from a script you have reviewed.
+> The command below erases the encrypted copy of your memory and its key without
+> asking. Run it only from a script you have read.
 
 ```bash
 daecore uninstall --purge --yes --confirm-purge PURGE
 ```
 
-Both flags and the exact token are required. An unattended purge with only one
-flag or a wrong token is refused before removal.
+A script needs both options and the exact word. If one is missing or wrong, Daecore
+refuses and removes nothing.
 
-Removal stops the service under a maintenance lock before changing agent app files or
-installation data.
+Uninstall stops the service before it changes any file.
 
-- Automatic starts cannot recreate the installation while removal is in
-  progress.
-- After an interrupted removal, follow the recovery action `daecore status` or
-  `daecore doctor` reports. Do not delete the journal or force-clear the block.
-- Both ordinary uninstall and purge block automatic starts. Run `daecore setup`
-  to install again. Ordinary uninstall keeps memory for that setup.
+- While it runs and afterwards, an agent app can't start Daecore again. Run
+  `daecore setup` to install it again.
+- After an interruption, follow the step that `daecore status` or `daecore doctor` names.
+  Don't delete its journal or the lock by hand.
 
 ## Scripts and results
 
 Check the process exit code as well as the output.
 
-- Invalid arguments still give a usage error: `--json` does not make an invalid
-  command valid.
-- A command that needs approval and has no terminal to ask on, such as one a
-  script runs without `--yes`, changes nothing and fails with a message that
-  names `--yes`, such as
+- A wrong argument gives a usage error, also with `--json`.
+- A command that needs approval and has no terminal to ask on changes nothing and fails.
+  Its message names `--yes`, such as
   `no terminal to ask on; pass --yes to approve without asking`.
-- An operation interrupted after it starts can report `outcome_unknown: true`
-  with an error, instead of claiming nothing changed. Inspect the operation
-  before retrying.
-- A command never appends a second JSON document once its result output has
-  begun.
+- If a command is interrupted after it started, it can report `outcome_unknown: true` with
+  an error, because it can't say whether something changed. Check the result before you
+  run it again.
+- A command prints one JSON document, never two.
