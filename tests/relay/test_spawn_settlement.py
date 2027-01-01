@@ -482,6 +482,46 @@ def test_unverifiable_descendant_keeps_the_attempt_reserved(isolated_home, monke
         _cleanup(attempt)
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows reuses the number of a dead parent')
+def test_an_older_process_that_names_the_same_parent_number_is_no_child_of_a_start():
+    """Windows hides its own processes, and some name a parent that died at boot. A start can get that number."""
+    import psutil
+
+    parents = {process.info['ppid'] for process in psutil.process_iter(['ppid'])} - set(psutil.pids())
+    # Nothing that runs now can be younger than a start in a minute. Windows counts from the year 1601.
+    began = str(int((time.time() + 60 + 11_644_473_600) * 10_000_000))
+    for number in parents:
+        assert relay._spawn_descendants({'pid': number, 'start': began}, stopped_root=True) == []
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows process access rights')
+def test_a_hidden_child_of_a_start_is_named_and_never_counts_as_stopped(monkeypatch, tmp_path):
+    def refuse(_pid, **_kwargs):
+        raise PermissionError(13, 'Access is denied', None, 5)
+
+    parent = {'pid': os.getpid(), 'start': relay.process_start_token(os.getpid())}
+    with subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'], stdin=subprocess.PIPE) as child:
+        record = {'pid': child.pid, 'start': relay.process_start_token(child.pid)}
+        monkeypatch.setattr(relay, 'pinned_windows_process', refuse)
+        assert record in relay._spawn_descendants(parent)
+        assert not relay._stop_spawn_process(record, home=tmp_path)
+        assert child.poll() is None
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows hides its System process')
+def test_a_start_is_settled_at_once_although_windows_hides_who_has_its_starters_number(isolated_home):
+    require_breakaway()
+    attempt = _sleeping_attempt()
+    system = {'pid': 4, 'start': '1'}
+    try:
+        attempt.pending_path.write_text(json.dumps({**json.loads(attempt.pending_path.read_text()), 'owner': system}))
+        assert relay.settle_pending_spawn(isolated_home)
+        assert_stopped(attempt.process)
+        assert not attempt.pending_path.exists()
+    finally:
+        _cleanup(attempt)
+
+
 def test_broker_dispatched_after_timeout_cannot_create_a_child(isolated_home, monkeypatch):
     requests = []
 

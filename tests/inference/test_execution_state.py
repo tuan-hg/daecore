@@ -188,6 +188,9 @@ def test_denied_wait_handle_rechecks_status(monkeypatch):
     pid, start = os.getpid(), process_start_mark(psutil.Process())
     monkeypatch.setattr(processes, 'pinned_windows_process', denied)
     assert process_owner_alive(pid, start) is True
+    # Without a start token, only its status can tell whether it still runs.
+    monkeypatch.setattr(processes, 'process_start_token', lambda _pid: None)
+    assert process_owner_alive(pid, start) is True
     monkeypatch.setattr(psutil.Process, 'status', unavailable)
     assert process_owner_alive(pid, start) is None
 

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 
+import psutil
 import pytest
 
 from daecore.daemon import replacement, trust
@@ -174,6 +175,27 @@ class WindowsProcessObjectTests:
     def test_pid_that_cannot_exist_reads_dead(self):
         assert processes.pid_is_alive(0x7FFFFFFC) is False
 
+    def test_every_process_has_a_start_although_windows_hides_many(self):
+        """Without administrator rights, a user may open only about half of them."""
+        unread = [pid for pid in psutil.pids() if processes.process_start_token(pid) is None]
+        # One that ended during the first look reads as ended now.
+        assert [pid for pid in unread if processes.process_start_token(pid) is None] == []
+
+    def test_a_hidden_process_has_its_true_start_and_its_end_stays_unproven(self, monkeypatch):
+        def refuse(pid, **_kwargs):
+            raise PermissionError(13, "Access is denied", None, 5)
+
+        child = _sleeping_child()
+        try:
+            start = processes.process_start_token(child.pid)
+            monkeypatch.setattr(processes, "pinned_windows_process", refuse)
+            assert processes.process_start_token(child.pid) == start
+        finally:
+            child.kill()
+            child.wait(timeout=60)
+        assert processes.process_start_token(child.pid) is None
+        assert processes.pid_is_alive(child.pid) is True
+
     def test_a_process_this_client_cannot_inspect_reads_alive(self):
         """ERROR_ACCESS_DENIED means the process exists but a sandboxed client
         cannot open it; the System process (pid 4) is such a process for an
@@ -192,6 +214,7 @@ def windows_kernel(monkeypatch):
         OpenProcess=Mock(return_value=1234), CloseHandle=Mock(return_value=1),
         GetProcessTimes=Mock(return_value=1), WaitForSingleObject=Mock(return_value=0xFFFFFFFF),
         TerminateProcess=Mock(return_value=1), QueryFullProcessImageNameW=Mock(return_value=0),
+        NtQuerySystemInformation=Mock(return_value=0xC0000001),
     )
     monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **kw: kernel)
     monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=kernel))

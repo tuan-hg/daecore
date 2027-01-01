@@ -184,15 +184,48 @@ def _darwin_start_token(pid):
     return str(info.start_seconds * 1_000_000 + info.start_microseconds)
 
 
+def _windows_starts():
+    """The start of every process by its number. Windows lists them even to a user who may not open them."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):
+        # SYSTEM_PROCESS_INFORMATION up to the process number.
+        _fields_ = [
+            ('next', wintypes.ULONG), ('threads', wintypes.ULONG), ('counters', ctypes.c_ulonglong * 3),
+            ('start', ctypes.c_ulonglong), ('times', ctypes.c_ulonglong * 2), ('name_size', wintypes.ULONG),
+            ('name', ctypes.c_void_p), ('priority', wintypes.LONG), ('pid', ctypes.c_void_p),
+        ]
+
+    query = ctypes.WinDLL('ntdll').NtQuerySystemInformation
+    query.argtypes = [wintypes.ULONG, ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG)]
+    query.restype = wintypes.ULONG
+    size, status = wintypes.ULONG(), 0xC0000004
+    while status == 0xC0000004:  # STATUS_INFO_LENGTH_MISMATCH
+        # Each answer names the size it needs. The rest is for processes that start meanwhile.
+        buffer = ctypes.create_string_buffer(size.value + 0x10000)
+        status = query(5, buffer, len(buffer), ctypes.byref(size))  # SystemProcessInformation
+    starts, offset = {}, 0
+    while not status:
+        entry = Entry.from_buffer(buffer, offset)
+        starts[entry.pid] = entry.start
+        if not entry.next:
+            break
+        offset += entry.next
+    return starts
+
+
 def _unreadable_start(pid):
-    if os.name != 'nt':
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return ''
-        except OSError:
-            pass
-    # A failed handle query is insufficient proof of exit.
+    if os.name == 'nt':
+        start = _windows_starts().get(pid)
+        # Its absence from the list is insufficient proof of exit.
+        return str(start) if start else None
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return ''
+    except OSError:
+        pass
     return None
 
 
