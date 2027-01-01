@@ -43,8 +43,8 @@ list the published versions.
   how to check their work.
 - [Adding project documents](project-documents.md): what is indexed, how to choose,
   and how to write documents that search finds.
-- [Working with your agent's own memory](agent-memory.md): what belongs where, and
-  how the notes of Claude Code and Codex stay in sync.
+- [Working with agent memory](agent-memory.md): what belongs where, and how the
+  notes of Claude Code and Codex stay in sync.
 - [Using Daecore in your own programs](programs.md): the connection file, a complete
   Python example and agent frameworks.
 - [Installing, updating and removing](install.md): other installers, setup by an

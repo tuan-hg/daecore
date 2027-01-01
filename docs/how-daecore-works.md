@@ -18,7 +18,7 @@ agent, in another app and with another model, asks a question and finds it.
 
 - **Agents use Daecore through tools.** They call `remember` to save, `recall` to
   ask a question and `correct_memory` to replace what is wrong. The
-  [tool reference](reference/mcp-tools.md) lists them all.
+  [MCP reference](reference/mcp-tools.md) lists them all.
 - **One service answers all of them.** It starts when an agent app needs it and,
   unless you set it to keep running, stops after the last one disconnects.
 - **Search runs on your device.** It looks for the meaning of a question and for
@@ -29,18 +29,18 @@ agent, in another app and with another model, asks a question and finds it.
 | Record | What it is | Where it comes from |
 |---|---|---|
 | **Saved memory** | A decision, a finding or a fact, in a few sentences | An agent saves it, or you do with `daecore remember` |
-| **Agent memory** | A synced copy of the notes that Claude Code and Codex keep for themselves | Their own files, once connected |
-| **Passages** | Pieces of your project's documents that a search can find | The folders you add with `daecore add` |
+| **Agent memory** | A synced copy of the notes that Claude Code and Codex keep for themselves | Their own memory files, once connected |
+| **Passages** | Pieces of your project documents that a search can find | The folders you add with `daecore add` |
 
 One question can find all three. An answer can bring back a decision together
 with the document it rests on.
 
-Saved memory and agent memory are shared by every project. Passages belong to a
+All your projects share saved memory and agent memory. Passages belong to a
 **workspace**, which is a project folder you added. A question searches the
 passages of the workspace the agent works in, unless it asks for more.
 
-Your documents and the agents' own memory files stay where they are. Daecore
-reads them and never changes them.
+Your documents and the memory files of Claude Code and Codex stay where they
+are. Daecore reads them and never changes them.
 
 ## One memory, from start to finish
 
@@ -79,19 +79,46 @@ recorded with Daecore, and the texts are shortened.
 
 ## Words you will meet
 
+**What Daecore reads**
+
+- **Workspace:** a project folder you added with `daecore add`. Some messages call
+  such a folder *registered*.
+- **Project documents:** the files in a workspace that Daecore indexes.
+- **Source:** where a text comes from. The sources of a memory are what it cites.
+  Daecore's own sources are your workspaces and the agent memory you connected, and
+  `daecore sources` lists them.
+- **Ignore rules:** patterns, as in a `.gitignore` file, that keep files out of
+  search. Some messages call them the *ignore policy*.
+- **Index:** what a search reads. Daecore builds it from saved memory, agent memory
+  and your project documents, and can build it again.
+- **Sync:** reads the files that changed, so that agent memory and the index follow
+  them.
+
+**What agents do**
+
+- **Search:** finds the best matches for a question. Agents call it `recall`, and
+  on the command line it is `daecore search`.
+- **Reply** and **result:** what one call returns, and one match in it.
 - **Citation:** a link from a memory to what it rests on, with the exact words it
   quotes. See
   [what a citation preserves](architecture/documents.md#citations-preserve-what-was-cited).
 - **Flag:** a warning that a cited source changed, moved or disappeared. It asks
   an agent to check. It does not mean that the memory is wrong.
 - **Correction:** replaces a memory, retires it or merges several into one. The
-  old text stays readable. See
+  old text stays readable, and a correction can be undone. See
   [how corrections work](architecture/memory.md#correct-the-claim-that-is-already-saved).
 - **Note:** adds context to a memory that is still right.
-- **Index:** what a search reads. Daecore builds it from saved memory, the
-  agents' memory files and your documents, and can build it again.
+
+**What you do**
+
 - **Backup** and **export:** a copy for this device, and a file for another one.
   See [backing up and restoring memory](backup.md).
+- **Erase:** removes a memory for good, with its history. The command is
+  `daecore forget`.
+
+**In the tools.** The start of an ID says what it names: `mem_` a saved memory,
+`imp_` agent memory, `corp_` a passage and `doc_` a document. The texts that agents
+read there call saved memory *owned* and agent memory *imported*.
 
 ## Who decides what
 
@@ -102,7 +129,7 @@ recorded with Daecore, and the texts are shortened.
   never rewrites, merges or retires a saved memory on its own.
 - **You decide what Daecore reads and what is erased.** You connect the agent
   apps and add the folders. Adding a folder also
-  [connects that project's Claude Code memory](agent-memory.md#agent-memory-sync); for
+  [connects Claude Code's memory of that project](agent-memory.md#agent-memory-sync); for
   other agent memory, setup asks. [Erasing](erasure.md) is a command that asks
   you first. An agent can undo a correction, which removes only the text that the
   correction made.

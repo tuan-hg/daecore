@@ -249,8 +249,8 @@ explains what each process does.
 
 - [Adding project documents](project-documents.md): add a folder, and choose what
   is indexed.
-- [Working with your agent's own memory](agent-memory.md): sync the notes that
-  Claude Code and Codex keep.
+- [Working with agent memory](agent-memory.md): sync the notes that Claude Code and
+  Codex keep for themselves.
 - [Installing, updating and removing](install.md): updates, installers and removal.
 - [Settings](configuring.md): what each workspace includes.
 - [Troubleshooting](troubleshooting.md): when a command reports a problem.
