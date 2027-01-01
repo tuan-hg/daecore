@@ -332,7 +332,7 @@ def publication_config(tmp_path, isolated_daecore_home, model_free_release):
 
 def test_global_build_validator_runs_before_pointer_commit(tmp_path, publication_config):
     from daecore.retrieval import rebuild
-    from daecore.retrieval.build.state import read_finalized_build_receipt
+    from daecore.retrieval.build.candidate_seal import read_finalized_build_receipt
     from daecore.workspace.registry import load_registry
 
     config = publication_config

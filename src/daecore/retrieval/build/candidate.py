@@ -5,16 +5,18 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+from daecore.retrieval.build.candidate_seal import (
+    read_finalized_build_receipt,
+    verify_finalized_build_receipt,
+)
 from daecore.retrieval.build.contract import BuildSemanticContract
 from daecore.retrieval.build.state import (
     BuildStateIntegrityError,
     corpus_membership,
     read_build_manifest,
     read_completed_stages,
-    read_finalized_build_receipt,
     read_ledger_build_record,
     vector_membership,
-    verify_finalized_build_receipt,
     verify_stage_membership,
 )
 from daecore.storage.database import is_database_interruption
@@ -45,7 +47,6 @@ def verify_completed_stages(conn) -> None:
                 conn,
                 stage="rows",
                 actual_item_ids=corpus_membership(conn),
-                ordered_unique=True,
             )
             try:
                 from daecore.storage.index.lexical import verify_integrity
@@ -60,7 +61,6 @@ def verify_completed_stages(conn) -> None:
                 conn,
                 stage="embed",
                 actual_item_ids=vector_membership(conn),
-                ordered_unique=True,
             )
         elif stage.stage == "ledger":
             # Completed with `rows` by a build on the file ledger: its file rows and workspace records.
@@ -68,7 +68,6 @@ def verify_completed_stages(conn) -> None:
                 conn,
                 stage="ledger",
                 actual_item_ids=file_ledger.membership(conn),
-                ordered_unique=True,
             )
         else:
             raise BuildStateIntegrityError(

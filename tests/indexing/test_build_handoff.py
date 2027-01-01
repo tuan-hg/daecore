@@ -6,7 +6,7 @@ import pytest
 
 from daecore.config import load_config
 from daecore.retrieval import rebuild
-from daecore.retrieval.build import state
+from daecore.retrieval.build import candidate_seal, state
 from daecore.storage.index import connections
 from daecore.storage.index.generations import candidates
 from daecore.storage.index.generations import lease as index_lease
@@ -58,7 +58,7 @@ def test_a_served_withdrawal_at_handover_is_journaled_in_the_generation_that_tak
             assert read_pointer(config.index_path) == predecessor
             with closing(connections.open_db_readonly(path, allow_wal=True)) as conn:
                 assert state.read_ledger_handoff(conn).phase == 'handed_over'
-                handed_over.append(state.read_finalized_build_receipt(conn).build_id)
+                handed_over.append(candidate_seal.read_finalized_build_receipt(conn).build_id)
             (workspace.root / key).unlink()
             assert serving.file_turns.observe(workspace.config, key, embed=_embed) == 'deferred'
             if stop:
@@ -152,7 +152,7 @@ def test_only_the_switch_moves_the_pointer_and_recovery_keeps_the_built_generati
         assert pointer == before
         candidate = candidates.next_generation_candidate(config.index_path)
         with closing(connections.open_db_readonly(candidate, allow_wal=True)) as conn:
-            receipt = state.read_finalized_build_receipt(conn)
+            receipt = candidate_seal.read_finalized_build_receipt(conn)
         result = rebuild.rebuild_index(config, load_registry(), workspace_id=scope)
         assert result['generation'] == before.generation + 1
         assert read_pointer(config.index_path).path == candidate
@@ -222,7 +222,7 @@ def test_a_second_request_can_adopt_only_a_matching_private_build(tmp_path, same
     assert read_pointer(config.index_path) == before
     target = candidates.next_generation_candidate(config.index_path)
     with closing(connections.open_db_readonly(target, allow_wal=True)) as conn:
-        private = state.read_finalized_build_receipt(conn).build_id
+        private = candidate_seal.read_finalized_build_receipt(conn).build_id
     assert private != original['build_id']
     result = rebuild.rebuild_index(config, registry, workspace_id='ws-a' if same_scope else None)
     assert result['generation'] == before.generation + 1
@@ -251,7 +251,7 @@ def test_a_refresh_the_settings_require_starts_cold_unless_it_continues_a_stoppe
         rebuild.rebuild_index(config, registry, workspace_id=None if same_scope else 'ws-a', precommit_validator=veto)
     with closing(connections.open_db_readonly(candidates.next_generation_candidate(config.index_path),
                                               allow_wal=True)) as conn:
-        private = state.read_finalized_build_receipt(conn).build_id
+        private = candidate_seal.read_finalized_build_receipt(conn).build_id
     result = rebuild.rebuild_index(config, registry, refresh_request=rebuild.RefreshRequest(None, cold=False))
     assert (result['build_id'] == private) == same_scope
     assert (result['mode'], result['start']) == (('full', 'copy') if same_scope else ('cold', 'cold'))

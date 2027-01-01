@@ -23,6 +23,7 @@ from daecore.inference import passage_geometry
 from daecore.memory.projection_outbox import journal_generation_withdrawals
 from daecore.retrieval import sweep
 from daecore.retrieval.build import (
+    candidate_seal,
     global_build,
     identity,
     loss_checks,
@@ -98,10 +99,10 @@ def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, targe
     approved = tuple(approved)
     with ExitStack() as stack:
         target = stack.enter_context(closing(connections.open_db(candidate_path, encryption_key=target_encryption_key)))
-        receipt = state.read_finalized_build_receipt(target)
+        receipt = candidate_seal.read_finalized_build_receipt(target)
         if receipt is None:
             raise ValueError('only a sealed ledger candidate is published')
-        state.verify_finalized_build_receipt(target, receipt)
+        candidate_seal.verify_finalized_build_receipt(target, receipt)
         handoff = state.read_ledger_handoff(target)
         basis = json.loads(handoff.basis_json)
         _require_same_inputs(basis, served, approved)
@@ -194,7 +195,7 @@ def complete_ledger_publication(root_config: Config, *, target_encryption_key: b
             raise state.BuildStateIntegrityError('the interrupted checkpoint restore must be recovered by its restore journal')
     with closing(connections.open_db_readonly(current.path, encryption_key=target_encryption_key,
                                                allow_wal=True)) as conn:
-        state.verify_finalized_build_receipt(conn, receipt)
+        candidate_seal.verify_finalized_build_receipt(conn, receipt)
     _finish(Path(root_config.index_path), current.path, target_encryption_key, after_switch, basis, handoff.outcomes)
     return True
 
@@ -203,14 +204,14 @@ def unfinished_handoff(conn):
     """The handoff a stopped publication still has to complete and the receipt that binds it, or ``(None, None)``."""
     handoff = state.read_ledger_handoff(conn)
     if handoff is None:
-        if state.read_finalized_build_receipt(conn) is not None:
+        if candidate_seal.read_finalized_build_receipt(conn) is not None:
             raise state.BuildStateIntegrityError('the served generation has lost the handoff its receipt binds')
         return None, None
     if handoff.phase == state.HANDOFF_COMPLETE:
         return None, None
     if handoff.phase != state.HANDOFF_HANDED_OVER:
         raise state.BuildStateIntegrityError('only a handed-over generation completes its publication')
-    receipt = state.read_finalized_build_receipt(conn)
+    receipt = candidate_seal.read_finalized_build_receipt(conn)
     if receipt is None:
         raise state.BuildStateIntegrityError('the served handoff has no publication receipt')
     return handoff, receipt
@@ -278,7 +279,7 @@ def _finish(base, path, encryption_key, after_switch, basis, outcomes):
 
 def _complete(path: Path, encryption_key: bytes | None) -> None:
     with closing(connections.open_db(path, encryption_key=encryption_key)) as conn:
-        state.complete_ledger_handoff(conn)
+        candidate_seal.complete_ledger_handoff(conn)
         conn.commit()
         conn.execute('PRAGMA wal_checkpoint(TRUNCATE)')
 

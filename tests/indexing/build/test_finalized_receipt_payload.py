@@ -5,12 +5,14 @@ from pathlib import Path
 import pytest
 
 from daecore.retrieval.build.candidate import CandidateCompatibility, assess_ledger_candidate
+from daecore.retrieval.build.candidate_seal import (
+    finalize_build_state,
+    read_finalized_build_receipt,
+)
 from daecore.retrieval.build.state import (
     complete_stage,
     corpus_membership,
-    finalize_build_state,
     ledger_basis_sha256,
-    read_finalized_build_receipt,
     vector_membership,
 )
 from daecore.storage.index import chunk_projection, connections, vector_encoding
@@ -55,19 +57,17 @@ def _finalized_candidate(path: Path) -> tuple[str, int]:
             stage="rows",
             item_ids=corpus_membership(conn),
             completed_at="2026-08-05T00:01:00Z",
-            ordered_unique=True,
         )
         complete_stage(
             conn,
             stage="embed",
             item_ids=vector_membership(conn),
             completed_at="2026-08-05T00:02:00Z",
-            ordered_unique=True,
         )
         from daecore.storage.index import file_ledger
 
         complete_stage(conn, stage="ledger", item_ids=file_ledger.membership(conn),
-                       completed_at="2026-08-05T00:02:00Z", ordered_unique=True)
+                       completed_at="2026-08-05T00:02:00Z")
         finalize_build_state(conn)
         conn.commit()
         receipt = read_finalized_build_receipt(conn)

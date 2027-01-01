@@ -102,9 +102,6 @@
   "_open_serving_cache",
   "_project_memories"
  ],
- "daecore.retrieval.build.state": [
-  "_verify_search_integrity"
- ],
  "daecore.retrieval.dense": [
   "_directory",
   "_load_code_block",

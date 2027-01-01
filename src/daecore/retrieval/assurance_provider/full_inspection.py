@@ -13,7 +13,7 @@ from daecore.retrieval.assurance_provider.inspection import (
     settings_faults,
 )
 from daecore.retrieval.assurance_provider.search_probe import probe_search
-from daecore.retrieval.build import state
+from daecore.retrieval.build import candidate_seal, state
 from daecore.retrieval.searcher import index_fault
 from daecore.retrieval.workspace_withdrawal import leftover_removals
 from daecore.sqlite_identity import require_database_integrity
@@ -83,7 +83,7 @@ def _handoff_faults(connection: Any) -> int:
     """Whether the switch to this generation still has work to finish, or lost the record of it."""
     try:
         handoff = state.read_ledger_handoff(connection)
-        receipt = state.read_finalized_build_receipt(connection)
+        receipt = candidate_seal.read_finalized_build_receipt(connection)
     except state.BuildStateIntegrityError:
         return 1
     if handoff is not None:

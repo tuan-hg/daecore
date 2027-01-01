@@ -8,7 +8,7 @@ import pytest
 
 from daecore._exclusive_lock import acquire_exclusive
 from daecore.retrieval import embedders
-from daecore.retrieval.build import state
+from daecore.retrieval.build import candidate_seal, state
 from daecore.retrieval.build.candidate_start import CandidateRequest
 from daecore.retrieval.build.ledger_candidate import build_ledger_candidate
 from daecore.retrieval.build.vectors import BuildCancelled
@@ -85,7 +85,7 @@ def _yielded(tmp_path, *, ending='ordinary'):
         rows = file_ledger.read_files(conn, 'ws-a')
         assert (rows['docs/a.md'].verdict, rows['docs/a.md'].pending) == ('indexed', None)
         assert (rows['docs/b.md'].verdict, rows['docs/b.md'].pending) == (None, 'read')
-        assert state.read_finalized_build_receipt(conn) is None
+        assert candidate_seal.read_finalized_build_receipt(conn) is None
         build_id = state.read_build_manifest(conn).build_id
     return workspaces, args, build_id
 

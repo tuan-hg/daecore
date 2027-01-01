@@ -12,6 +12,7 @@ from pathlib import Path
 from daecore import term
 from daecore.retrieval import embedders
 from daecore.retrieval.build import (
+    candidate_seal,
     first_indexing,
     global_build,
     ledger_candidate,
@@ -167,7 +168,7 @@ def _sealed_result(target, plan: Plan) -> dict:
                                               metadata_only=True)) as conn:
         built = results.build_result(conn, embedded=0, cached=conn.execute(
             'SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL').fetchone()[0], start=plan.start.start,
-            start_reason=plan.start.reason, build_id=state.read_finalized_build_receipt(conn).build_id,
+            start_reason=plan.start.reason, build_id=candidate_seal.read_finalized_build_receipt(conn).build_id,
             outcomes=state.read_ledger_handoff(conn).outcomes)
         if plan.request.scope is None:
             projection = json.loads(metadata.get_meta(conn, 'memory_projection_status') or '{}')

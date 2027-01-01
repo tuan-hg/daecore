@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.retrieval.build import state
+from daecore.retrieval.build import candidate_seal, state
 from daecore.storage.index import file_ledger
 from tests._helpers.build_contract import begin_candidate_checkpoint, make_build_semantic_contract
 
@@ -16,7 +16,7 @@ def test_a_handoff_cannot_advance_before_the_candidate_is_sealed(conn):
     with pytest.raises(state.BuildStateIntegrityError):
         state.record_ledger_handed_over(conn)
     with pytest.raises(state.BuildStateIntegrityError):
-        state.complete_ledger_handoff(conn)
+        candidate_seal.complete_ledger_handoff(conn)
     assert state.read_ledger_handoff(conn) == before
 
 

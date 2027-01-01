@@ -89,7 +89,7 @@ def test_completed_stage_seals_exact_membership_not_only_row_count(
     complete_stage(
         conn,
         stage="embed",
-        item_ids=["b", "a", "a"],
+        item_ids=["a", "b"],
         completed_at="2026-07-18T12:02:00Z",
     )
     conn.commit()
@@ -102,32 +102,11 @@ def test_completed_stage_seals_exact_membership_not_only_row_count(
         verify_stage_membership(conn, stage="embed", actual_item_ids=["a", "c"])
 
 
-def test_ordered_stage_membership_matches_general_hash_without_materializing(
-    conn: sqlite3.Connection,
-) -> None:
-    begin_candidate_checkpoint(
-        conn,
-        contract=_contract(),
-        build_id="build-1",
-        started_at="2026-07-18T12:00:00Z",
-    )
-    complete_stage(
-        conn,
-        stage="rows",
-        item_ids=(item for item in ("a", "b", "c")),
-        completed_at="2026-07-18T12:02:00Z",
-        ordered_unique=True,
-    )
-
-    verify_stage_membership(
-        conn,
-        stage="rows",
-        actual_item_ids=["c", "a", "b", "a"],
-    )
+@pytest.mark.parametrize("items", [["b", "a"], ["a", "a"]])
+def test_a_stage_refuses_items_that_are_out_of_order_or_repeated(conn: sqlite3.Connection, items) -> None:
+    """Its digest covers the order, so the same rows in another order would look like other rows."""
+    begin_candidate_checkpoint(conn, contract=_contract(), build_id="build-1", started_at="2026-07-18T12:00:00Z")
     with pytest.raises(BuildStateIntegrityError, match="strictly increasing"):
-        verify_stage_membership(
-            conn,
-            stage="rows",
-            actual_item_ids=["b", "a"],
-            ordered_unique=True,
-        )
+        complete_stage(conn, stage="rows", item_ids=items, completed_at="2026-07-18T12:02:00Z")
+    assert read_stage(conn, "rows") is None
+

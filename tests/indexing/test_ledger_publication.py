@@ -10,7 +10,7 @@ from daecore.memory.projection_outbox import (
     IndexQueryWithdrawalJournal,
     enqueue_query_result_withdrawals,
 )
-from daecore.retrieval.build import global_build, state
+from daecore.retrieval.build import candidate_seal, global_build, state
 from daecore.retrieval.build.candidate_start import CannotContinue
 from daecore.retrieval.build.ledger_publication import (
     CannotPublish,
@@ -310,7 +310,7 @@ def test_a_published_candidate_is_served_and_its_publication_complete(tmp_path, 
     assert _passage_ids(served, 'ws-a') == _passage_ids(candidate, 'ws-a')
     assert _handoff(served).phase == 'complete'
     with closing(connections.open_db(served)) as conn:
-        assert state.read_finalized_build_receipt(conn) is None
+        assert candidate_seal.read_finalized_build_receipt(conn) is None
     assert complete_ledger_publication(workspaces.config) is False
 
 

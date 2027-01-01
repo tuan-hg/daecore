@@ -12,8 +12,9 @@ from daecore import exception_text, file_probe, term
 from daecore.config import Config
 from daecore.memory.canonical.erasure_ledger import ErasureAuthorityError
 from daecore.retrieval import embedders
+from daecore.retrieval.build import candidate_seal, results, state
 from daecore.retrieval.build import residency as build_residency
-from daecore.retrieval.build import results, state
+from daecore.retrieval.build.candidate_seal import finalize_build_state
 from daecore.retrieval.build.contract import BuildSemanticContract
 from daecore.retrieval.build.identity import stamp_index_identity
 from daecore.retrieval.build.memory import (
@@ -25,9 +26,6 @@ from daecore.retrieval.build.memory import (
 from daecore.retrieval.build.metrics import (
     LAST_CANDIDATE_BUILD_METRICS_META,
     BuildMetrics,
-)
-from daecore.retrieval.build.state import (
-    finalize_build_state,
 )
 from daecore.retrieval.build.workspace_progress import report_memory_search
 from daecore.storage.index import connections as _connections
@@ -200,7 +198,7 @@ class CandidateRun:
                 window.discard(self.serving, self.root_config.index_path, self.conn)
         checkpoint()
         embedded = _Embedded(embedder, count, seconds)
-        if corpus_proof is not None and state.corpus_payload_sha256(self.conn) != corpus_proof:
+        if corpus_proof is not None and candidate_seal.corpus_payload_sha256(self.conn) != corpus_proof:
             raise state.BuildStateIntegrityError("the candidate's documents changed after its proof read them")
         _seal_candidate(self, memory=memory, embedded=embedded, decision=decision, reader_rules=reader_rules)
         term.step('ok', 'Corpus checked', detail=f'{term.count(count, "passage text")} embedded', stream=sys.stderr)

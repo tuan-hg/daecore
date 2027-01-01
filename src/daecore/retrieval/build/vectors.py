@@ -172,7 +172,6 @@ def embed_missing_vectors(
             candidate,
             stage="embed",
             actual_item_ids=vector_membership(candidate),
-            ordered_unique=True,
         )
         return VectorStageMetrics()
 
@@ -187,7 +186,6 @@ def embed_missing_vectors(
             stage="embed",
             item_ids=vector_membership(candidate),
             completed_at=_now(),
-            ordered_unique=True,
         )
     return VectorStageMetrics(embedded)
 

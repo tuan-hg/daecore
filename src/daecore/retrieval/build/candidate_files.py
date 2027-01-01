@@ -166,9 +166,9 @@ class CandidateFiles:
         """Seal the rows and the file ledger together, so a resumed build checks both before it writes."""
         completed_at = utc_text()
         state.complete_stage(self._conn, stage='rows', item_ids=state.corpus_membership(self._conn),
-                             completed_at=completed_at, ordered_unique=True)
+                             completed_at=completed_at)
         state.complete_stage(self._conn, stage='ledger', item_ids=file_ledger.membership(self._conn),
-                             completed_at=completed_at, ordered_unique=True)
+                             completed_at=completed_at)
         # Publication asks for the operator's leave again before it drops what this run dropped.
         state.record_ledger_dropped(self._conn, self.dropped, outcomes=self.outcomes,
                                     emptied=emptied_workspaces(self._conn, self._serving, self._looks))

@@ -19,7 +19,7 @@ from daecore import file_probe, term
 from daecore.chunk_identity import canonical_json
 from daecore.config import Config
 from daecore.retrieval import embedders, freshness
-from daecore.retrieval.build import candidate, pipeline, state, vectors
+from daecore.retrieval.build import candidate, candidate_seal, pipeline, state, vectors
 from daecore.retrieval.build.candidate_files import CandidateFiles, utc_text
 from daecore.retrieval.build.candidate_start import (
     CandidateRequest,
@@ -109,7 +109,7 @@ def build_ledger_candidate(root_config: Config, request: CandidateRequest, *, ca
                             close_projections=projections.close, window=window)
         return {**result, 'outcomes': files.outcomes, 'unfinished': files.unfinished,
                 'start': begun.start, 'start_reason': begun.reason, 'dropped': files.dropped,
-                'build_id': state.read_finalized_build_receipt(conn).build_id}
+                'build_id': candidate_seal.read_finalized_build_receipt(conn).build_id}
 
 
 def _approved_looks(request: CandidateRequest) -> dict:
@@ -122,7 +122,7 @@ def _proved_documents(conn, documents_sealed: Callable[[object], None] | None) -
     """Let a restore prove the sealed documents. Returns the digest they must still have at the seal."""
     if documents_sealed is None:
         return None
-    proved = state.corpus_payload_sha256(conn)
+    proved = candidate_seal.corpus_payload_sha256(conn)
     documents_sealed(conn)
     return proved
 
@@ -222,7 +222,7 @@ def _update_words(conn) -> None:
 def _continued(conn, basis: dict, serving) -> state.LedgerBuildRecord:
     """Check a stopped candidate before anything is written to it, reopen its sealed stages, and return its build
     record."""
-    if state.read_finalized_build_receipt(conn) is not None:
+    if candidate_seal.read_finalized_build_receipt(conn) is not None:
         raise ValueError('a sealed candidate is published, not continued')
     record = state.read_ledger_build_record(conn)
     if record.basis_json != canonical_json(basis):

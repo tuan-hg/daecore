@@ -16,9 +16,7 @@ from daecore.retrieval.build.contract import (
     BuildSemanticContract,
 )
 from daecore.storage.index import file_ledger
-from daecore.storage.index.document_reads import document_membership, document_payload_membership
-from daecore.storage.index.document_schema import document_integrity_faults
-from daecore.storage.index.schema import CHUNK_COLUMNS
+from daecore.storage.index.document_reads import document_membership
 
 
 class BuildStateIntegrityError(ValueError):
@@ -78,44 +76,6 @@ class BuildStage:
 
 
 FINALIZED_BUILD_RECEIPT_META = "resumable_build_receipt"
-
-
-@dataclass(frozen=True)
-class FinalizedBuildReceipt:
-    """Compact proof retained only across a pre-publication failure."""
-
-    build_id: str
-    semantic_contract_sha256: str
-    source_revision_sha256: str
-    started_at: str
-    rows_count: int
-    rows_sha256: str
-    vectors_count: int
-    vectors_sha256: str
-    ledger_count: int
-    ledger_sha256: str
-    handoff_sha256: str
-
-    @property
-    def canonical_json(self) -> str:
-        return json.dumps(
-            {
-                "build_id": self.build_id,
-                "handoff_sha256": self.handoff_sha256,
-                "ledger_count": self.ledger_count,
-                "ledger_sha256": self.ledger_sha256,
-                "rows_count": self.rows_count,
-                "rows_sha256": self.rows_sha256,
-                "semantic_contract_sha256": self.semantic_contract_sha256,
-                "source_revision_sha256": self.source_revision_sha256,
-                "started_at": self.started_at,
-                "vectors_count": self.vectors_count,
-                "vectors_sha256": self.vectors_sha256,
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-        )
 
 
 _SCHEMA = """
@@ -299,37 +259,21 @@ def read_ledger_handoff(conn: sqlite3.Connection) -> LedgerHandoff | None:
     if row is None:
         return None
     try:
-        fork = json.loads(row[1])
-        dropped = tuple(str(item) for item in json.loads(row[2]))
-        emptied = tuple(str(item) for item in json.loads(row[6]))
-        outcomes = json.loads(row[7])
-        if not isinstance(outcomes, dict) or not all(isinstance(value, str) for value in outcomes.values()):
-            raise ValueError('expected workspace outcomes')
+        return _parse_handoff(row)
     except (TypeError, ValueError) as exc:
         raise BuildStateIntegrityError('candidate handoff is malformed') from exc
-    return LedgerHandoff(None if row[0] is None else str(row[0]), fork, dropped, emptied, outcomes, bool(row[3]), str(row[4]),
-                         None if row[5] is None else str(row[5]))
 
 
-def _seal_handoff(conn: sqlite3.Connection) -> str:
-    """Seal a ledger build's handoff with its basis and the ledger as it stands, and return the digest its receipt
-    binds. The basis is copied from the build record, which finalization drops."""
-    handoff = read_ledger_handoff(conn)
-    if handoff is None or handoff.phase != HANDOFF_BUILDING:
-        raise BuildStateIntegrityError('a ledger build cannot finalize without the handoff it began')
-    conn.execute('UPDATE build_handoff SET basis_json = (SELECT basis_json FROM build_ledger WHERE singleton = 1), '
-                 'phase = ?, operations_sha256 = ? WHERE singleton = 1',
-                 (HANDOFF_SEALED, file_ledger.contents_sha256(conn)))
-    return handoff.sealed_sha256
-
-
-def _verify_handoff(conn: sqlite3.Connection, receipt: FinalizedBuildReceipt) -> None:
-    handoff = read_ledger_handoff(conn)
-    if (handoff is None or handoff.sealed_sha256 != receipt.handoff_sha256 or handoff.basis_json is None
-            or sha256_text(handoff.basis_json) != receipt.source_revision_sha256):
-        raise BuildStateIntegrityError('finalized build receipt does not match candidate handoff')
-    if handoff.operations_sha256 != file_ledger.contents_sha256(conn):
-        raise BuildStateIntegrityError("candidate file ledger's operational state does not match its handoff")
+def _parse_handoff(row) -> LedgerHandoff:
+    basis, fork, dropped, resumed, phase, operations, emptied, outcomes = row
+    outcomes = json.loads(outcomes)
+    if not isinstance(outcomes, dict) or not all(isinstance(value, str) for value in outcomes.values()):
+        raise ValueError('expected workspace outcomes')
+    return LedgerHandoff(
+        basis_json=None if basis is None else str(basis), fork=json.loads(fork),
+        dropped=tuple(str(item) for item in json.loads(dropped)), emptied=tuple(str(item) for item in json.loads(emptied)),
+        outcomes=outcomes, resumed=bool(resumed), phase=str(phase),
+        operations_sha256=None if operations is None else str(operations))
 
 
 def record_ledger_handed_over(conn: sqlite3.Connection) -> None:
@@ -339,16 +283,6 @@ def record_ledger_handed_over(conn: sqlite3.Connection) -> None:
                  (HANDOFF_HANDED_OVER, file_ledger.contents_sha256(conn), HANDOFF_SEALED, HANDOFF_HANDED_OVER))
     if conn.execute('SELECT changes()').fetchone()[0] != 1:
         raise BuildStateIntegrityError('only a sealed candidate is handed over')
-
-
-def complete_ledger_handoff(conn: sqlite3.Connection) -> None:
-    """Mark the publication of a served generation's handoff complete and drop its receipt: from the switch on,
-    writers change its ledger and nothing checks the seal again. Caller owns the transaction."""
-    conn.execute('UPDATE build_handoff SET phase = ? WHERE singleton = 1 AND phase = ?',
-                 (HANDOFF_COMPLETE, HANDOFF_HANDED_OVER))
-    if conn.execute('SELECT changes()').fetchone()[0] != 1:
-        raise BuildStateIntegrityError('only a handed-over generation completes its publication')
-    clear_finalized_build_receipt(conn)
 
 
 def _begin_manifest(conn: sqlite3.Connection, *, contract: BuildSemanticContract, basis_sha256: str, build_id: str,
@@ -389,16 +323,23 @@ def read_build_manifest(conn: sqlite3.Connection) -> BuildManifest:
         started_at=str(row[5]),
         finalized=bool(row[6]),
     )
-    if not manifest.build_id or manifest.phase != "ledger" or not manifest.started_at:
+    _require_sound_manifest(manifest)
+    _require_sound_contract(manifest)
+    return manifest
+
+
+def _require_sound_manifest(manifest: BuildManifest) -> None:
+    if not (manifest.build_id and manifest.started_at) or manifest.phase != "ledger":
         raise BuildStateIntegrityError("candidate build manifest has empty identity fields")
     if not is_sha256(manifest.semantic_contract_sha256):
         raise BuildStateIntegrityError("candidate semantic contract hash is malformed")
     if not is_sha256(manifest.source_revision_sha256):
         raise BuildStateIntegrityError("candidate source revision hash is malformed")
-    observed_contract_hash = hashlib.sha256(
-        manifest.semantic_contract_json.encode("utf-8")
-    ).hexdigest()
-    if observed_contract_hash != manifest.semantic_contract_sha256:
+
+
+def _require_sound_contract(manifest: BuildManifest) -> None:
+    """The stored contract is the one its hash names, and this version can read it."""
+    if sha256_text(manifest.semantic_contract_json) != manifest.semantic_contract_sha256:
         raise BuildStateIntegrityError(
             "candidate semantic contract hash does not match stored contract bytes"
         )
@@ -414,16 +355,9 @@ def read_build_manifest(conn: sqlite3.Connection) -> BuildManifest:
         raise BuildStateIntegrityError(
             "candidate semantic contract uses an unsupported build state version"
         )
-    return manifest
 
 
-def _membership(items: Iterable[str]) -> tuple[int, str]:
-    normalized = tuple(sorted({str(item) for item in items}))
-    payload = json.dumps(normalized, ensure_ascii=False, separators=(",", ":"))
-    return len(normalized), hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
-def _ordered_unique_membership(items: Iterable[str]) -> tuple[int, str]:
+def membership(items: Iterable[str]) -> tuple[int, str]:
     """Hash an already sorted unique stream without retaining it in memory."""
     digest = hashlib.sha256()
     digest.update(b"[")
@@ -456,12 +390,10 @@ def complete_stage(
     stage: str,
     item_ids: Iterable[str],
     completed_at: str,
-    ordered_unique: bool = False,
 ) -> None:
-    """Seal one stage's complete, order-independent item membership."""
+    """Seal one stage's complete membership. ``item_ids`` comes sorted and without repeats."""
     if not stage or not completed_at:
         raise ValueError("stage and completed time must not be empty")
-    membership = _ordered_unique_membership if ordered_unique else _membership
     item_count, membership_sha256 = membership(item_ids)
     existing = read_stage(conn, stage)
     if existing is not None:
@@ -495,12 +427,7 @@ def read_stage(conn: sqlite3.Connection, stage: str) -> BuildStage | None:
         membership_sha256=str(row[2]),
         completed_at=str(row[3]),
     )
-    if (
-        not result.stage
-        or not result.completed_at
-        or result.item_count < 0
-        or not is_sha256(result.membership_sha256)
-    ):
+    if not all((result.stage, result.completed_at, result.item_count >= 0, is_sha256(result.membership_sha256))):
         raise BuildStateIntegrityError(f"completed stage {stage!r} is malformed")
     return result
 
@@ -524,13 +451,11 @@ def verify_stage_membership(
     *,
     stage: str,
     actual_item_ids: Iterable[str],
-    ordered_unique: bool = False,
 ) -> None:
     """Prove actual candidate rows match a completed stage's sealed members."""
     expected = read_stage(conn, stage)
     if expected is None:
         raise BuildStateIntegrityError(f"stage {stage!r} is not complete")
-    membership = _ordered_unique_membership if ordered_unique else _membership
     item_count, membership_sha256 = membership(actual_item_ids)
     if (
         expected.item_count != item_count
@@ -539,78 +464,6 @@ def verify_stage_membership(
         raise BuildStateIntegrityError(
             f"stage {stage!r} membership does not match candidate rows"
         )
-
-
-def _parse_finalized_build_receipt(raw: str) -> FinalizedBuildReceipt:
-    try:
-        payload = json.loads(raw)
-    except (TypeError, ValueError) as exc:
-        raise BuildStateIntegrityError(
-            "finalized build receipt is not valid JSON"
-        ) from exc
-    expected_keys = {
-        "build_id",
-        "handoff_sha256",
-        "ledger_count",
-        "ledger_sha256",
-        "rows_count",
-        "rows_sha256",
-        "semantic_contract_sha256",
-        "source_revision_sha256",
-        "started_at",
-        "vectors_count",
-        "vectors_sha256",
-    }
-    if not isinstance(payload, dict) or set(payload) != expected_keys:
-        raise BuildStateIntegrityError("finalized build receipt has an invalid schema")
-    try:
-        receipt = FinalizedBuildReceipt(
-            build_id=str(payload["build_id"]),
-            semantic_contract_sha256=str(payload["semantic_contract_sha256"]),
-            source_revision_sha256=str(payload["source_revision_sha256"]),
-            started_at=str(payload["started_at"]),
-            rows_count=int(payload["rows_count"]),
-            rows_sha256=str(payload["rows_sha256"]),
-            vectors_count=int(payload["vectors_count"]),
-            vectors_sha256=str(payload["vectors_sha256"]),
-            ledger_count=int(payload["ledger_count"]),
-            ledger_sha256=str(payload["ledger_sha256"]),
-            handoff_sha256=str(payload["handoff_sha256"]),
-        )
-    except (TypeError, ValueError) as exc:
-        raise BuildStateIntegrityError("finalized build receipt is malformed") from exc
-    if not receipt.build_id or not receipt.started_at:
-        raise BuildStateIntegrityError("finalized build receipt has empty identity fields")
-    if receipt.rows_count < 0 or receipt.vectors_count < 0 or receipt.ledger_count < 0:
-        raise BuildStateIntegrityError("finalized build receipt has negative counts")
-    for value in (
-        receipt.semantic_contract_sha256,
-        receipt.source_revision_sha256,
-        receipt.rows_sha256,
-        receipt.vectors_sha256,
-        receipt.ledger_sha256,
-        receipt.handoff_sha256,
-    ):
-        if not is_sha256(value):
-            raise BuildStateIntegrityError("finalized build receipt has a malformed hash")
-    return receipt
-
-
-def read_finalized_build_receipt(
-    conn: sqlite3.Connection,
-) -> FinalizedBuildReceipt | None:
-    row = conn.execute(
-        "SELECT value FROM daecore_meta WHERE key = ?",
-        (FINALIZED_BUILD_RECEIPT_META,),
-    ).fetchone()
-    return None if row is None else _parse_finalized_build_receipt(str(row[0]))
-
-
-def clear_finalized_build_receipt(conn: sqlite3.Connection) -> None:
-    conn.execute(
-        "DELETE FROM daecore_meta WHERE key = ?",
-        (FINALIZED_BUILD_RECEIPT_META,),
-    )
 
 
 def corpus_membership(conn: sqlite3.Connection) -> Iterable[str]:
@@ -641,176 +494,6 @@ def vector_membership(conn: sqlite3.Connection) -> Iterable[str]:
     )
 
 
-def _chunk_payload_membership(
-    conn: sqlite3.Connection, table: str, prefix: str, predicate: str,
-) -> Iterable[str]:
-    columns = ", ".join(CHUNK_COLUMNS)
-    rows = conn.execute(f"SELECT {columns} FROM {table} {predicate} ORDER BY id")
-    for row in rows:
-        # Digest bytes are bound as their hex form, the identity a row
-        # exposes and the one the JSON payload can carry.
-        payload = json.dumps(
-            [value.hex() if isinstance(value, bytes) else value
-             for value in (row[column] for column in CHUNK_COLUMNS)],
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-        yield f"{prefix}:{row['id']}\x00{payload}"
-
-
-def _corpus_payload_membership(conn: sqlite3.Connection) -> Iterable[str]:
-    """Return ordered row identities bound to every persisted column value."""
-
-    return chain(
-        _chunk_payload_membership(conn, "chunks", "chunk", "WHERE memory_id IS NULL"),
-        document_payload_membership(conn),
-    )
-
-
-def corpus_payload_sha256(conn: sqlite3.Connection) -> str:
-    """A digest of the corpus passages and documents with every value they store: what a proof that reads the
-    candidate's documents relied on."""
-    return _ordered_unique_membership(_corpus_payload_membership(conn))[1]
-
-
-def _vector_payload_membership(conn: sqlite3.Connection) -> Iterable[str]:
-    """Return ordered vector identities bound to the exact shared payload bytes."""
-
-    for row in conn.execute(
-        "SELECT c.id, v.embedding_ref FROM chunks c "
-        "JOIN chunk_search_atoms r ON r.chunk_id=c.id "
-        "JOIN vec_chunks v ON v.rowid=r.atom_id "
-        "WHERE c.memory_id IS NULL ORDER BY c.id"
-    ):
-        digest = bytes(row[1]).hex()
-        yield f"{row[0]}\x00{digest}"
-
-
-def _verify_search_integrity(conn: sqlite3.Connection) -> None:
-    from daecore.storage.index.search_atoms import search_integrity_faults
-
-    faults = search_integrity_faults(conn)
-    if faults:
-        raise BuildStateIntegrityError(
-            f'candidate search ownership is inconsistent: {", ".join(faults)}'
-        )
-    document_faults = document_integrity_faults(conn)
-    if document_faults:
-        raise BuildStateIntegrityError(
-            f'candidate source documents are inconsistent: {", ".join(document_faults)}'
-        )
-    from daecore.storage.index.errors import SchemaMismatchError
-    from daecore.storage.index.lexical import verify_integrity
-
-    try:
-        verify_integrity(conn)
-    except SchemaMismatchError as exc:
-        raise BuildStateIntegrityError(
-            "candidate keyword payload does not match candidate rows"
-        ) from exc
-    from daecore.storage.index.payloads import verify_payloads
-
-    try:
-        verify_payloads(conn)
-    except SchemaMismatchError as exc:
-        raise BuildStateIntegrityError('candidate shared retrieval data does not match its references') from exc
-
-
-def verify_finalized_build_receipt(
-    conn: sqlite3.Connection,
-    receipt: FinalizedBuildReceipt,
-) -> None:
-    rows_count, rows_sha256 = _ordered_unique_membership(
-        _corpus_payload_membership(conn)
-    )
-    vectors_count, vectors_sha256 = _ordered_unique_membership(
-        _vector_payload_membership(conn)
-    )
-    if (rows_count, rows_sha256) != (receipt.rows_count, receipt.rows_sha256):
-        raise BuildStateIntegrityError(
-            "finalized build receipt does not match candidate corpus rows"
-        )
-    if (vectors_count, vectors_sha256) != (
-        receipt.vectors_count,
-        receipt.vectors_sha256,
-    ):
-        raise BuildStateIntegrityError(
-            "finalized build receipt does not match candidate vectors"
-        )
-    if _ordered_unique_membership(file_ledger.membership(conn)) != (receipt.ledger_count, receipt.ledger_sha256):
-        raise BuildStateIntegrityError(
-            "finalized build receipt does not match candidate file ledger"
-        )
-    _verify_handoff(conn, receipt)
-    _verify_search_integrity(conn)
-
-
-def finalize_build_state(conn: sqlite3.Connection) -> None:
-    """Replace private checkpoint tables with one compact completion receipt."""
-    missing = [
-        stage
-        for stage in ("rows", "embed")
-        if read_stage(conn, stage) is None
-    ]
-    if missing:
-        raise BuildStateIntegrityError(
-            f"candidate cannot finalize before stages complete: {missing}"
-        )
-    manifest = read_build_manifest(conn)
-    rows = read_stage(conn, "rows")
-    vectors = read_stage(conn, "embed")
-    assert rows is not None and vectors is not None
-    verify_stage_membership(
-        conn,
-        stage="rows",
-        actual_item_ids=corpus_membership(conn),
-        ordered_unique=True,
-    )
-    verify_stage_membership(
-        conn,
-        stage="embed",
-        actual_item_ids=vector_membership(conn),
-        ordered_unique=True,
-    )
-    verify_stage_membership(conn, stage="ledger", actual_item_ids=file_ledger.membership(conn), ordered_unique=True)
-    rows_count, rows_sha256 = _ordered_unique_membership(
-        _corpus_payload_membership(conn)
-    )
-    vectors_count, vectors_sha256 = _ordered_unique_membership(
-        _vector_payload_membership(conn)
-    )
-    ledger_count, ledger_sha256 = _ordered_unique_membership(file_ledger.membership(conn))
-    from daecore.storage.index.lexical import prepare_commit
-
-    prepare_commit(conn)
-    _verify_search_integrity(conn)
-    receipt = FinalizedBuildReceipt(
-        build_id=manifest.build_id,
-        semantic_contract_sha256=manifest.semantic_contract_sha256,
-        source_revision_sha256=manifest.source_revision_sha256,
-        started_at=manifest.started_at,
-        rows_count=rows_count,
-        rows_sha256=rows_sha256,
-        vectors_count=vectors_count,
-        vectors_sha256=vectors_sha256,
-        ledger_count=ledger_count,
-        ledger_sha256=ledger_sha256,
-        handoff_sha256=_seal_handoff(conn),
-    )
-    conn.execute(
-        "INSERT INTO daecore_meta(key, value) VALUES (?, ?) "
-        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        (FINALIZED_BUILD_RECEIPT_META, receipt.canonical_json),
-    )
-    for table in (
-        "build_stages",
-        "build_ledger",
-        "build_ledger_copied",
-        "build_manifest",
-    ):
-        conn.execute(f"DROP TABLE {table}")
-
-
 def reopen_stages(conn: sqlite3.Connection) -> None:
     """Withdraw every sealed stage of a candidate a build is about to change again. Caller owns the transaction."""
     conn.execute("DELETE FROM build_stages")
@@ -822,17 +505,13 @@ __all__ = [
     "BuildStage",
     "FINALIZED_BUILD_RECEIPT_META",
     "HANDOFF_COMPLETE",
-    "FinalizedBuildReceipt",
     "LedgerBuildRecord",
     "LedgerHandoff",
-    "clear_finalized_build_receipt",
-    "complete_ledger_handoff",
     "complete_stage",
     "corpus_membership",
-    "corpus_payload_sha256",
-    "finalize_build_state",
     "initialize_ledger_build_state",
     "ledger_basis_sha256",
+    "membership",
     "read_build_manifest",
     "read_ledger_build_record",
     "read_ledger_handoff",
@@ -841,9 +520,7 @@ __all__ = [
     "record_ledger_resumed",
     "reopen_stages",
     "read_completed_stages",
-    "read_finalized_build_receipt",
     "read_stage",
-    "verify_finalized_build_receipt",
     "verify_stage_membership",
     "vector_membership",
 ]

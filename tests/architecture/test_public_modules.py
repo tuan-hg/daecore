@@ -277,6 +277,7 @@ PUBLIC_MODULES = {
     'daecore.memory.native_import': frozenset({'daecore.memory.native_import'}),
     'daecore.retrieval': frozenset({
         'daecore.retrieval',
+        'daecore.retrieval.build.candidate_seal',
         'daecore.retrieval.build.candidate_start',
         'daecore.retrieval.build.global_build',
         'daecore.retrieval.build.identity',

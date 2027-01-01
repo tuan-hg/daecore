@@ -162,12 +162,13 @@ def test_vector_replacement_and_rollback_preserve_shared_ownership(index):
 
 
 def test_missing_text_reference_blocks_publication(index):
-    from daecore.retrieval.build.state import BuildStateIntegrityError, _verify_search_integrity
+    from daecore.retrieval.build.candidate_seal import verify_search_integrity
+    from daecore.retrieval.build.state import BuildStateIntegrityError
 
     _put(index, 'docs/a.md', 'anchor text')
     index.execute('DELETE FROM chunk_search_atoms')
     with pytest.raises(BuildStateIntegrityError, match='missing or mismatched text reference'):
-        _verify_search_integrity(index)
+        verify_search_integrity(index)
 
 
 def test_explicit_repair_replaces_bad_shared_vector_and_rolls_back(index):
@@ -311,13 +312,14 @@ def test_finite_peak_with_overflowing_components_is_refused(index, repair):
 
 
 def test_wrong_reference_content_blocks_publication(index):
-    from daecore.retrieval.build.state import BuildStateIntegrityError, _verify_search_integrity
+    from daecore.retrieval.build.candidate_seal import verify_search_integrity
+    from daecore.retrieval.build.state import BuildStateIntegrityError
 
     rowid = _put(index, 'docs/a.md', 'anchor text')
     changed = payloads(index).stage(b'changed')
     index.execute('UPDATE chunks SET content_ref_bytes=?,content_length=7 WHERE rowid=?', (changed, rowid))
     with pytest.raises(BuildStateIntegrityError, match='missing or mismatched text reference'):
-        _verify_search_integrity(index)
+        verify_search_integrity(index)
 
 
 def test_binder_refuses_missing_chunk_without_leaving_search_text(index):

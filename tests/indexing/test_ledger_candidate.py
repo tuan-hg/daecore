@@ -16,7 +16,7 @@ import pytest
 from daecore.config import load_authority_document, load_config, resolve_workspace_policy
 from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal
 from daecore.retrieval import embedders, rebuild
-from daecore.retrieval.build import global_build, state
+from daecore.retrieval.build import candidate_seal, global_build, state
 from daecore.retrieval.build.candidate_start import CandidateRequest, CannotContinue
 from daecore.retrieval.build.ledger_candidate import build_ledger_candidate
 from daecore.retrieval.build.loss_checks import LossNotProven
@@ -670,7 +670,7 @@ def test_how_a_candidate_starts_is_part_of_what_it_is_built_from(tmp_path):
     for cold in (False, True):
         candidate, _result = workspaces.candidate('ws-a', cold=cold)
         with closing(connections.open_db(candidate)) as conn:
-            bases.append(state.read_finalized_build_receipt(conn).source_revision_sha256)
+            bases.append(candidate_seal.read_finalized_build_receipt(conn).source_revision_sha256)
 
     # A build resumed from this basis must not take a cold candidate for a copy, or a copy for a cold one.
     assert bases[0] != bases[1]
@@ -812,7 +812,7 @@ def test_a_copy_splits_all_the_text_an_earlier_version_stored_again_without_its_
     with closing(connections.open_db(candidate)) as conn:
         assert lexical.word_rule_fault(conn) is None
         assert not conn.execute('SELECT word FROM document_loose_words').fetchall()
-        state.verify_finalized_build_receipt(conn, state.read_finalized_build_receipt(conn))
+        candidate_seal.verify_finalized_build_receipt(conn, candidate_seal.read_finalized_build_receipt(conn))
 
 
 def test_a_stopped_build_keeps_the_words_it_split_again(tmp_path, monkeypatch):
@@ -1055,13 +1055,13 @@ def test_a_sealed_candidate_whose_ledger_changed_no_longer_matches_its_receipt(t
     candidate, _result = workspaces.candidate('ws-a')
 
     with closing(connections.open_db(candidate)) as conn:
-        receipt = state.read_finalized_build_receipt(conn)
-        state.verify_finalized_build_receipt(conn, receipt)
+        receipt = candidate_seal.read_finalized_build_receipt(conn)
+        candidate_seal.verify_finalized_build_receipt(conn, receipt)
         # A row lost after the seal, as a damaged or edited candidate could lose it.
         conn.execute("DELETE FROM ledger_files WHERE workspace_id = 'ws-a' AND source_path = 'docs/b.md'")
         conn.commit()
         with pytest.raises(BuildStateIntegrityError, match='does not match candidate file ledger'):
-            state.verify_finalized_build_receipt(conn, receipt)
+            candidate_seal.verify_finalized_build_receipt(conn, receipt)
 
 
 class _Stopped(BaseException):
@@ -1137,8 +1137,8 @@ def _assess(path: Path, *, basis_sha256: str | None = None):
     from daecore.retrieval.build.candidate import assess_ledger_candidate
 
     with closing(connections.open_db(path)) as conn:
-        manifest = state.read_build_manifest(conn) if state.read_finalized_build_receipt(conn) is None else None
-        receipt = state.read_finalized_build_receipt(conn)
+        manifest = state.read_build_manifest(conn) if candidate_seal.read_finalized_build_receipt(conn) is None else None
+        receipt = candidate_seal.read_finalized_build_receipt(conn)
     contract = manifest.semantic_contract_sha256 if manifest else receipt.semantic_contract_sha256
     held = manifest.source_revision_sha256 if manifest else receipt.source_revision_sha256
     return assess_ledger_candidate(path, expected_contract=SimpleNamespace(sha256=contract),
@@ -1265,7 +1265,7 @@ def test_a_sealed_ledger_candidate_is_assessed_by_its_receipt(tmp_path):
 
 def _build_id(path: Path) -> str:
     with closing(connections.open_db(path)) as conn:
-        receipt = state.read_finalized_build_receipt(conn)
+        receipt = candidate_seal.read_finalized_build_receipt(conn)
         return receipt.build_id if receipt is not None else state.read_build_manifest(conn).build_id
 
 
@@ -1385,13 +1385,13 @@ def test_a_sealed_candidate_is_not_continued_or_written_to(tmp_path):
     workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
     workspaces.candidate('ws-a')
     with closing(connections.open_db(workspaces.target)) as conn:
-        receipt = state.read_finalized_build_receipt(conn)
+        receipt = candidate_seal.read_finalized_build_receipt(conn)
 
     with pytest.raises(ValueError, match='sealed candidate is published'):
         workspaces.resume('ws-a')
     with closing(connections.open_db(workspaces.target)) as conn:
-        assert state.read_finalized_build_receipt(conn) == receipt
-        state.verify_finalized_build_receipt(conn, receipt)
+        assert candidate_seal.read_finalized_build_receipt(conn) == receipt
+        candidate_seal.verify_finalized_build_receipt(conn, receipt)
 
 
 def _handoff(path: Path) -> state.LedgerHandoff:
@@ -1442,12 +1442,12 @@ def test_a_sealed_candidate_whose_handoff_changed_no_longer_matches_its_receipt(
     candidate, _result = workspaces.candidate('ws-a')
 
     with closing(connections.open_db(candidate)) as conn:
-        receipt = state.read_finalized_build_receipt(conn)
-        state.verify_finalized_build_receipt(conn, receipt)
+        receipt = candidate_seal.read_finalized_build_receipt(conn)
+        candidate_seal.verify_finalized_build_receipt(conn, receipt)
         conn.execute(f'UPDATE build_handoff SET {field} = ?', (value,))
         conn.commit()
         with pytest.raises(BuildStateIntegrityError, match='does not match candidate handoff'):
-            state.verify_finalized_build_receipt(conn, receipt)
+            candidate_seal.verify_finalized_build_receipt(conn, receipt)
 
 
 @pytest.mark.parametrize('damage', [
@@ -1464,13 +1464,13 @@ def test_a_sealed_candidate_whose_counters_or_deadlines_changed_is_refused(tmp_p
         candidate, _result = workspaces.candidate('ws-a')
 
     with closing(connections.open_db(candidate)) as conn:
-        receipt = state.read_finalized_build_receipt(conn)
-        state.verify_finalized_build_receipt(conn, receipt)
+        receipt = candidate_seal.read_finalized_build_receipt(conn)
+        candidate_seal.verify_finalized_build_receipt(conn, receipt)
         # A change the ledger's membership leaves out: only the sealed operational state can notice it.
         assert conn.execute(damage).rowcount == 1
         conn.commit()
         with pytest.raises(BuildStateIntegrityError, match='operational state'):
-            state.verify_finalized_build_receipt(conn, receipt)
+            candidate_seal.verify_finalized_build_receipt(conn, receipt)
 
 
 @pytest.mark.usefixtures('generation_publication_authority')
