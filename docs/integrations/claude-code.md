@@ -14,7 +14,7 @@ daecore setup --host claude
 2. Ask the agent to call Daecore's `health` tool. It should report `healthy`,
    or name the checks that are unavailable.
 3. Run the [first-memory check](../quickstart.md#3-check-the-connection-and-first-memory)
-   to confirm that a fresh session recalls a saved note.
+   to confirm that a fresh session recalls a saved memory.
 
 Claude Code's own tool permissions still apply to Daecore's tools.
 
@@ -36,9 +36,9 @@ instead. Setup adds no section to your `CLAUDE.md`, does not change
 
 ## Claude Code's own memory
 
-Claude Code keeps its memory in local files, so Daecore can keep a copy in sync.
-That is separate from this connection: setup asks which memory to connect. See
-[agent memory sync](../agent-memory.md#agent-memory-sync).
+Claude Code keeps notes for itself in local files. Daecore can sync them as
+[agent memory](../agent-memory.md#agent-memory-sync), so that your other agents can
+search them. That is separate from this connection, and setup asks for it.
 
 ## Troubleshooting
 

@@ -15,7 +15,7 @@ daecore setup --host codex
 2. Ask the agent to call Daecore's `health` tool. It should report `healthy`,
    or name the checks that are unavailable.
 3. Run the [first-memory check](../quickstart.md#3-check-the-connection-and-first-memory)
-   to confirm that a fresh session recalls a saved note.
+   to confirm that a fresh session recalls a saved memory.
 
 ## What setup writes
 
@@ -29,7 +29,7 @@ With `CODEX_HOME` set, both files are in that folder instead. Project-local
 
 The Codex CLI, its IDE extension and the ChatGPT desktop app share this connection
 file. Daecore's automatic tests cover the CLI. Codex cloud tasks run on a remote
-machine, so they cannot reach this local connection.
+server, so they cannot reach this local connection.
 
 > [!NOTE]
 > Codex reads a nonempty `AGENTS.override.md` in the same folder instead of
@@ -50,15 +50,15 @@ Correction tools stay under Codex's own approval policy.
 - **For tools Daecore serves without a managed table,** Codex's own tables are
   kept. Tables for removed tools are removed.
 
-A matching unmarked Daecore server table can be adopted, and a differing one is
-reported for review. Daecore's own marked tables are restored, and other MCP
-server entries are kept. See [edited agent app files](../reference/approvals.md#edited-agent-app-files).
+If `config.toml` already has a table for Daecore without its markers, setup takes it
+over when it matches, and reports it when it differs. Daecore's own marked tables are
+put back, and other MCP server entries are kept. See [edited agent app files](../reference/approvals.md#edited-agent-app-files).
 
 ## Codex's own memory
 
-Codex keeps its memory in local files once memories are turned on, so Daecore
-can keep a copy in sync. That is separate from this connection: setup asks
-which memory to connect. See [agent memory sync](../agent-memory.md#agent-memory-sync).
+Once its memories are turned on, Codex keeps notes for itself in local files. Daecore
+can sync them as [agent memory](../agent-memory.md#agent-memory-sync), so that your other
+agents can search them. That is separate from this connection, and setup asks for it.
 
 ## Troubleshooting
 

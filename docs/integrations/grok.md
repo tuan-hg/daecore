@@ -19,7 +19,7 @@ daecore setup --host grok
 2. Ask the agent to call Daecore's `health` tool. It should report `healthy`,
    or name the checks that are unavailable.
 3. Run the [first-memory check](../quickstart.md#3-check-the-connection-and-first-memory)
-   to confirm that a fresh session recalls a saved note.
+   to confirm that a fresh session recalls a saved memory.
 
 Tool calls remain subject to Grok Build's own policy.
 
@@ -58,7 +58,7 @@ the terminal app also loads Claude Code's copy of the instructions.
 
 Grok Build's desktop app documents no memory of its own. Its terminal app has an
 experimental memory, off by default, kept as Markdown files under `~/.grok/`;
-Daecore does not sync it. Agents in Grok Build can still save to Daecore
+Daecore does not sync it. A connected Grok Build agent can save to Daecore
 directly.
 
 ## Troubleshooting

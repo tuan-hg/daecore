@@ -19,7 +19,7 @@ daecore setup --host devin
 2. Ask the agent to call Daecore's `health` tool. It should report `healthy`,
    or name the checks that are unavailable.
 3. Run the [first-memory check](../quickstart.md#3-check-the-connection-and-first-memory)
-   to confirm continuity across sessions or agents.
+   to confirm that a fresh session recalls a saved memory.
 
 Devin asks before each MCP tool call by default. To stop asking, add
 `mcp__daecore__*` to `permissions.allow` in your user `config.json`. Setup does
@@ -52,8 +52,8 @@ already shows `daecore` before you run this setup. After setup, Devin uses its o
 
 > [!NOTE]
 > An imported connection carries no instructions: Devin imports
-> `~/.claude/CLAUDE.md`, not the continuity rule in `~/.claude/rules/`. Run this
-> setup to give Devin the instructions, even when it already shows the
+> `~/.claude/CLAUDE.md`, not the shared instructions in `~/.claude/rules/`. Run
+> this setup to give Devin the instructions, even when it already shows the
 > connection.
 
 ## How Devin appears in attribution
@@ -77,7 +77,7 @@ earlier `rmcp` records. Another tool built on the same library also sends
 
 Devin keeps Markdown notes in a memory drive. You can browse them under
 **Customize → Memory** in Devin. Daecore does not sync this drive. A connected
-Devin CLI agent can save directly to Daecore. See [Devin Memory and Dreaming](https://docs.devin.ai/product-guides/memory).
+Devin CLI agent can save to Daecore directly. See [Devin Memory and Dreaming](https://docs.devin.ai/product-guides/memory).
 
 ## Troubleshooting
 

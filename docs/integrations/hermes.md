@@ -22,7 +22,7 @@ daecore setup --host hermes
    or name the checks that are unavailable. The tools appear as
    `mcp__daecore__<tool>`.
 3. Run the [first-memory check](../quickstart.md#3-check-the-connection-and-first-memory)
-   to confirm continuity across sessions or agents.
+   to confirm that a fresh session recalls a saved memory.
 
 Setup never creates either file itself, because Hermes writes its default
 persona only while `SOUL.md` is missing.
@@ -79,7 +79,7 @@ profile [by hand](#connecting-by-hand).
 
 ## Connecting by hand
 
-`daecore setup --guide` prints the server entry as JSON and the continuity text.
+`daecore setup --guide` prints the server entry as JSON and the shared instructions.
 In a Hermes home, write the same command, arguments and `env` values into
 `config.yaml` in Hermes's layout:
 
@@ -98,7 +98,7 @@ mcp_servers:
 > Do not add `DAECORE_HOME`. A folder named there overrides the recorded
 > location, so the entry would stop working after Daecore's folder moves.
 
-Then add the continuity text to that home's `SOUL.md` as its own section, below
+Then add the shared instructions to that home's `SOUL.md` as their own section, below
 your own text. Setup does not check, refresh or remove entries written this way.
 
 ## How Hermes appears in attribution
@@ -110,8 +110,9 @@ Hermes names itself `hermes-agent` when it connects. That is the name
 ## Hermes's own memory
 
 Hermes keeps its own notes in `memories/MEMORY.md` and `memories/USER.md` and
-loads them alongside Daecore. Daecore does not sync them, and it does not
-take Hermes's memory-provider slot, so a provider you already use keeps working.
+loads them alongside Daecore. Daecore does not sync them. It also does not take
+Hermes's memory-provider slot, so a provider you already use keeps working. A connected
+Hermes agent can save to Daecore directly.
 
 ## Troubleshooting
 

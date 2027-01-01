@@ -18,7 +18,7 @@ daecore setup --host antigravity
 2. Ask the agent to call Daecore's `health` tool. It should report `healthy`,
    or name the checks that are unavailable.
 3. Run the [first-memory check](../quickstart.md#3-check-the-connection-and-first-memory)
-   to confirm continuity across sessions or agents.
+   to confirm that a fresh session recalls a saved memory.
 
 Tool approvals remain subject to Antigravity's settings. Setup does not install
 Antigravity or sign in to a model provider.
@@ -42,7 +42,7 @@ servers, comments and unrelated settings are kept.
 ## Antigravity's own memory
 
 Antigravity's `/context` command lists the Knowledge files loaded for the
-session. Daecore does not sync those files. A connected agent can save to
+session. Daecore does not sync them. A connected Antigravity agent can save to
 Daecore directly. See [Antigravity's context command](https://www.antigravity.google/docs/cli/commands/context).
 
 ## Troubleshooting

@@ -16,7 +16,7 @@ daecore setup --host opencode
 2. Ask the agent to call Daecore's `health` tool. It should report `healthy`,
    or name the checks that are unavailable.
 3. Run the [first-memory check](../quickstart.md#3-check-the-connection-and-first-memory)
-   to confirm that a fresh session recalls a saved note.
+   to confirm that a fresh session recalls a saved memory.
 
 ## What setup writes
 
@@ -39,8 +39,8 @@ inherited instructions or hide an existing server. So setup supports one user
 configuration file:
 
 - It refuses overlapping files, including a global file alongside a custom
-  directory. Consolidate your user settings, or use the
-  [manual connection guide](README.md#setup-skill-and-other-mcp-apps).
+  directory. Put your user settings into one file, or
+  [connect by hand](README.md#setup-skill-and-other-mcp-apps).
 - It uses a legacy `config.json` only in OpenCode's global configuration
   directory.
 - It reports an existing Daecore server under `mcp.servers` as a conflict,
@@ -52,8 +52,7 @@ documents `mcp.servers` instead and still reads the earlier layout.
 ## OpenCode's own memory
 
 OpenCode's optional home memory keeps files across local sessions. Daecore
-does not sync those files. A connected OpenCode agent can save memories
-directly to Daecore. See [OpenCode's home memory implementation](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/plugin/home-memory.ts).
+does not sync them. A connected OpenCode agent can save to Daecore directly. See [OpenCode's home memory implementation](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/plugin/home-memory.ts).
 
 ## Troubleshooting
 

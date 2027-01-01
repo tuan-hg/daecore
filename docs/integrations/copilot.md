@@ -16,7 +16,7 @@ daecore setup --host copilot
 2. Ask the agent to call Daecore's `health` tool. It should report `healthy`,
    or name the checks that are unavailable.
 3. Run the [first-memory check](../quickstart.md#3-check-the-connection-and-first-memory)
-   to confirm that a fresh session recalls a saved note.
+   to confirm that a fresh session recalls a saved memory.
 
 In VS Code, check the Agent Host's MCP connection the same way. Tool calls
 remain subject to each app's own policy.
@@ -57,7 +57,7 @@ explains when to use the tool.
 
 Copilot can store repository facts and personal preferences on GitHub. VS Code
 also offers local memory, including an experimental option to store repository
-facts in the working tree. Daecore does not sync these stores. A connected
+facts in the working tree. Daecore does not sync any of these. A connected
 Copilot agent can save to Daecore directly. See [Copilot Memory](https://docs.github.com/en/copilot/concepts/prompting-and-context/copilot-memory)
 and [memory in VS Code](https://code.visualstudio.com/docs/agents/run/memory).
 
