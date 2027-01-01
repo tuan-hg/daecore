@@ -168,6 +168,14 @@ def semantic_contract_for_workspaces(
     )
 
 
+def serving_signature(config) -> str:
+    """The signature of the settings that an index serves, as every build stamps it."""
+    signature = config.registry_signature if config.is_global else config.index_signature()
+    if not signature:
+        raise ValueError("build config has no serving freshness signature")
+    return signature
+
+
 def stamp_index_identity(
     conn,
     config,
@@ -197,5 +205,6 @@ __all__ = [
     "resolved_config_sha256_from_configs",
     "semantic_contract_for_build",
     "semantic_contract_for_workspaces",
+    "serving_signature",
     "stamp_index_identity",
 ]

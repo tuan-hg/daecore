@@ -241,8 +241,6 @@ def test_early_search_preserves_an_existing_workspace_and_skips_duplicate_embedd
     assert _add(other) == exit_codes.OK
     _new_workspace(new)
     (new / 'same.md').write_bytes((new / 'README.md').read_bytes())
-    publish = publication.commit_generation
-    previous = []
     embedded = []
     embed = embedders.embed_passages
 
@@ -250,20 +248,17 @@ def test_early_search_preserves_an_existing_workspace_and_skips_duplicate_embedd
         embedded.extend(p['content'] for p in passages)
         return embed(passages, *args, **kwargs)
 
-    def observe(*args, **kwargs):
-        result = publish(*args, **kwargs)
+    def existing():
         with closing(connections.open_db_readonly(load_config().index_path, allow_wal=True)) as reader:
-            previous.append(reader.execute("SELECT id FROM chunks WHERE source_path='existing.md'").fetchone())
-        return result
+            return [tuple(row) for row in reader.execute("SELECT * FROM chunks WHERE source_path='existing.md'")]
 
-    monkeypatch.setattr(publication, 'commit_generation', observe)
+    before = existing()
     monkeypatch.setattr(embedders, 'embed_passages', record)
     assert _add(new) == exit_codes.OK
     with closing(connections.open_db_readonly(load_config().index_path, allow_wal=True)) as reader:
-        kept = reader.execute("SELECT id FROM chunks WHERE source_path='existing.md'").fetchone()
-        # The next build estimates its cost from the whole add, including work after the switch.
+        # The next build estimates its cost from the whole add, not only its first files.
         perf = json.loads(metadata.get_meta(reader, INGEST_PERF_META) or '{}')
-    assert previous == [kept] and kept
+    assert existing() == before != []
     assert len(embedded) == len(set(embedded)) == 96
     assert perf['last']['embed_n'] == len(embedded)
 

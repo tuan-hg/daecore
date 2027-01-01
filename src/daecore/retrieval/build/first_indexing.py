@@ -1,11 +1,12 @@
-"""Read the rest of an added workspace whose first files are already searchable."""
+"""Read the files of an added workspace into the index in use, one finished file at a time."""
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from datetime import datetime
 
 from daecore.retrieval import due_files, embedders
-from daecore.retrieval.build import vectors
+from daecore.retrieval.build import settling, vectors
 from daecore.retrieval.build.candidate_start import LedgerStart
 from daecore.retrieval.build.counted_embedding import CountedEmbedding
 from daecore.retrieval.build.workspace_progress import WorkspaceProgress
@@ -23,18 +24,21 @@ from daecore.storage.index import file_ledger
 @runtime_survey_storage()
 def finish_initial_indexing(conn, workspace: CandidateWorkspace, approval: Approval, *, now: datetime,
                             validate, embed, result: dict, start: LedgerStart,
-                            progress: WorkspaceProgress | None) -> None:
-    """Read the files the approval still queues, under the lease the first publication took.
+                            progress: WorkspaceProgress | None,
+                            on_first_search: Callable[[int], object] | None = None) -> None:
+    """Read the files the approval still queues, under the lease of the add.
 
-    Each file commits to the index that readers already use, and a stop between two files keeps the sweep the
-    first publication asked for. ``progress`` counted the first files, unless an earlier run read them.
+    Each file commits to the index that readers already use, and a stop between two files keeps the sweep that was
+    asked for when the files were queued. ``progress`` counted the files read so far, unless an earlier run read them.
+    ``on_first_search`` is for an add that has read none yet: it hears how many passages can be searched as soon as
+    a file gives some while others still wait.
     """
     from daecore.retrieval import file_ingest, ingest_governor
     from daecore.retrieval.build import cancellation, results
 
     key = workspace.workspace_id
     validate()
-    check_approval(workspace, approval)
+    look = check_approval(workspace, approval)
     governor = ingest_governor.IngestRamGovernor(embedders.EMBED_BATCH_SIZE)
     counted = CountedEmbedding(embed, lender=None, governor=governor)
     # Recheck the bundle claimed by this build without competing for the
@@ -51,7 +55,14 @@ def finish_initial_indexing(conn, workspace: CandidateWorkspace, approval: Appro
                           can_prepare=governor.can_prepare_next)
         with file_ingest.FileRun(key, before_publish=_approved_file_check(workspace, approval, validate),
                                  leased_model=leased_model) as run:
-            due_files.drain(conn, approval.rules_for(workspace), workspace.ignore_rules(), reading, run=run)
+            rules, ignore_rules = approval.rules_for(workspace), workspace.ignore_rules()
+            first = None if on_first_search is None else settling.first_file(look.restricted_to(approval.files))
+            if first is not None:
+                due_files.drain(conn, rules, ignore_rules, reading, run=run, first_file=first)
+                found = results.chunk_counts(conn)['workspace_chunks'].get(key, 0)
+                if found and file_ledger.initial_indexing(conn, (key,)):
+                    on_first_search(found)
+            due_files.drain(conn, rules, ignore_rules, reading, run=run)
         watch.unfinished = file_ledger.initial_indexing(conn, (key,))
     result.update(results.chunk_counts(conn))
     result['embedded'] += counted.count

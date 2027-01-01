@@ -127,6 +127,8 @@ PDF, Word, PowerPoint and HTML files go to the decoder:
   good passages and waits for a later turn.
 - When you approve files in `daecore add` or setup, you approve which files and rules
   apply. A file that you edit afterwards is indexed as it is then.
+- A folder that you add to an existing index goes straight into it, one finished file at a
+  time. Other builds prepare a copy and switch to it when it is complete.
 - Before a build publishes, it looks at the workspace again. What it could not settle,
   such as a file that another program holds open, is noted, and a sweep settles it
   afterwards.

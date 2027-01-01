@@ -261,7 +261,7 @@ def _indexing_failed(plan, exc: Exception, out) -> Outcome:
         term.step('fail', 'Indexing failed', detail=term.reason(exc), stream=out)
     term.fix_hint('daecore refresh', stream=out)
     publication = intake.workspace_publication(plan.entry)
-    if publication is not None:
+    if publication in ('partial', 'complete'):
         detail = ('completed files are searchable, but indexing did not finish' if publication == 'partial'
                   else 'the workspace index was published, but final checks did not finish')
         return Outcome(exit_codes.PARTIAL, detail, {'registered': True, 'publication_complete': False,

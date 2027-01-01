@@ -17,6 +17,7 @@ from daecore.retrieval.build import (
     global_build,
     ledger_candidate,
     ledger_publication,
+    live_add,
     precommit,
     results,
     state,
@@ -24,6 +25,7 @@ from daecore.retrieval.build import (
 from daecore.retrieval.build.adoption import AdoptionProbe
 from daecore.retrieval.build.after_publication import finish_publication
 from daecore.retrieval.build.build_plan import Plan
+from daecore.retrieval.build.workspace_progress import WorkspaceProgress
 from daecore.retrieval.build.workspaces import ApprovalStale
 from daecore.storage.index import connections, metadata
 from daecore.storage.index.generations import candidates
@@ -58,7 +60,10 @@ class LeasedBuild:
     def run(self, serving: Path, *, renew: bool) -> dict:
         """Continue the stopped candidate this build may continue, or build a new one, then publish it and report.
 
-        ``serving`` is the index served now. ``renew`` embeds everything again unless a stopped candidate continues."""
+        ``serving`` is the index served now. ``renew`` embeds everything again unless a stopped candidate continues.
+        An added workspace needs no candidate when the index in use can take it."""
+        if not renew and live_add.index_in_use_takes(self._config, self._plan.request, self._plan.start, serving):
+            return self._add_to_index_in_use(serving, utc_now())
         adoption = AdoptionProbe(Path(self._config.index_path), self._plan)
         acquired = candidates.adopt_or_begin_generation(Path(self._config.index_path), adopt_probe=adoption)
         if acquired.quarantined:
@@ -73,6 +78,20 @@ class LeasedBuild:
             else:
                 built, lease = self._build(acquired, serving, now, models)
             return self._serve(acquired, built, lease, now, models)
+
+    def _add_to_index_in_use(self, serving: Path, now: datetime) -> dict:
+        """Queue the approved files in the index readers use now, then read them there."""
+        request, start = self._plan.request, self._plan.start
+        workspace, = request.workspaces
+        progress = WorkspaceProgress(workspace.entry.display_name, None, None, workspace.root, stream=sys.stderr)
+        with progress as watch, closing(connections.open_db(serving)) as conn:
+            watch.unfinished = True
+            result = live_add.enroll(conn, self._config, workspace, request.approvals[request.scope], start,
+                                     now=now, watch=watch)
+        self._unfinished = progress
+        with ExitStack() as models:
+            self._read_the_rest(serving, result, self._lease(models), now, on_first_search=self._hooks.on_first_search)
+        return results.publication_result(result, mode='workspace', unavailable_workspaces=self._plan.unavailable)
 
     def _build(self, acquired, serving: Path, now: datetime, models: ExitStack):
         """Build the candidate and return its result with the model lease, which ``models`` releases."""
@@ -139,8 +158,8 @@ class LeasedBuild:
             result.update(scoped=True, workspace=request.scope)
         return result
 
-    def _read_the_rest(self, target, result: dict, lease, now: datetime) -> None:
-        """Read the rest of an added workspace that was published as soon as its first files could be searched.
+    def _read_the_rest(self, target, result: dict, lease, now: datetime, *, on_first_search=None) -> None:
+        """Read the files of an added workspace that still wait in the index readers use now.
 
         There is now one writer and one visible index. A second candidate would either miss the intervening file commits
         or overwrite them at its switch."""
@@ -157,7 +176,7 @@ class LeasedBuild:
             first_indexing.finish_initial_indexing(
                 conn, workspace, request.approvals[workspace.workspace_id], now=now, validate=validate, result=result,
                 start=start, embed=lambda passages: embedders.embed_passages(passages, lease),
-                progress=self._unfinished)
+                progress=self._unfinished, on_first_search=on_first_search)
         if not result.get('publication_incomplete'):
             finish_publication(start.basis, result['outcomes'], self._plan.unavailable)
 

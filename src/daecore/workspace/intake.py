@@ -215,8 +215,9 @@ def _candidate(config, entry, document, ignore_patterns: tuple[str, ...] = ()):
     return CandidateWorkspace.from_policy(config, entry, policy)
 
 
-def workspace_publication(entry: Any) -> Literal['partial', 'complete'] | None:
-    """Distinguish an interrupted first publication from an empty registration.
+def workspace_publication(entry: Any) -> Literal['queued', 'partial', 'complete'] | None:
+    """Distinguish an interrupted first indexing from an empty registration: ``queued`` before any of its files can be
+    searched, ``partial`` after.
 
     A missing or unreadable publication is deliberately treated as unfinished:
     repeating ``add`` must retry the build instead of reporting a false
@@ -225,6 +226,7 @@ def workspace_publication(entry: Any) -> Literal['partial', 'complete'] | None:
     """
     try:
         from daecore.config import load_config
+        from daecore.retrieval.due_files import has_passages
         from daecore.storage.index import connections, file_ledger
 
         with closing(connections.open_db_readonly(load_config().index_path, require_current_schema=True,
@@ -232,7 +234,9 @@ def workspace_publication(entry: Any) -> Literal['partial', 'complete'] | None:
             row = file_ledger.read_workspace(conn, entry.workspace_id)
             if row is None or row.policy_sha256 is None:
                 return None
-            return 'partial' if file_ledger.initial_indexing(conn, (entry.workspace_id,)) else 'complete'
+            if not file_ledger.initial_indexing(conn, (entry.workspace_id,)):
+                return 'complete'
+            return 'partial' if has_passages(conn, entry.workspace_id) else 'queued'
     except Exception:  # noqa: BLE001 - uncertainty must resume, never skip, repair
         return None
 

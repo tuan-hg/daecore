@@ -16,7 +16,7 @@ from daecore.retrieval.build import candidate_seal, results, state
 from daecore.retrieval.build import residency as build_residency
 from daecore.retrieval.build.candidate_seal import finalize_build_state
 from daecore.retrieval.build.contract import BuildSemanticContract
-from daecore.retrieval.build.identity import stamp_index_identity
+from daecore.retrieval.build.identity import serving_signature, stamp_index_identity
 from daecore.retrieval.build.memory import (
     MemoryProjectionCleanupError,
     MemoryProjectionMetrics,
@@ -401,18 +401,13 @@ def _stamp_candidate(
     stamp as it was, since that stamp names the rules every file not read since still carries.
     """
     conn, contract, root_config = run.conn, run.contract, run.root_config
-    freshness_signature = (
-        root_config.registry_signature if root_config.is_global else root_config.index_signature()
-    )
-    if not freshness_signature:
-        raise ValueError("build config has no serving freshness signature")
     stamp_index_identity(
         conn,
         root_config,
         embedder_model=contract.embedder_model,
         embedder_dim=contract.embedder_dim,
         watermark=run.watermark,
-        config_hash=freshness_signature,
+        config_hash=serving_signature(root_config),
     )
     for key, value in contract.serving_meta().items():
         if reader_rules or key != "reader_contract_version":

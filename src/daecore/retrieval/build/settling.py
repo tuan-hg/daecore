@@ -20,7 +20,12 @@ from daecore.retrieval import applied_rules, due_files, file_ingest, sweep
 from daecore.retrieval.build import ledger_rows
 from daecore.retrieval.build.workspaces import CandidateWorkspace
 from daecore.retrieval.due_files import Reading
-from daecore.retrieval.ledger_comparison import Predecessor, SweepResult
+from daecore.retrieval.ledger_comparison import (
+    UNWATCHED,
+    Predecessor,
+    SettleWatch,
+    SweepResult,
+)
 from daecore.retrieval.workspace_rules import WorkspaceRules
 from daecore.storage.index import file_ledger
 
@@ -28,6 +33,8 @@ from daecore.storage.index import file_ledger
 SETTLE_ROUNDS = 3
 # Favor a short overview so one large file need not delay the first useful result.
 _FIRST_SEARCH_BYTES = 64 * 1024
+# Why a workspace built from an approval owes a sweep.
+NOT_LISTED = 'files the approval did not list'
 
 
 def _available(workspace: CandidateWorkspace) -> bool:
@@ -149,7 +156,7 @@ class _Looks:
         return result
 
 
-def _first_file(survey) -> str | None:
+def first_file(survey) -> str | None:
     """Pick one local file to start with. A single-file workspace already publishes as soon as it is ready."""
     files = survey.files
     if len(files) < 2:
@@ -182,21 +189,32 @@ def settle_approved(conn, rules: WorkspaceRules, ignore_rules, reading: Reading,
     reading.checkpoint()
     approved = survey.restricted_to(roster)
     resuming = initial_add and file_ledger.initial_indexing(conn, (workspace_id,))
-    passed = sweep.apply_policy(conn, rules, lambda: approved, now=now, release_held=True, predecessor=predecessor)
-    if not passed.applied:
+    result = enroll_approved(conn, rules, approved, now=now, predecessor=predecessor, watch=reading.watch,
+                             checkpoint=reading.checkpoint)
+    if result is None:
         return None
-    reading.checkpoint()
-    result = sweep.sweep_workspace(conn, rules, lambda: approved, now=now, fingerprint_all=True,
-                                   predecessor=predecessor, watch=reading.watch)
-    reading.watch.looked(result)
     if resuming and _owes_only_first_reads(conn, workspace_id):
         # The rechecked membership already carries its original sweep request.
         # Publish the copy before giving another new file its turn.
         return result
-    first = _first_file(approved) if initial_add and not resuming else None
+    first = first_file(approved) if initial_add and not resuming else None
     due_files.drain(conn, rules, ignore_rules, reading, first_file=first)
     waiting = first is not None and _publishes_before_the_rest(conn, workspace_id, now)
-    sweep.owe_sweep(conn, workspace_id, file_ledger.INITIAL_INDEXING if waiting else 'files the approval did not list', now)
+    sweep.owe_sweep(conn, workspace_id, file_ledger.INITIAL_INDEXING if waiting else NOT_LISTED, now)
+    return result
+
+
+def enroll_approved(conn, rules: WorkspaceRules, approved, *, now: datetime, predecessor: Predecessor | None = None,
+                    watch: SettleWatch = UNWATCHED, checkpoint: Callable[[], None] = lambda: None) -> SweepResult | None:
+    """Give the workspace exactly the approved files, marking each one that must be read. Returns the comparison, or
+    None when the policy pass could not apply."""
+    passed = sweep.apply_policy(conn, rules, lambda: approved, now=now, release_held=True, predecessor=predecessor)
+    if not passed.applied:
+        return None
+    checkpoint()
+    result = sweep.sweep_workspace(conn, rules, lambda: approved, now=now, fingerprint_all=True,
+                                   predecessor=predecessor, watch=watch)
+    watch.looked(result)
     return result
 
 
@@ -212,4 +230,5 @@ def _publishes_before_the_rest(conn, workspace_id: str, now: datetime) -> bool:
         conn, workspace_id, ledger_rows.ledger_time(now)) is not None
 
 
-__all__ = ['SETTLE_ROUNDS', 'Look', 'policy_pass', 'settle_approved', 'settle_candidate']
+__all__ = ['NOT_LISTED', 'SETTLE_ROUNDS', 'Look', 'enroll_approved', 'first_file', 'policy_pass', 'settle_approved',
+           'settle_candidate']

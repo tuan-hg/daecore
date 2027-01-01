@@ -1,6 +1,7 @@
 """What `daecore add` shows on a terminal while it builds the index."""
 from __future__ import annotations
 
+import importlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -44,6 +45,8 @@ _STEPS = ((connections, 'snapshot_index_copy', 'Copying the index...'), (embedde
 
 def _during_each_step(monkeypatch, meanwhile) -> list[str]:
     """Run ``meanwhile`` with a step's words before that step does its work. Returns the words, in order, as they pass."""
+    # A module first loaded during the test would keep the wrapped steps it imports by name, for every later test.
+    importlib.import_module('daecore.retrieval.build.ledger_candidate')
     passed = []
 
     def before(step, words):
@@ -65,11 +68,19 @@ def steps_shown(monkeypatch, terminal) -> list[str]:
         monkeypatch, lambda words: wait_for(lambda: words in '\n'.join(redrawn(terminal)), timeout=8))
 
 
-def test_every_long_step_of_an_added_folder_is_named_while_it_runs(tmp_path, request):
+# Each test asks for the terminal once it runs: pytest puts its own streams back between the setup and the test.
+def test_every_long_step_of_a_first_folder_is_named_while_it_runs(tmp_path, request):
+    terminal, shown = map(request.getfixturevalue, ('terminal', 'steps_shown'))
+    assert _add(_folder(tmp_path / 'first', 'README.md', 'guide.md')) == exit_codes.OK
+    assert list(dict.fromkeys(shown)) == ['Indexing files...', 'Saving the index...', 'Checking the index...']
+    assert not any('...' in row for row in redrawn(terminal))
+
+
+def test_a_folder_added_to_an_index_only_has_its_own_files_to_read(tmp_path, request):
     assert _add(_folder(tmp_path / 'first', 'README.md')) == exit_codes.OK
     terminal, shown = map(request.getfixturevalue, ('terminal', 'steps_shown'))
     assert _add(_folder(tmp_path / 'second', 'README.md', 'guide.md')) == exit_codes.OK
-    assert list(dict.fromkeys(shown)) == [words for *_, words in _STEPS]
+    assert set(shown) == {'Indexing files...'}
     assert not any('...' in row for row in redrawn(terminal))
 
 
@@ -86,9 +97,9 @@ def test_a_moved_folder_shows_the_same_steps(tmp_path, request):
 
 
 def test_json_output_shows_no_steps_on_the_terminal(tmp_path, monkeypatch, request):
-    assert _add(_folder(tmp_path / 'first', 'README.md')) == exit_codes.OK
     terminal = request.getfixturevalue('terminal')
     monkeypatch.setattr('daecore.term.live_row.appear_at', lambda since: since)  # Even quick work would show.
-    _during_each_step(monkeypatch, lambda _words: redrawn(terminal))
-    assert _add(_folder(tmp_path / 'second', 'README.md', 'guide.md'), json=True) == exit_codes.OK
+    passed = _during_each_step(monkeypatch, lambda _words: redrawn(terminal))
+    assert _add(_folder(tmp_path / 'first', 'README.md', 'guide.md'), json=True) == exit_codes.OK
+    assert 'Checking the index...' in passed
     assert 'the index...' not in terminal.getvalue()
