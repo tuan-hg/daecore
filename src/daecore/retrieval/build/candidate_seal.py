@@ -172,6 +172,7 @@ def verify_finalized_build_receipt(
     conn: sqlite3.Connection,
     receipt: FinalizedBuildReceipt,
 ) -> None:
+    """Prove that a candidate this run did not just seal still holds what its receipt names, and that it is whole."""
     rows_count, rows_sha256 = membership(
         _corpus_payload_membership(conn)
     )
@@ -234,8 +235,8 @@ def finalize_build_state(conn: sqlite3.Connection) -> None:
     from daecore.storage.index.lexical import prepare_commit
 
     prepare_commit(conn)
+    # The stored texts, vectors and keyword pages are read in full only once, at the switch.
     verify_search_integrity(conn)
-    _verify_stored_data(conn)
     receipt = FinalizedBuildReceipt(
         build_id=manifest.build_id,
         semantic_contract_sha256=manifest.semantic_contract_sha256,

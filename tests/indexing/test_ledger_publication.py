@@ -11,6 +11,7 @@ from daecore.memory.projection_outbox import (
     enqueue_query_result_withdrawals,
 )
 from daecore.retrieval.build import candidate_seal, global_build, state
+from daecore.retrieval.build.candidate import CandidateCompatibility
 from daecore.retrieval.build.candidate_start import CannotContinue
 from daecore.retrieval.build.ledger_publication import (
     CannotPublish,
@@ -21,6 +22,7 @@ from daecore.retrieval.build.ledger_publication import (
 from daecore.retrieval.build.loss_checks import EmptyRebuildError, LossNotProven
 from daecore.retrieval.build.state import BuildStateIntegrityError
 from daecore.storage.index import connections, file_ledger
+from daecore.storage.index.generations.publication import IndexIntegrityError
 from tests._helpers.held_files import held_open
 from tests.indexing.test_ledger_candidate import (
     _NOW,
@@ -312,6 +314,36 @@ def test_a_published_candidate_is_served_and_its_publication_complete(tmp_path, 
     with closing(connections.open_db(served)) as conn:
         assert candidate_seal.read_finalized_build_receipt(conn) is None
     assert complete_ledger_publication(workspaces.config) is False
+
+
+@pytest.mark.parametrize(('sealed', 'reads'), [('now', 1), ('earlier', 2)])
+def test_a_build_reads_all_its_stored_data_once_and_a_candidate_that_waited_is_proved_again(
+        tmp_path, monkeypatch, sealed, reads):
+    """That read takes as long as the whole index is large, so a run that seals and publishes does not repeat it."""
+    from daecore.storage.index import payloads
+
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    read, full_read = [], payloads.verify_payloads
+    monkeypatch.setattr(payloads, 'verify_payloads', lambda conn: read.append(conn) or full_read(conn))
+    _, result = workspaces.candidate('ws-a')
+    _publish(workspaces, built=result['build_id'] if sealed == 'now' else None)
+    assert _served(workspaces) == workspaces.target
+    assert len(read) == reads
+
+
+def test_a_candidate_damaged_after_its_seal_is_neither_served_nor_continued(tmp_path):
+    workspaces = _Workspaces(tmp_path, {'ws-a': {'a.md': _note('a.md')}})
+    predecessor = _served(workspaces)
+    _, result = workspaces.candidate('ws-a')
+    with closing(connections.open_db(workspaces.target)) as conn:
+        conn.execute('UPDATE lexical_pages SET length=length+1')
+        conn.commit()
+
+    with pytest.raises(IndexIntegrityError, match='keyword page length'):
+        _publish(workspaces, built=result['build_id'])
+
+    assert _served(workspaces) == predecessor
+    assert _assess_current(workspaces, 'ws-a') is CandidateCompatibility.REJECT
 
 
 @pytest.mark.parametrize('case, owed', [

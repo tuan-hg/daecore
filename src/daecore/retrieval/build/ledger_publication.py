@@ -102,15 +102,17 @@ def publish_ledger_candidate(root_config: Config, *, candidate_path: Path, targe
         receipt = candidate_seal.read_finalized_build_receipt(target)
         if receipt is None:
             raise ValueError('only a sealed ledger candidate is published')
-        candidate_seal.verify_finalized_build_receipt(target, receipt)
+        sealed_now = built == receipt.build_id
+        if not sealed_now:  # Time has passed since its seal. This run's own candidate was proved by the seal itself.
+            candidate_seal.verify_finalized_build_receipt(target, receipt)
         handoff = state.read_ledger_handoff(target)
         basis = json.loads(handoff.basis_json)
         _require_same_inputs(basis, served, approved)
         serving = None if served is None else stack.enter_context(closing(connections.open_db_readonly(
             served, allow_wal=True, metadata_only=True)))
         _require_nothing_lost(target, serving, handoff, basis, allow_loss=allow_loss)
-        stopped = built != receipt.build_id or handoff.resumed
-        owed = _hand_over(target, serving, scope=basis['scope'], quiet=frozenset() if stopped else frozenset(watched_quiet), now=now)
+        quiet = frozenset(watched_quiet) if sealed_now and not handoff.resumed else frozenset()
+        owed = _hand_over(target, serving, scope=basis['scope'], quiet=quiet, now=now)
     from daecore.testing.crashpoints import crashpoint
 
     crashpoint('ledger-publication-handed-over')
