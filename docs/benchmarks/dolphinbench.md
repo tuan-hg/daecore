@@ -17,6 +17,10 @@ search to the agent.
 Daecore's search, its models and the instructions it gives agents were not tuned on
 DolphinBench. These runs are self-tested and are not part of the official leaderboard.
 
+The run with automatic search used Daecore 0.3.12, and the runs as installed used 0.3.15, which was
+the newest release by then. [What changed between the two](#why-the-versions-differ) did not come
+from this benchmark.
+
 **On this page:** [The test](#what-the-benchmark-asks) · [The two entries](#the-two-daecore-entries) · [Results](#results) · [Why it works](#why-daecore-does-well-here) · [The tradeoff](#why-daecore-leaves-the-search-to-the-agent) · [Lost tests](#where-tests-were-lost) · [Cost and time](#cost-and-time) · [Beyond the test](#what-the-benchmark-leaves-out) · [Method](#how-it-was-measured) · [Limits](#limits) · [Records](#check-it-yourself)
 
 ## What the benchmark asks
@@ -272,8 +276,12 @@ still takes no longer than with the other systems.
   cost $38 in Daecore's run with automatic search. As installed, Daecore loaded the messages as
   files, which takes no language model.
 - **A rough comparison:** the agent in Daecore's runs had fewer tools and loaded most of them only
-  when needed, which makes a request cheaper. Times depend on the computer and on how busy the
-  model provider is.
+  when needed, which makes a request cheaper.
+- **Times were not measured under equal conditions.** In Daecore's tests, the agent reached its model
+  through a ChatGPT subscription and Daecore ran on one desktop PC. The official runs reached the same
+  model through Azure. In 50,000 requests of Daecore's first run, the subscription wrote 56 tokens a
+  second and OpenAI's paid API 108, so Daecore's times are probably longer than they would be through
+  the API. How fast Azure was isn't known.
 
 ## What the benchmark leaves out
 
@@ -334,6 +342,27 @@ Both entries:
 | Searches | Only when the agent asked | One with each request, and more when the agent asked |
 | Results per search | The default: 3 to 20, [as many as look relevant](../architecture/search.md#choose-how-much-to-return). A little over half of the searches returned 5 or fewer | Up to 20, the largest [`results` setting](../configuring.md#installation-wide-tables) |
 | Daecore's tools in the tests | The seven that read memory, loaded when needed | One search, always shown, and the other six that read memory, loaded when needed |
+
+### Why the versions differ
+
+The run with automatic search took from December 23 to 27 and kept the version it had started with,
+so that nothing changed halfway through. The runs as installed began after it and used the newest
+release of that day. Three changes between 0.3.12 and 0.3.15 touch what a search returns:
+
+| Change | Why it was made | What Daecore's own tests showed |
+|---|---|---|
+| Search reranks up to 50 passages instead of 45 | The limit of 45 rested on a single development set | Both limits found the same number of answers, 541 of 676 |
+| The files of the search model take a third of the space | Smaller downloads and less memory | About as many useful passages on 970 questions |
+| The search model works in half precision on NVIDIA GPUs | Faster indexing and less GPU memory | About as many useful passages on the same 970 questions |
+
+None of them was based on a DolphinBench result. The first was decided on December 25, while the run
+with automatic search was still going, and it was judged only on Daecore's own test questions. The
+instructions that Daecore gives agents and the descriptions of its tools are the same in both versions,
+word for word. Most of the other changes concern installation, speed and the reading of Office, PDF and
+HTML files.
+
+How much the newer version moved the score was not measured. So the two entries compare two ways of
+using Daecore, and they don't show whether one version is better than the other.
 
 ## Limits
 
