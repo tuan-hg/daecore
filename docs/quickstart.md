@@ -13,7 +13,7 @@ You can try this before adding any project documents.
 | uv, or pipx 1.12 or later | One tool installer. Step 1 installs uv if you have neither. |
 | Local storage | Daecore's folder must sit outside cloud-sync folders and network drives, with room for runtime packages, models, indexes and backups; see [measured download and disk sizes](../README.md#what-to-expect). |
 | Internet access | For package and model downloads during setup and some updates. |
-| An agent that can start a local MCP server | Needed to use the tools from an agent such as Claude Code or Codex. The command line also works on its own. See the [agent guides](integrations/README.md#agent-apps). |
+| An agent that can start a local MCP server | Needed to use the tools from an agent such as Claude Code or Codex. The command line also works on its own. See [Connecting agents](integrations/README.md#agent-apps). |
 
 Automatic setup times search ranking on the CPU and an eligible GPU. It can
 switch to CUDA on NVIDIA GPUs, Vulkan on AMD and Intel GPUs, or Metal on Apple
@@ -142,8 +142,8 @@ without waiting for you to ask.
 
 1. Start a **new session** in a selected agent, and ask it to call Daecore's
    `health` tool. It should report `healthy`, or name the checks that are
-   unavailable. Configuration on disk does not prove the agent loaded it; the
-   [agent guides](integrations/README.md) cover loading.
+   unavailable. A setting in a file does not prove that the agent loaded it;
+   [the page of each agent app](integrations/README.md#agent-apps) covers loading.
 2. Ask the agent to remember a decision for a fictional project called Cedar.
 
    ```text
@@ -252,5 +252,5 @@ To change between uv and pipx, see
 - [How Daecore works](how-daecore-works.md): the basic ideas on one page.
 - [Adding project documents](project-documents.md): what is indexed, and how to choose.
 - [Everyday use](usage.md): how agents recall, remember and correct.
-- [Agent guides](integrations/README.md): what setup changes in each agent app.
+- [Connecting agents](integrations/README.md): what setup changes in each agent app.
 - [Troubleshooting](troubleshooting.md): when a command reports a problem.

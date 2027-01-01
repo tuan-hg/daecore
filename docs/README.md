@@ -1,18 +1,19 @@
 # Documentation
 
 Daecore is one memory that all your AI agents share, kept on your device.
-[How Daecore works](how-daecore-works.md) explains the basic ideas on one page.
+[How Daecore works](how-daecore-works.md) explains the basic ideas on one page,
+and the words the other pages use.
 
 The [quickstart](quickstart.md) shows how one agent can recall a decision
 another recorded. Try it in a fresh session without mentioning Daecore.
 
 Each connected agent decides [when to recall past work, what to remember
-and when to correct the record](usage.md#recall-remember-and-correct). The
-[connection guide](integrations/README.md#shared-instructions) explains
+and when to correct the record](usage.md#recall-remember-and-correct).
+[Connecting agents](integrations/README.md#shared-instructions) explains
 how Daecore guides those choices.
 
 If a decision looks outdated, [trace its history](architecture/memory.md#correct-the-claim-that-is-already-saved)
-or [check the evidence behind it](architecture/memory.md#review-flagged-memories).
+or [check the sources behind it](architecture/memory.md#review-flagged-memories).
 For a command that failed, follow its `fix:` line or go to
 [troubleshooting](troubleshooting.md).
 
@@ -60,15 +61,18 @@ list the published versions.
 
 ## Reference
 
-- [CLI](reference/cli.md): every command and option.
-- [MCP tools](reference/mcp-tools.md): every tool your agents can call.
+- [CLI reference](reference/cli.md): every command and option.
+- [MCP reference](reference/mcp-tools.md): every tool your agents can call.
 - [Tool replies](reference/mcp-results.md): how agents select records and
   read replies.
-- [Environment variables](reference/environment.md)
-- [Document formats and extraction limits](reference/document-formats.md)
+- [Environment variables](reference/environment.md): settings for one run or for
+  troubleshooting.
+- [Document formats](reference/document-formats.md): which files Daecore reads, what
+  it takes from them, and the limits.
 - [Files and folders](reference/files.md): what Daecore keeps on your device, and what
   you may delete.
-- [Approvals and unattended commands](reference/approvals.md)
+- [Approvals and unattended commands](reference/approvals.md): what each command asks,
+  and how a script answers.
 
 ## How it works
 
@@ -87,13 +91,14 @@ list the published versions.
     compared with BM25 on 511,962 documents.
   - [DolphinBench](benchmarks/dolphinbench.md): an agent's work with years of messages,
     compared with other memory systems.
-- [Architecture](architecture/README.md)
+- [Architecture](architecture/README.md): the running parts, and how they work
+  together.
   - [How search works](architecture/search.md): scope, ranking, fallbacks and
     exact reads.
   - [How memory works](architecture/memory.md): saving, corrections, recall returns and
-    imports.
-  - [Storage and recovery](architecture/storage.md): encryption, backups,
-    transfer and failure recovery.
+    agent memory.
+  - [Storage and recovery](architecture/storage.md): encryption, backups, moving
+    memories and recovery after a failure.
   - [Documents and indexing](architecture/documents.md): discovery, parsing,
     document structure and sync.
   - [How discovery chooses files](architecture/discovery.md): which undeclared files

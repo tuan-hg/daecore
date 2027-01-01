@@ -12,7 +12,7 @@ supported format is indexed until an ignore rule names it.
 Discovery governs undeclared files only. A
 [declared source](documents.md#declared-sources-and-discovery-take-different-routes)
 is your explicit selection and answers to its own `files` lines, although
-filesystem safety boundaries still apply. [Settings and workspace sources](../configuring.md)
+filesystem safety boundaries still apply. [Settings](../configuring.md#workspace-sources-and-discovery)
 describes how to choose. [Documents and indexing](documents.md#the-path-of-one-file)
 follows a chosen file into the index.
 
@@ -145,8 +145,9 @@ rules can explain the live decision even for a file that has never had a ledger
 row.
 
 To index a file discovery leaves out, declare it as a source; to drop a kept
-one, add an [ignore rule](../configuring.md#ignore-policy). The
-[CLI reference](../reference/cli.md#daecore-sources) describes the command, and
-[workspace documents](../project-documents.md#add-a-folder) shows it in use.
+one, add an [ignore rule](../configuring.md#ignore-policy).
+[`daecore sources`](../reference/cli.md#daecore-sources) lists the options, and
+[Adding project documents](../project-documents.md#see-what-is-indexed) shows the
+command in use.
 
 [Documentation index](../README.md) · [Documents and indexing](documents.md)

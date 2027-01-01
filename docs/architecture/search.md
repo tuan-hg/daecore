@@ -15,8 +15,8 @@ Every question goes through four steps:
 
 This page follows those steps, then explains what a short, empty or weaker reply
 tells you. For an exact phrase, a date range or a count, use an
-[exact read](#use-exact-reads-for-exact-questions) instead. The
-[MCP reference](../reference/mcp-tools.md#recall) lists the arguments and reply fields.
+[exact read](#use-exact-reads-for-exact-questions) instead. The reference of
+[`recall`](../reference/mcp-tools.md#recall) lists its arguments.
 
 **On this page:** [Scope](#start-with-an-evidence-question) · [Filters](#narrow-a-search) · [Candidates](#build-one-candidate-ranking) · [Reranking](#rerank-when-the-selected-profile-supports-it) · [Selection](#choose-how-much-to-return) · [Reading results](#read-the-result-as-evidence) · [Failures](#follow-a-failure-through-the-same-flow) · [Exact reads](#use-exact-reads-for-exact-questions)
 
@@ -414,8 +414,8 @@ agent app's own tools. Correct a wrong statement in a document at its source, an
 memory with the memory tools.
 
 **A new memory may take a moment.** Search finds it once Daecore has added it to the
-index. To read it at once, use `inspect` with the ID that `remember` returned. The
-[memory guide](memory.md) explains how saving and indexing work.
+index. To read it at once, use `inspect` with the ID that `remember` returned.
+[How memory works](memory.md) explains how saving and indexing work.
 
 ## Follow a failure through the same flow
 

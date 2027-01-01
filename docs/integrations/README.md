@@ -158,13 +158,13 @@ Being listed as callable does not bypass readiness, encryption or approval
 checks.
 
 Code consumers can follow `result_contracts.uri` to the versioned result catalog
-and fetch an individual tool's JSON Schema. The [reply contract guide](../reference/mcp-results.md)
+and fetch an individual tool's JSON Schema. [Tool replies](../reference/mcp-results.md)
 explains missing fields, adaptive detail, reviewed-state tokens and safe retries.
 
 Use the current tool list for argument names, required properties and allowed
 values; a required nullable property must still be sent. The
 [MCP reference](../reference/mcp-tools.md) records those contracts, and
-[tool choices](../usage.md#choose-the-tool-that-fits) explain
+[Everyday use](../usage.md#choose-the-tool-that-fits) explains
 when to use exact selection, chronology, counts or relevance search. The
 agent app's approval policy still applies to the tools' read-only and destructive hints.
 
@@ -232,7 +232,7 @@ its own content:
   target list to remove Daecore's content while keeping your surrounding text.
 
 See [updating and edited files](../install.md#updating)
-and [approval rules](../reference/approvals.md#edited-agent-app-files). The apps'
+and [edited agent app files](../reference/approvals.md#edited-agent-app-files). The apps'
 pages list the exact paths; do not use a project-local file as a substitute for
 a user-level connection.
 
@@ -245,4 +245,4 @@ servers. A later setup can reconnect that app.
 - [Quickstart](../quickstart.md#3-check-the-connection-and-first-memory): check
   the connection and a first memory.
 - [Everyday use](../usage.md): how agents recall, remember and correct.
-- [MCP tools](../reference/mcp-tools.md): every tool your agents can call.
+- [MCP reference](../reference/mcp-tools.md): every tool your agents can call.

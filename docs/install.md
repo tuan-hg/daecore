@@ -124,8 +124,8 @@ each diff and lets you accept, decline, accept the rest or quit. With `--yes` it
 replaces every item in the plan, including unmarked content that collides with
 Daecore's entries. Edits inside Daecore's markers need no approval, because
 every setup run and update restores them; they are not saved as separate files.
-See [approval rules](reference/approvals.md#edited-agent-app-files) and
-[connecting agents](integrations/README.md#managed-files).
+See [edited agent app files](reference/approvals.md#edited-agent-app-files) and
+[managed files](integrations/README.md#managed-files).
 
 ## Switching installers
 

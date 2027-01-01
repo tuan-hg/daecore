@@ -4,7 +4,7 @@ This reference describes how Daecore's tool replies are shaped and how to read
 them, for agents and for code that parses them. Daecore returns one compact JSON
 object in `content[0].text`. The tool name comes from the call, so the reply
 does not repeat it, and it does not duplicate its body in `structuredContent`.
-For inputs, use the [tool reference](mcp-tools.md).
+For inputs, use the [MCP reference](mcp-tools.md).
 
 **On this page:** [Discover the contract](#discover-the-current-contract) · [Read a reply](#read-the-result-before-choosing-another-action) · [Select records](#select-records-and-follow-their-evidence) · [Corrections](#follow-corrections-without-treating-old-wording-as-current) · [Reviewed-state tokens](#copy-reviewed-state-tokens-exactly) · [New decision or undo](#distinguish-a-new-decision-from-undo) · [Lost replies and continuations](#recover-a-lost-response-or-continue-a-read)
 
@@ -74,7 +74,7 @@ milliseconds. A refusal or error has one `error` object:
 | `action_by` | Who takes it: `agent`, or `operator`, meaning you |
 | `field` | On `invalid_request` only: the argument at fault, such as `targets[1].id` or `query.order` |
 
-The tool reference lists the usual next step for each
+The MCP reference lists the usual next step for each
 [refusal code](mcp-tools.md#refusal-codes), and whether a retry can work.
 
 A committed write whose search publication is unavailable still reports its
@@ -375,7 +375,7 @@ Durations are whole milliseconds, left out when they round to 0.
 
 ## Select records and follow their evidence
 
-The [tool reference](mcp-tools.md) describes each read. This section adds what
+The [MCP reference](mcp-tools.md) describes each read. This section adds what
 holds across them.
 
 `browse` is the first choice for exact selection and chronology. To trace a

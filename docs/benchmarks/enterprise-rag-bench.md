@@ -154,7 +154,7 @@ i7-12700F, 16 GB of memory and the index on an SSD. Other hardware gives other t
   December 26, 2026. It left out 39 of the 511,962 documents.
 - **Questions:** each one went to the `recall` tool once, word for word. Only the
   first reply counts.
-- **First ten:** for the main results, the [`results` setting](../configuring.md) was 20
+- **First ten:** for the main results, the [`results` setting](../configuring.md#installation-wide-tables) was 20
   passages, its maximum, and the first ten different documents count. The normal
   reply used the default, `auto`.
 - **The benchmark's searches:** BM25 and OpenAI embeddings, the second one with

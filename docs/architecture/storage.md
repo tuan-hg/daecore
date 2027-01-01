@@ -7,8 +7,8 @@ restored memory through an unrelated index.
 
 This page follows those boundaries, then traces backups, restore, folder
 relocation, device transfer and crash recovery. For commands and approval
-prompts, see [backing up and restoring memory](../backup.md) and the
-[approval reference](../reference/approvals.md).
+prompts, see [Backing up and restoring memory](../backup.md) and
+[Approvals and unattended commands](../reference/approvals.md).
 
 **On this page:** [Data and keys](#which-files-own-the-data) · [Backups](#what-a-backup-includes) · [Restore](#a-restore-begins-with-a-proved-plan) · [Folder location](#where-daecores-folder-is-recorded) · [Moving memories](#moving-memories-between-devices) · [Crash recovery](#recovering-after-a-process-dies)
 
@@ -285,7 +285,7 @@ the step's own checks, and a name that is already taken is an error at once.
 
 ## Related pages
 
-- [Architecture overview](README.md): the running processes and shared owners.
+- [Architecture](README.md): the running processes and shared owners.
 - [Storage internals](https://github.com/tuan-hg/daecore/blob/main/docs/development/storage-internals.md): databases, index
   publication, cleanup and import, for contributors.
 - [How memory works](memory.md): saves, corrections, recall returns and review queues.

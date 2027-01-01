@@ -41,8 +41,8 @@ machine, so they cannot reach this local connection.
 Setup writes approval tables for the local read tools and `remember`.
 Correction tools stay under Codex's own approval policy.
 
-- **To change the policy,** set `[setup.codex] approval_mode` on
-  [the settings page](../configuring.md#installation-wide-tables), then run
+- **To change the policy,** set `[setup.codex] approval_mode` in Daecore's
+  [settings file](../configuring.md#installation-wide-tables), then run
   `daecore setup --host codex --refresh-templates`.
 - **Keep persistent choices in Daecore's settings,** not in its managed Codex
   tables: setup and update put those tables back to the configured policy

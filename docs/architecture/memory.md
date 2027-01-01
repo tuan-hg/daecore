@@ -349,8 +349,8 @@ end.
 
 Some agent apps keep their own memory in files. Daecore can sync those files, so that
 every connected agent can find what they say. The files stay in charge: Daecore keeps a
-copy that follows them. The [integration guide](../integrations/README.md) lists which
-apps can sync.
+copy that follows them. [Connecting agents](../integrations/README.md) lists which apps
+can sync.
 
 Syncing reads only the app's memory folders. Your project documents are indexed
 separately, and instruction files, skills and conversation logs aren't read here.

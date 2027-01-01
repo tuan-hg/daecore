@@ -135,9 +135,9 @@ went out 21 minutes ago.
 
 Claude Code advises against the rollback, and the next agent finds the right rule at once.
 
-How agents select records, page through replies and repair citations is in the
-[tool replies](reference/mcp-results.md#select-records-and-follow-their-evidence), and the
-[tool reference](reference/mcp-tools.md) shows a real call and reply for each tool.
+[Tool replies](reference/mcp-results.md#select-records-and-follow-their-evidence) explains
+how agents select records, page through replies and repair citations. The
+[MCP reference](reference/mcp-tools.md) shows a real call and reply for each tool.
 
 ## Choose what search covers
 

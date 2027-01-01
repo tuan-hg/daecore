@@ -167,8 +167,7 @@ it.
 - With no usable configuration, the error is reported rather than replacing your
   established settings with defaults.
 
-[Settings and workspace sources](../configuring.md) lists every setting and
-when it takes effect.
+[Settings](../configuring.md) lists every setting and when it takes effect.
 
 The Python application package owns the command line, the MCP application and
 the coordination of search and memory work. Its matching `daecore-core` package
@@ -225,8 +224,8 @@ instead. Backups, index publication and update rollback copies each check
 their own extra space before copying, and existing recovery material stays
 protected.
 
-For setup and daily use, follow [first use](../quickstart.md) and
-[ongoing use](../usage.md). The [environment reference](../reference/environment.md)
+For setup and daily use, follow [Quickstart](../quickstart.md) and
+[Everyday use](../usage.md). [Environment variables](../reference/environment.md)
 describes supported environment settings, and
 [troubleshooting](../troubleshooting.md) explains what to check when connection,
 readiness or publication fails.

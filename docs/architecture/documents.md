@@ -4,7 +4,7 @@ This page follows a file from your folder into search. Daecore finds the file, r
 into a document, cuts the document into passages and makes them searchable. If a step
 fails, search usually keeps the file's last good text and tries again later.
 
-For everyday commands, see [ongoing use](../usage.md).
+For everyday commands, see [Everyday use](../usage.md).
 [How discovery chooses files](discovery.md) covers which files are taken.
 
 **On this page:** [The path](#the-path-of-one-file) · [Sources](#declared-sources-and-discovery-take-different-routes) · [Reading](#the-build-reads-each-file-once) · [Failures](#a-failure-costs-only-what-it-belongs-to) · [File states](#each-file-has-one-state) · [Passages and documents](#sections-and-passages-have-different-jobs) · [Links and citations](#written-links-are-evidence-not-filesystem-instructions) · [Staying current](#following-one-edited-guide)
