@@ -212,6 +212,10 @@ impl Pump {
             return Err(Fault::Before);
         }
         let found = discovered(frames, &id).ok_or(Fault::Before)?;
+        // A service that an update has paused refuses every request alike, naming none.
+        if found["error"]["data"]["maintenance_active"] == true {
+            return Err(Fault::Before);
+        }
         if connection.observe(&peer, &found) {
             self.host.lock().unwrap().refresh_due = true;
             let _writer = self.output.lock().unwrap();

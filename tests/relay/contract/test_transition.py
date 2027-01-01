@@ -7,7 +7,7 @@ import os
 import pytest
 
 from daecore.relay_support import home_location
-from daecore.relay_support.protocol import update_window_refusal
+from daecore.relay_support.protocol import UPDATE_LOCK_NAME, update_window_refusal
 from tests.relay.contract._peer import serving
 from tests.relay.contract._process import WAIT, result
 
@@ -111,3 +111,19 @@ def test_update_read_window_does_not_queue_writes_for_replay(relay):
             peer.respond = None
             assert host.call('tools/call', 'next', name='health') == result('next', {'echo': 'next'})
         assert [f['id'] for f in peer.matching('tools/call')] == ['write', 'read', 'next']
+
+
+def test_an_app_that_connects_as_an_update_ends_gets_its_tools_later(relay, monkeypatch):
+    """The old service has closed its read window and refuses every request alike, naming none."""
+    lock = relay.home / UPDATE_LOCK_NAME
+    lock.write_text(json.dumps({'state': 'active', 'pid': os.getpid()}), encoding='utf-8')
+    refusal = {'jsonrpc': '2.0', 'id': None, 'error': update_window_refusal(5)}
+    with serving(relay) as peer:
+        monkeypatch.setenv('DAECORE_DAEMON_PORT', str(peer.port))
+        peer.respond = lambda handler, _frame: handler.reply(refusal, status=503)
+        with relay.connect() as host:
+            assert 'unavailable' in host.call('initialize', 1)['result']['instructions']
+            peer.respond = None
+            lock.unlink()
+            assert host.read() == {'jsonrpc': '2.0', 'method': 'notifications/tools/list_changed'}
+            assert host.call('tools/list', 2) == result(2, {'echo': 2})
