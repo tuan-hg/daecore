@@ -43,10 +43,10 @@ def test_quickstart_python_range_matches_both_packages():
 @pytest.mark.parametrize('relative', ['docs/quickstart.md', 'docs/privacy-and-security.md'])
 def test_guides_state_processing_and_sharing_boundaries(relative):
     text = ' '.join((ROOT / relative).read_text(encoding='utf-8').split())
-    assert ('Retrieval and model inference run on your machine. Connected agents receive the evidence '
-            'Daecore returns and handle it under their own settings and provider policies.') in text
-    assert ('Saved memories and connected agent memory are shared across your installation; '
-            'workspaces scope documents, not memory.') in text
+    assert ('Search and its models run on your device. Connected agents receive what Daecore returns and '
+            "handle it under their own settings and their provider's policies.") in text
+    assert ('All your projects share saved memory and connected agent memory. A workspace limits only which '
+            'documents a search covers.') in text
 
 
 @pytest.mark.parametrize('relative', [

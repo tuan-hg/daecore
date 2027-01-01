@@ -18,10 +18,10 @@ You can try this before adding any project documents.
 Automatic setup times search ranking on the CPU and an eligible GPU. It can
 switch to CUDA on NVIDIA GPUs, Vulkan on AMD and Intel GPUs, or Metal on Apple
 silicon when the GPU is clearly faster. Search also runs on the CPU.
-[Retrieval limits](limitations.md#retrieval-and-models) explain what happens
-when a search has too little time to rank every candidate.
+[Limitations](limitations.md#retrieval-and-models) explains what happens when a
+search has too little time to rank every candidate.
 
-Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies.
+Search and its models run on your device. Connected agents receive what Daecore returns and handle it under their own settings and their provider's policies.
 
 ## 1. Choose an installer
 
@@ -87,9 +87,10 @@ how Daecore will run there and what is still to download:
 The next pages ask two separate questions:
 
 - **Which agents can use Daecore.** Setup connects each one you select.
-- **Which agent memory to sync.** Claude Code and Codex memory it finds is
-  preselected, so review the paths and untick any you want to leave out. The
-  original files stay in place.
+- **Which agent memory to sync.** Agent memory is a synced copy of the notes that
+  Claude Code and Codex keep for themselves. What setup finds is already selected, so
+  check the paths and untick any you want to leave out. The original files stay in
+  place.
 
 The first question lists every supported agent. Those whose settings it found
 come first and are already selected:
@@ -125,11 +126,11 @@ the next setup continues from them; cancelling keeps them too.
 | Setup changes | Scope |
 |---|---|
 | Daecore's data and runtime | Local files in Daecore's folder, normally `~/.daecore` |
-| Agent configuration | Daecore's MCP entries and supported user-level instructions or hooks; other configuration is kept |
-| Existing agent memory | The Claude Code and Codex memory you approve is copied and kept in sync |
-| [Workspace documents](how-daecore-works.md#what-daecore-holds) | None added; existing workspaces are kept and repaired when needed |
+| Your agent apps' settings | Daecore's MCP entries and, where supported, its instructions or hooks for your user account; everything else is kept |
+| Agent memory | A synced copy of what you select |
+| [Project documents](how-daecore-works.md#what-daecore-holds) | None added; existing workspaces are kept and repaired when needed |
 
-Saved memories and connected agent memory are shared across your installation; workspaces scope documents, not memory.
+All your projects share saved memory and connected agent memory. A workspace limits only which documents a search covers.
 
 To connect one agent explicitly, use its
 [setup command](integrations/README.md#agent-apps).
@@ -203,9 +204,9 @@ daecore add
 ```
 
 > [!NOTE]
-> Adding a workspace also connects that project's Claude Code memory at the next
-> sync, unless you disconnected it or left it unticked in setup. That memory is
-> then shared across the installation like any other.
+> Adding a workspace also connects Claude Code's memory of that project at the
+> next sync, unless you disconnected it or left it unticked in setup. Agents can
+> then find it from all your projects.
 
 Markdown, PDF, Word, PowerPoint and similar files are found automatically. Others,
 such as plain text and CSV, need a

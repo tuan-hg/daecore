@@ -5,9 +5,9 @@ stored data is encrypted, and what erasure removes.
 
 **On this page:** [Connecting and sharing](#what-you-connect-and-share) · [Network access](#local-processing-and-network-access) · [Keys](#stored-data-and-keys) · [Query logs](#query-logs) · [Diagnostics](#diagnostics-and-sharing-logs) · [Erasure](#erasure-and-retained-copies)
 
-Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies.
+Search and its models run on your device. Connected agents receive what Daecore returns and handle it under their own settings and their provider's policies.
 
-Saved memories and connected agent memory are shared across your installation; workspaces scope documents, not memory.
+All your projects share saved memory and connected agent memory. A workspace limits only which documents a search covers.
 
 ## What you connect and share
 

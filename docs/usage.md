@@ -1,7 +1,7 @@
 # Everyday use
 
-This guide shows how connected agents use shared memory during a task and
-how you can check their work.
+This guide shows how connected agents use Daecore during a task, and how you
+can check their work.
 
 Start with the [quickstart](quickstart.md) to install Daecore. The
 [CLI reference](reference/cli.md) lists every option.
@@ -34,9 +34,9 @@ Suppose a failed deployment takes your help site offline.
 A simple edit may need no memory call. You can still ask an agent to
 remember a specific fact, preference, event, plan or finding.
 
-Keep each entry focused on one point, who it concerns, when it applies and
-its source. Distinguish verified findings from reports. Keep progress updates
-in version control or the project plan.
+A good memory makes one point, and says who it concerns, when it applies and
+what it rests on. It tells a checked finding from something reported. Progress
+belongs in version control or the project plan.
 
 To try a related example from the command line, use the
 [quickstart's fictional site, Cedar](quickstart.md#3-check-the-connection-and-first-memory).
@@ -74,8 +74,8 @@ to check whether the guidance still holds.
   to undo it.
 
 You can [inspect the history](architecture/memory.md#correct-the-claim-that-is-already-saved)
-to see what changed and why. Correcting a saved memory never rewrites an
-agent app's own memory files.
+to see what changed and why. Correcting a saved memory never changes
+[agent memory](agent-memory.md) or its files.
 
 To correct one yourself, run
 `daecore memory correct ID --replace TEXT --reason WHY`, or use `--retire`, or
@@ -141,10 +141,10 @@ how agents select records, page through replies and repair citations. The
 
 ## Choose what search covers
 
-Search covers saved memories and agent memory, plus indexed files from the
-workspace your current directory belongs to. If Daecore can't identify a
-workspace, search covers memory alone. To choose which files to search,
-replace `your-project` with a workspace name shown by `daecore sources`.
+Search covers saved memory and agent memory, and the project documents of the
+workspace your current folder belongs to. If Daecore can't tell the workspace,
+search covers memory alone. To choose which documents to search, replace
+`your-project` with a workspace name shown by `daecore sources`.
 
 ```bash
 daecore search "preview build" -w your-project
@@ -154,20 +154,20 @@ daecore search --inspect REF
 
 - If workspace names collide, use the `NAME@SUFFIX` form that `daecore sources`
   prints. Repeat `-w` to search several workspaces.
-- `--all` includes files from every enabled workspace.
+- `--all` includes the documents of every enabled workspace.
 - `--inspect REF` opens one result by its `mem_`, `imp_`, `corp_` or `doc_`
   reference instead of running another search. It prints whole document text;
   `--include-bodies` adds related memory bodies, and `--cursor` continues its
   history.
 
-**Working in a Git worktree.** If you registered the main checkout, Daecore
-can verify the link and use that checkout's index. A notice names the project.
-Edits made only in the worktree won't appear in those results. Register the
-worktree separately to search its own files.
+**Working in a Git worktree.** If you added the main checkout, Daecore can verify
+the link and use that checkout's index. A notice names the project. Edits made
+only in the worktree won't appear in those results. Add the worktree as a
+workspace of its own to search its files.
 
-New memories saved from a verified worktree belong to the registered
-project for origin filters and `daecore forget --workspace`. They remain
-searchable from other projects. Earlier saves keep their original attribution.
+What an agent saves from a verified worktree counts as saved in the main
+checkout's project, for filters by project and for `daecore forget --workspace`.
+Every project can still find it. Earlier saves keep the project they had.
 
 In `daecore search --json`, read `ranking.pipeline` to see how search ordered
 the reply. `hybrid_rerank` means the reranker scored at least some candidates.
@@ -176,32 +176,34 @@ search directly. `lexical_fallback` means search used words alone. Each
 workspace passage repeats the reply's pipeline in `evidence.retrieval_pipeline`.
 For a ranked memory, that field identifies the memory search as `memory_hybrid`.
 
-Every project shares saved memory and connected agent memory, so read
+All your projects share saved memory and connected agent memory, so read
 [privacy and security](privacy-and-security.md) before you connect sensitive sources.
 Daecore also keeps a [query log](privacy-and-security.md#query-logs) until you delete it.
 
-## Synchronization
+<a name="synchronization"></a>
 
-Automatic sync is on by default for workspace documents and connected agent
-memory. It runs daily and follows file changes. These commands control it for
-the whole installation:
+## Automatic sync
+
+Automatic sync keeps the index up to date with your project documents and connected
+agent memory. It is on by default, follows file changes and also runs once a day.
+These commands control it for the whole installation:
 
 | Command | Effect |
 |---|---|
-| `daecore sync` | Catch up approved sources now and look for new agent memory sources |
-| `daecore sync --off` | Stop automatic sync; the service and existing search stay available |
-| `daecore sync --auto` | Catch up, then turn automatic sync back on |
+| `daecore sync` | Sync your workspaces and connected agent memory now, and look for new agent memory |
+| `daecore sync --off` | Stop automatic sync; the service and search stay available |
+| `daecore sync --auto` | Sync now, then turn automatic sync back on |
 
-The choice persists across restarts. New sources still need your consent, apart
-from Claude Code memory for a registered workspace. Use `daecore status --watch`
-to follow ongoing work; Ctrl-C stops the view. If catch-up cannot finish, follow
-the reported action, or see
+The choice stays after a restart. New agent memory still needs your consent, apart
+from Claude Code's memory of a workspace. Use `daecore status --watch` to follow
+ongoing work; Ctrl-C stops the view. If a sync can't finish, follow the action it
+names, or see
 [indexing troubleshooting](troubleshooting.md#when-to-use-daecore-sync-refresh-and---cold)
 when it calls for a repair.
 
 ## Check on Daecore
 
-`daecore status` shows recent agent activity, saved memories and agent memory,
+`daecore status` shows recent agent activity, saved memory and agent memory,
 the documents in each workspace, and the RAM, GPU memory and disk space Daecore
 uses, with a warning when retained files need attention. `daecore status -v`
 adds each model, a breakdown of memory and disk use, tool use, retained files

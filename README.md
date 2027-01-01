@@ -57,12 +57,12 @@ revealed and correct an earlier conclusion when new evidence overturns it.
   place in search. The original remains available, along with who changed it,
   when and why.
 
-- **Build on what your agents already remember.** With your permission, Daecore
-  keeps a copy of Claude Code's and Codex's own memory files in sync, so your
-  other agents can search them too.
+- **Build on what your agents already remember.** With your consent, Daecore keeps
+  a synced copy of the notes that Claude Code and Codex write for themselves, so
+  your other agents can search them too.
 
-Two fine-tuned search models run locally on your machine. Your memory and
-indexes are encrypted at rest. Search requires no LLM API key.
+Two fine-tuned search models run on your device. Your memory and the index are
+encrypted at rest. Search requires no LLM API key.
 
 ## Daecore gives your agents memory discipline
 
@@ -128,7 +128,7 @@ written for this benchmark, which searches with every request. Daecore's runs ar
 self-tested, and the other rows are the benchmark's official results.
 
 The cost of the memory is what it took for each system to process the old messages.
-Daecore pays nothing there, because its own models run on your computer. The cost of the
+Daecore pays nothing there, because its own models run on your device. The cost of the
 tests is what the agent's model used to work through them. Both are list prices, and they
 leave out the grading and the agent's own work while the old messages were played.
 
@@ -234,9 +234,9 @@ covers switching.
 </details>
 
 Setup downloads and verifies the models, prepares the background service and
-connects the agents you choose. It asks separately whether to sync existing
-Claude Code and Codex memory; the original files stay in place. When it finishes,
-you should see **Ready on this device**.
+connects the agents you choose. It asks separately whether to sync the notes that
+Claude Code and Codex keep for themselves; the original files stay in place. When
+it finishes, you should see **Ready on this device**.
 
 > [!TIP]
 > If `daecore` is not found after installing, run `uv tool update-shell`, or
@@ -306,10 +306,10 @@ saved decision and its reason, together with the passages in your documents that
 
 ## Add project documents
 
-`daecore add` registers a project folder with Daecore as a workspace. Daecore
-then finds its documents, indexes them and follows their changes, so your agents
-can search them alongside memory. Saved memories and connected agent memory are
-shared across your installation; workspaces scope documents, not memory.
+`daecore add` makes a project folder a workspace. Daecore then finds its
+documents, indexes them and follows their changes, so your agents can search them
+together with memory. All your projects share saved memory and connected agent
+memory. A workspace limits only which documents a search covers.
 
 To index the current folder, run `daecore add` without a path.
 
@@ -333,8 +333,8 @@ Plain `.txt` files, logs, local HTML and records such as CSV and JSON need a
 [declared source](https://github.com/tuan-hg/daecore/blob/main/docs/configuring.md#workspace-sources-and-discovery).
 
 > [!NOTE]
-> Adding a workspace also connects that project's Claude Code memory at the next
-> sync, unless you disconnected it or left it unticked in setup.
+> Adding a workspace also connects Claude Code's memory of that project at the
+> next sync, unless you disconnected it or left it unticked in setup.
 
 ## What to expect
 
@@ -342,19 +342,20 @@ Plain `.txt` files, logs, local HTML and records such as CSV and JSON need a
 |---|---|
 | **Platforms** | Tested on Windows 11 x64, macOS on Apple silicon and Linux x64: every change runs the full test suite on all three. A Mac needs macOS 15 or later. Intel Macs and ARM or musl Linux, such as Alpine, cannot complete setup, and setup on Linux needs a desktop keyring; see [platform limits](https://github.com/tuan-hg/daecore/blob/main/docs/limitations.md#tested-systems-and-operating-conditions). |
 | **Hardware** | Automatic setup compares GPU and CPU search speed before switching to CUDA on NVIDIA GPUs, Vulkan on AMD and Intel GPUs, or Metal on Apple silicon. On a slow device, search can rerank fewer candidates or return the initial ranking. |
-| **Memory** | On the CPU, the two models hold about 1.2 GiB, and the service adds its own. With CUDA, Daecore holds about 0.5 GiB at rest, plus 0.75 GiB of GPU memory, or 1.0 GiB on GTX 10 and older cards. Each open agent connection adds about 1.5 MiB. |
+| **RAM and GPU memory** | On the CPU, the two models hold about 1.2 GiB of RAM, and the service adds its own. With CUDA, Daecore holds about 0.5 GiB of RAM at rest, plus 0.75 GiB of GPU memory, or 1.0 GiB on GTX 10 and older cards. Each open agent connection adds about 1.5 MiB. |
 | **Downloads and disk** | For CPU, Vulkan or Metal, about 0.8 GiB to download and 1.2 GiB on disk, most of it the two models. For CUDA, about 1.7 GiB and 2.5 GiB, because it brings its own CUDA libraries. |
-| **Network** | Retrieval and model inference run on your machine. Connected agents receive the evidence Daecore returns and handle it under their own settings and provider policies. Daecore itself goes online to install, update and download models, and to check PyPI for new releases, a check you can [turn off](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md#local-processing-and-network-access). |
-| **Your data** | Memory and indexes are stored encrypted in Daecore's folder, normally `~/.daecore`. Your original files stay where they are, and Daecore does not encrypt them. |
-| **Agent access** | Once connected, an agent can search shared memory, add entries and correct them without a separate request from you. Your agent app's [tool permissions](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md#what-you-connect-and-share) apply. |
+| **Network** | Search and its models run on your device. Connected agents receive what Daecore returns and handle it under their own settings and their provider's policies. Daecore itself goes online to install, update and download models, and to check PyPI for new releases, a check you can [turn off](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md#local-processing-and-network-access). |
+| **Your data** | Memory and the index are stored encrypted in Daecore's folder, normally `~/.daecore`. Your original files stay where they are, and Daecore does not encrypt them. |
+| **Agent access** | Once connected, an agent can search your memory, save to it and correct it without a separate request from you. Your agent app's [tool permissions](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md#what-you-connect-and-share) apply. |
 
 These figures were measured on Windows 11 x64, the download and disk sizes for
 an empty installation. Packages come from PyPI and the models from
 [Hugging Face](https://huggingface.co/Daecore); the download sizes leave out the
 Python that uv fetches for Daecore, which the disk sizes include, and CUDA does
 not use an installed CUDA toolkit. Over about three hours of use with CUDA, the service peaked at about
-0.65 GiB and its model processes at about 1.3 GiB. Setup checks memory before it
-downloads the models, and waits while other programs hold the memory it needs.
+0.65 GiB and its model processes at about 1.3 GiB. Setup checks how much RAM the
+device has before it downloads the models, and waits while other programs hold the
+RAM or GPU memory it needs.
 
 [Privacy and security](https://github.com/tuan-hg/daecore/blob/main/docs/privacy-and-security.md)
 covers the query log, keys, retention and erasure, and the
@@ -363,7 +364,7 @@ covers what search can miss, formats and operating conditions.
 
 ## Models
 
-Daecore runs two fine-tuned models on your machine through ONNX Runtime, on a
+Daecore runs two fine-tuned models on your device through ONNX Runtime, on a
 supported GPU or on the CPU, so search needs no LLM API key:
 
 - [EmbeddingGemma 300M](https://huggingface.co/Daecore/embeddinggemma-300m-memory-ft-v2)

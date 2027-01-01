@@ -35,9 +35,10 @@ a finding, something you corrected, or a lasting fact you mentioned in passing.
 
 ### Does it replace an agent's own memory?
 
-No, that can stay on. With your permission, Daecore
-[keeps a copy](agent-memory.md) of the notes Claude Code and Codex write for
-themselves, so your other agents can search them too. It never changes their files.
+No, that can stay on. With your consent, Daecore keeps a synced copy of the notes
+that Claude Code and Codex write for themselves, so your other agents can search them
+too. This copy is called [agent memory](agent-memory.md). Daecore never changes the
+original files.
 
 ### How much of the agent's context does it use?
 
@@ -86,9 +87,9 @@ and the text they read from Daecore counts toward it.
 
 ### Is saved memory encrypted?
 
-Yes. Saved memories and the search index are encrypted on your disk, and your
-system's own key store [holds the key](privacy-and-security.md#stored-data-and-keys).
-Your project's files and your agents' memory files stay as they are.
+Yes. Saved memory and the index are encrypted on your disk, and your system's own key
+store [holds the key](privacy-and-security.md#stored-data-and-keys). Your project's
+files and the memory files of Claude Code and Codex stay as they are.
 
 ### Could a password end up in it?
 
@@ -98,8 +99,8 @@ Daecore does not scan memories for them. If one slips in,
 
 ### Can you keep two projects apart?
 
-Documents stay with their project. Memories do not: your agents share them in
-every project. Memory that has to stay apart needs
+Documents stay with their project. Memories do not: all your projects share them.
+Memory that has to stay apart needs
 [a separate installation](limitations.md#workspace-and-memory-scope), and each user
 account can have one.
 
@@ -135,8 +136,8 @@ last app disconnects. To keep it running, set
 [`keep_running`](configuring.md#installation-wide-tables). To pause Daecore, run
 `daecore disable`; your memories stay, and `daecore enable` turns it back on.
 
-While an app stays connected, a computer that runs the search models on its processor
-unloads them after 30 minutes without use. That frees about 1 GB of memory. The next
+While an app stays connected, a device that runs the search models on its processor
+unloads them after 30 minutes without use. That frees about 1 GB of RAM. The next
 search loads them again and takes a few seconds longer. To change the time, set
 [`model_idle_minutes`](configuring.md#installation-wide-tables).
 
@@ -159,7 +160,7 @@ Manager. In a Git workspace you may briefly see `git` too, while Daecore checks 
 document's date.
 
 On Linux, `ps -eo pid,comm` can show `daecore-host` and `daecore-relay`; some
-systems show Python instead. For the memory use of all of them together, run
+systems show Python instead. For the RAM that all of them use together, run
 `daecore status`.
 
 ## Your data
