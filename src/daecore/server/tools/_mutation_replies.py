@@ -2,10 +2,12 @@
 preflight refusal, and the model declaration every mutation admits first."""
 from __future__ import annotations
 
+from daecore.memory.citation_resolution import CitationsRefused
 from daecore.memory.correction import CorrectionTargetChangedError
 from daecore.memory.correction_dependencies import CorrectionIsolationError
 from daecore.server.attribution import InvalidModelDeclaration, declared_model
 from daecore.server.packets import PendingToolResult, failure_text, write_outcome
+from daecore.server.reads.refused_citations import RefusedCitations
 from daecore.server.refusals import next_step
 
 
@@ -25,8 +27,9 @@ def failed(factory, code: str, message: str, *, refused: bool | None = None, **f
     return finish(factory, outcome=outcome, code=code, error=message, **fields)
 
 
-def failed_from(factory, exc, **fields):
-    """A domain exception's failure. The clock refusal shows a time, so the reply takes the request calendar here."""
+def failed_from(factory, exc, *, resolver_for=None, **fields):
+    """A domain exception's failure. The clock refusal shows a time, so the reply takes the request calendar here.
+    ``resolver_for`` looks up what could replace a refused citation, once the write has let go of the store."""
     from daecore.time_utils import calendar as process_calendar
 
     fields.setdefault('field', getattr(exc, 'field', None))
@@ -49,7 +52,13 @@ def failed_from(factory, exc, **fields):
         # One code for a check that ran out of time and for one that met unreadable memory; the error says which.
         return failed(factory, exc.code, str(exc), refused=False, retryable=exc.retryable,
                       action=str(exc), by='agent' if exc.retryable else 'operator', **fields)
-    return failed(factory, exc.code, failure_text(exc, process_calendar()), **fields)
+    reply = failed(factory, exc.code, failure_text(exc, process_calendar()), **fields)
+    if isinstance(exc, CitationsRefused):
+        reply.refused_citations = RefusedCitations(exc.refused, resolver_for)
+        first, *others = reply.refused_citations.items()
+        # `error` already describes the first.
+        reply.packet['citations_refused'] = [{name: first[name] for name in ('citation', 'code')}, *others]
+    return reply
 
 
 def preflight_refusal(factory, refusal, **fields):

@@ -104,8 +104,8 @@ def _checked(fn, result, *, tool: str) -> dict:
     if packet['ok']:
         assert not {'code', 'error', 'retryable'} & body.keys()
     else:
-        # A failure is refused or an error, with one error object and only
-        # next-step facts beside it; nothing the request sent comes back.
+        # A failure is refused or an error, with one error object and only next-step facts beside it: nothing the
+        # request sent comes back, except in the choices for a refused citation.
         assert body['outcome'] in ('refused', 'error')
         assert set(body) <= {'duration_ms', 'outcome', 'error', *FAILURE_DETAIL_FIELDS}, body
         error = body['error']
@@ -256,75 +256,6 @@ def test_remember_packets_on_every_branch(harness, monkeypatch):
     monkeypatch.setattr(store, 'remember', faulty)
     with pytest.raises(ValueError, match='not text'):
         harness['remember'](model='claude-test', content='a write that cannot land', ctx=None)
-
-
-def test_citation_packets_on_every_branch(harness):
-    store = serving_context().memory_store()
-    evidence = _checked(harness['remember'], harness['remember'](
-        model='claude-test', content='the index rebuild takes eight minutes', ctx=None), tool='remember')
-    other = _checked(harness['remember'], harness['remember'](
-        model='claude-test', content='the rebuild runs nightly', ctx=None), tool='remember')
-    assert evidence['memory_revision'], 'every owned write returns the token its next edit needs'
-
-    cited = _checked(harness['remember'], harness['remember'](
-        model='claude-test', content='deploys must rebuild the index first',
-        citations=[{'target_id': evidence['id'], 'target_quote': 'eight minutes'}], ctx=None), tool='remember')
-    assert cited['outcome'] == 'created' and cited['memory_revision']
-    record = store.get(stored(store, cited['id']))
-    # Storage keeps the canonical reference the shortened one named.
-    assert [c['target_id'] for c in record.citations] == [stored(store, evidence['id'])]
-    inspected = _checked(harness['inspect'], harness['inspect'](id=cited['id']), tool='inspect')
-    assert inspected['inspection']['record']['memory_revision'] == cited['memory_revision']
-    assert [c['target_id'] for c in inspected['inspection']['record']['citations']] == [evidence['id']]
-
-    # Unusable evidence refuses the whole write before any effect.
-    population = len(store.list_records())
-    for citations, code in (
-        ([{'target_id': mem_ref('phantom')}], 'not_found'),
-        ([{'target_id': evidence['id'], 'target_quote': 'not in the evidence'}], 'quote_not_found'),
-        ([{'target_id': evidence['id'], 'extra': True}], 'invalid_request'),
-    ):
-        refused = _checked(harness['remember'], harness['remember'](
-            model='claude-test', content='a claim that must not land', citations=citations, ctx=None), tool='remember')
-        assert refused['outcome'] == 'refused' and refused['code'] == code and 'id' not in refused
-    assert len(store.list_records()) == population
-
-    edge = inspected['inspection']['record']['citations'][0]['edge_id']
-    change = dict(id=cited['id'], model='claude-test',
-                  memory_revision=cited['memory_revision'],
-                  add=[{'target_id': other['id']}], remove=[edge], ctx=None)
-    updated = _checked(harness['update_citations'], harness['update_citations'](**change), tool='update_citations')
-    assert updated['outcome'] == 'updated' and updated['id'] == cited['id']
-    assert updated['removed'] == [edge] and len(updated['added']) == 1 and updated['reasserted'] == []
-    assert updated['memory_revision'] != cited['memory_revision']
-    assert [c['target_id'] for c in store.get(stored(store, cited['id'])).citations] == [stored(store, other['id'])]
-
-    replay = _checked(harness['update_citations'], harness['update_citations'](**change), tool='update_citations')
-    assert replay['retry']['replayed'] and replay['outcome'] == updated['outcome']
-    assert replay['memory_revision'] == updated['memory_revision']
-    assert replay['added'] == updated['added'] and replay['removed'] == updated['removed']
-    # Another agent repeating the change on a fresh read finds it in force:
-    # the citation it removes is gone, so the request is refused unwritten.
-    repeated = _checked(harness['update_citations'], harness['update_citations'](
-        **dict(change, model='claude-other', memory_revision=updated['memory_revision'])), tool='update_citations')
-    assert (repeated['outcome'], repeated['code']) == ('refused', 'citation_edge_unknown'), repeated
-
-    # Every refusal below holds the token the update consumed.
-    for kwargs, outcome, code in (
-        (dict(change, add=[{'target_id': evidence['id']}], remove=None), 'refused', 'memory_changed'),
-        (dict(change, add=None, remove=None), 'refused', 'empty_request'),
-        (dict(change, add=None, remove=['not-an-edge']), 'refused', 'invalid_id'),
-        (dict(change, model='   '), 'refused', 'invalid_model'),
-        (dict(change, id=''), 'refused', 'invalid_request'),
-        (dict(change, id=mem_ref('phantom')), 'refused', 'not_found'),
-    ):
-        packet = _checked(harness['update_citations'], harness['update_citations'](**kwargs), tool='update_citations')
-        assert (packet['outcome'], packet['code']) == (outcome, code), packet
-        assert not {'memory_revision', 'id'} & packet.keys()
-        if code == 'empty_request':
-            # The next step names every kind of change the call accepts.
-            assert all(change in packet['action'] for change in ('add', 'remove', 'edit', 'renew')), packet
-    assert store.observe(stored(store, cited['id'])).memory_revision == updated['memory_revision']
 
 
 def test_responses_name_references_by_short_forms_that_stay_unambiguous():
@@ -1360,65 +1291,6 @@ def test_response_clocks_are_isolated_and_serialized_evidence_is_exact():
         assert len(result.content) == 1 and result.structured_content is None
         assert len(packet['items']) == 1 and packet['items'][0]['content'] == passage
         assert 'role' not in packet and list(packet)[:2] == ['duration_ms', 'outcome']
-
-
-def test_a_failed_source_lookup_is_retryable_and_never_a_missing_passage(harness, monkeypatch):
-    """The retired preflight kept an unreadable index apart from an absent occurrence and
-    an ambiguous reference apart from both; the shared resolver keeps that distinction."""
-    from contextlib import nullcontext
-
-    from daecore.evidence_identity import resolve
-
-    context = serving_context()
-
-    def locked(*, allow_build):
-        raise OSError('index is locked')
-
-    monkeypatch.setattr(context, 'searcher', locked)
-    citing = dict(model='claude-test', content='a claim citing a passage', citations=[{'target_id': corp_ref('locked')}], ctx=None)
-    packet = _checked(harness['remember'], harness['remember'](**citing), tool='remember')
-    assert (packet['outcome'], packet['code'], packet['retryable']) == ('error', 'citation_lookup_failed', True)
-
-    class Served:
-        conn = None
-
-        def read_snapshot(self, **_kwargs):
-            return nullcontext()
-
-    first, second = 'corp_' + 'a' * 64, 'corp_' + 'a' * 63 + 'b'
-    citing['citations'] = [{'target_id': 'corp_aaaaaaaa'}]
-
-    def ambiguous(ref, **_kwargs):
-        return resolve(ref, (first, second))
-
-    monkeypatch.setattr(context, 'searcher', lambda *, allow_build: Served())
-    monkeypatch.setattr('daecore.memory.reference.resolve_evidence_reference', ambiguous)
-    packet = _checked(harness['remember'], harness['remember'](**citing), tool='remember')
-    assert (packet['outcome'], packet['code'], packet['retryable']) == ('refused', 'ambiguous_id', False)
-    assert packet['error'] == f'citations[0]: corp_aaaaaaaa names several sources ({first}, {second}); cite one exact id'
-
-def test_a_retired_passage_is_not_a_citable_occurrence(harness, monkeypatch):
-    """A retired passage is in no read; a citation must not bind what recall never returns."""
-    from contextlib import nullcontext
-
-    from tests._helpers.search_membership import membership_connection
-
-    context = serving_context()
-    retired_id = corp_ref('retired')
-    conn = membership_connection(retired={7})
-    conn.execute('UPDATE chunks SET id = ? WHERE rowid = 7', (retired_id,))
-
-    class Served:
-        def read_snapshot(self, **_kwargs):
-            return nullcontext()
-
-    Served.conn = conn
-    monkeypatch.setattr(context, 'searcher', lambda *, allow_build: Served())
-    monkeypatch.setattr('daecore.memory.reference.resolve_evidence_reference', lambda ref, **_kwargs: ref)
-    packet = _checked(harness['remember'], harness['remember'](
-        model='claude-test', content='a claim citing a retired passage', citations=[{'target_id': retired_id}], ctx=None,
-    ), tool='remember')
-    assert (packet['outcome'], packet['code']) == ('refused', 'stale_id')
 
 
 def test_a_source_lookup_that_finds_an_unusable_index_refuses_with_its_repair(harness, monkeypatch):

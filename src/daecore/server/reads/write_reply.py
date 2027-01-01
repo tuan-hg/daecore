@@ -9,6 +9,7 @@ from daecore import read_posture
 from daecore.memory.records.annotations import notes_left
 from daecore.memory.records.contracts import ANNOTATIONS_CAP
 from daecore.request_deadline import ReadBudgetExceeded, current_deadline, read_budget
+from daecore.server.reads.refused_citations import offer_repairs
 from daecore.time_utils import parse_time
 
 logger = logging.getLogger(__name__)
@@ -23,27 +24,36 @@ RELATED_CANDIDATES = 9
 RELATED_SECONDS = 8.0
 
 
-def complete_write_reply(packet: dict, *, store, context, cwd, calendar, on_ready=None) -> None:
-    """Add to a successful write's reply what its commit needs beside it."""
+def complete_write_reply(packet: dict, *, store, context, cwd, calendar, on_ready=None, refused=None) -> None:
+    """Add to a write's reply what it needs beside its outcome, once the write is over. ``refused`` are the citations it
+    could not make."""
     from daecore.server.reads.link_upkeep import add_mutation_link_summary
 
+    if 'citations_refused' in packet:
+        with _step(packet, None):
+            offer_repairs(packet, refused)
     if not packet['ok']:
         return
     if packet['tool'] == 'remember' and 'id' in packet:
         _remembered(packet, store=store, context=context, cwd=cwd, calendar=calendar, on_ready=on_ready)
     elif packet['tool'] == 'correct_memory' and packet.get('retired'):
-        with _step(packet, None):
-            _name_source_files(packet, store=store)
-        with _step(packet, 'notes_left_unavailable'):
-            _notes_left(packet, store=store, calendar=calendar)
-        if packet['outcome'] == 'retired':
-            # Advice only: a check that cannot run leaves it out.
-            with _step(packet, None):
-                _named_successor(packet, store=store)
+        _corrected(packet, store=store, calendar=calendar)
     elif packet['tool'] == 'annotate_memory':
         _one_text_instead(packet)
     with _step(packet, 'link_upkeep_unavailable'):
         add_mutation_link_summary(packet, store=store, context=context, cwd=cwd)
+
+
+def _corrected(packet: dict, *, store, calendar) -> None:
+    """Show what a correction left behind, and what may take over from a memory it only retired."""
+    with _step(packet, None):
+        _name_source_files(packet, store=store)
+    with _step(packet, 'notes_left_unavailable'):
+        _notes_left(packet, store=store, calendar=calendar)
+    if packet['outcome'] == 'retired':
+        # Advice only: a check that cannot run leaves it out.
+        with _step(packet, None):
+            _named_successor(packet, store=store)
 
 
 def _remembered(packet: dict, *, store, context, cwd, calendar, on_ready) -> None:
@@ -62,9 +72,10 @@ def _remembered(packet: dict, *, store, context, cwd, calendar, on_ready) -> Non
         if packet.get('neighbors'):
             with _step(packet, 'link_support_unavailable'):
                 _neighbor_citations(packet, cwd=cwd)
-        # The nudge is advice; a check that cannot run leaves it out.
-        with _step(packet, None):
-            _uncited_files(packet, record, context=context)
+        # The nudge is advice; a check that cannot run leaves it out. A save that left citations out already asks for them.
+        if 'citations_refused' not in packet:
+            with _step(packet, None):
+                _uncited_files(packet, record, context=context)
     else:
         with _step(packet, 'link_support_unavailable'):
             _held(packet, record, cwd=cwd)

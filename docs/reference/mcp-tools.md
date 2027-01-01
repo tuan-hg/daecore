@@ -2062,7 +2062,7 @@ What to save: what only this conversation knows, such as a decision or settled p
 
 Effective use: save one settled insight per call, citing the files, headings, passages or memories it rests on, so later changes to them surface as support flags. Then compare the reply's `related_memories`: if one states the same fact, merge them with `correct_memory`; if this memory overturns one, `replace` that one with this memory as its `replacement`. Closeness, even one marked `near_duplicate`, does not establish duplication by itself.
 
-Reading the reply: a reply with an `id` means the memory is saved whole; it needs no read-back. `reaffirmed` means an exact current repeat, so nothing new was saved. Inspect a related memory shown `shortened` before you judge it. If a result is lost, repeat the identical call within the hour: it replays the saved result.
+Reading the reply: a reply with an `id` means the text is saved whole; it needs no read-back. `citations_refused` lists the citations it was saved without: repair them with the `update_citations` call in `next`, copying from each one's `choices` the place your claim rests on. `reaffirmed` means an exact current repeat, so nothing new was saved. Inspect a related memory shown `shortened` before you judge it. If a result is lost, repeat the identical call within the hour: it replays the saved result.
 
 **Example.** The agent has added a health check to a background worker, and saves what it built.
 

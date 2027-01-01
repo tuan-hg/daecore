@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import chain
 from typing import Any, Literal
 
@@ -221,12 +221,13 @@ def locator_from_binding(
 class _Region:
     """The part of a document a citation names: its entry and scope, and where its quote is sought."""
 
-    entry: OutlineEntry | None
+    entry: OutlineEntry
     cited: CitedScope
     within: str  # How a refusal names the part.
     bounds: Span | tuple[()] = ()  # Its characters; the whole document when empty.
     runs: list[Span] | None = None  # A passage's own characters, the only ones a quote binds to.
     narrower: _Region | None = None  # Decides when this part holds the quote more than once.
+    repair: str = 'quote more of the surrounding words'  # What makes a repeated quote occur once here.
 
 
 class _Placing:
@@ -257,17 +258,20 @@ class _Placing:
             self._positions, entry, subtree=renewing.cited == 'subtree')
         return _Region(entry, 'section', 'the section that held the quoted words', bounds)
 
-    def named(self, ordinal: int | None) -> _Region:
+    def named(self, ordinal: int) -> _Region:
         """The whole document, narrowed to a named heading when the document holds the quote more than once."""
-        if ordinal is None:
-            return _Region(None, 'section', 'the cited document')
         if not 0 <= ordinal < len(self._outline.entries):
             raise LocatorError('stale_id', f'the cited heading is not in the document; {REFIND_PASSAGE}')
-        entry, cited = self._outline.entries[ordinal], 'subtree' if ordinal else 'file'
-        heading = _Region(entry, cited, 'the cited heading', char_range(self._positions, entry, subtree=True))
-        return _Region(entry, cited, 'the cited document', narrower=heading)
+        entry = self._outline.entries[ordinal]
+        document = _Region(entry, 'subtree' if ordinal else 'file', 'the cited document')
+        if self._outline.headings:
+            document = replace(document, repair=f'name the heading that holds yours, or {document.repair},')
+        if not ordinal:
+            return document
+        bounds = char_range(self._positions, entry, subtree=True)
+        return replace(document, narrower=replace(document, within='the cited heading', bounds=bounds))
 
-    def _matches(self, quote: str, region: _Region) -> Iterator[Span]:
+    def matches(self, quote: str, region: _Region) -> Iterator[Span]:
         spans = written_spans(self._outline, quote, *region.bounds)
         if region.runs is None:
             return spans
@@ -275,17 +279,16 @@ class _Placing:
 
     def find(self, quote: str, region: _Region) -> Span:
         """The characters of the only copy of ``quote`` in the region."""
-        found, count = first_and_count(self._matches(quote, region))
+        found, count = first_and_count(self.matches(quote, region))
         if count > 1 and region.narrower is not None:
             region = region.narrower
-            found, count = first_and_count(self._matches(quote, region))
+            found, count = first_and_count(self.matches(quote, region))
         if not count:
             raise self._absent(quote, region)
         if count > 1:
             raise LocatorError('ambiguous_quote', (
                 f'target_quote occurs {count} times in {region.within}, '
-                f'{named_places(self._outline, self._positions, found)}; '
-                'quote more of the surrounding words so it occurs once'
+                f'{named_places(self._outline, self._positions, found)}; {region.repair} so it occurs once'
             ))
         return found[0]
 
@@ -317,8 +320,9 @@ class _Placing:
 
     def whole(self, region: _Region) -> DocumentLocator:
         """The locator of a region cited without a quote."""
-        whole_file = region.entry is None or region.cited == 'file'
-        entry, cited = (self._outline.entries[0], 'file') if whole_file else (region.entry, region.cited)
+        entry, cited = region.entry, region.cited
+        if cited == 'file':
+            entry = self._outline.entries[0]
         return DocumentLocator(
             scope=self._scope, path=self._path, heading=_heading_locator(self._outline, entry),
             quote=None, prefix=None, suffix=None, span=None, cited=cited,
@@ -364,8 +368,20 @@ def locate_citation(
     elif renewing is not None:
         region = placing.renewed(renewing)
     else:
-        region = placing.named(entry)
+        region = placing.named(entry or 0)
     return placing.whole(region) if quote is None else placing.quoting(placing.find(quote, region))
+
+
+def quote_copies(
+    outline: DocumentOutline, quote: str, *, entry: int | None, passage: Span | None, runs: tuple[Span, ...] | None,
+) -> tuple[Iterator[Span], Span]:
+    """Every copy of a quote ``locate_citation`` could not place, and the characters it was sought in: a passage, the
+    heading named, or the whole document when that heading holds none."""
+    placing = _Placing(outline, '', '')
+    region = placing.named(entry or 0) if passage is None else placing.passage(passage, runs)
+    if region.narrower is not None and next(placing.matches(quote, region.narrower), None) is not None:
+        region = region.narrower
+    return placing.matches(quote, region), region.bounds or (0, len(outline.text))
 
 
 def locate_words(outline: DocumentOutline, words: Span, *, scope: str, path: str) -> DocumentLocator:
@@ -574,6 +590,7 @@ __all__ = [
     'locator_from_binding',
     'mapped_place',
     'mapped_span',
+    'quote_copies',
     'quote_spans',
     'read_locator',
 ]

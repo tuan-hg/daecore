@@ -1,7 +1,8 @@
-"""Resolving cited ids and paths to current evidence, refusing a whole list when any target is missing or ineligible."""
+"""Resolving cited ids and paths to current evidence, and naming every citation of a write that cannot be made."""
 from __future__ import annotations
 
-from dataclasses import replace
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import Any
 
@@ -18,6 +19,34 @@ from daecore.memory.records.citations import (
     record_binding,
     refuse_retired_targets,
 )
+
+# What can be wrong with one citation alone, for the agent to repair. Any other fault, such as an index that cannot be
+# read, ends the write at the first citation that meets it: the next would repeat the failed lookup under the writer lock.
+CITATION_FAULTS = frozenset({
+    'ambiguous_id', 'ambiguous_name', 'ambiguous_quote', 'invalid_id', 'invalid_request', 'not_found', 'not_indexed',
+    'quote_not_found', 'quote_required', 'self_citation', 'source_disconnected', 'stale_id', 'target_retired',
+})
+
+
+@dataclass(frozen=True)
+class RefusedCitation:
+    """One citation a write cannot make: what the request asked for, why not, the text of the memory it was for and the
+    target when it was found. An edit's also names the ``edge_id`` it edits."""
+
+    item: CitationInput
+    error: CitationError
+    text: str
+    target: CitationTarget | None = None
+    edge_id: str | None = None
+
+
+class CitationsRefused(CitationError):
+    """Every citation a write cannot make. It reads as the first of them."""
+
+    def __init__(self, refused: Sequence[RefusedCitation]) -> None:
+        first = refused[0].error.at(refused[0].item.entry)
+        super().__init__(first.code, str(first), memory_id=first.memory_id, field=first.field, entry=first.entry)
+        self.refused = tuple(refused)
 
 
 def _mirrored_target(record: Any, files: Any, database: Any) -> CitationTarget:
@@ -51,7 +80,7 @@ def _mirrored_target(record: Any, files: Any, database: Any) -> CitationTarget:
     )
 
 
-class _Targets:
+class CitationTargets:
     """The current targets one citation list names.
 
     ``corpus_resolver`` reads passages, documents and paths from the published index, and source files from their
@@ -76,6 +105,12 @@ class _Targets:
         return MirroredFiles()
 
     def resolve(self, item: CitationInput) -> CitationTarget:
+        target = self._target(item)
+        if item.renewing is None or target.document is None:
+            return target
+        return replace(target, document=replace(target.document, renewing=item.renewing))
+
+    def _target(self, item: CitationInput) -> CitationTarget:
         if isinstance(item.lookup, tuple):
             return self._found(item.lookup, 'the file at target_path')
         parsed = parse_lookup(item.lookup)
@@ -147,45 +182,37 @@ class _Targets:
         )
 
 
-def resolve_citation_target(
-    reference: str | None, *, store: Any, corpus_resolver: Any | None, path: str | None = None,
-) -> CitationTarget:
-    """Resolve one cited id, or the ``path`` of a file, to its current target."""
-    return _Targets(store, corpus_resolver).resolve(CitationInput(reference, target_path=path))
+def judge_citations(
+    inputs: Sequence[CitationInput], *, source_record: Any, store: Any, corpus_resolver: Any | None, now: Any,
+) -> tuple[list[dict[str, Any]], list[RefusedCitation]]:
+    """The entries of the citations that current evidence supports, each once, and the citations it does not."""
+    targets = CitationTargets(store, corpus_resolver)
+    entries: dict[str, dict[str, Any]] = {}
+    refused = []
+    for item in inputs:
+        target = None
+        try:
+            target = targets.resolve(item)
+            entry = build_citation_entry(source_record=source_record, target=target, now=now,
+                                         source_quote=item.source_quote, target_quote=item.target_quote)
+        except CitationError as exc:
+            if exc.code not in CITATION_FAULTS:
+                raise exc.at(item.entry) from exc
+            refused.append(RefusedCitation(item, exc, source_record.content, target))
+        else:
+            entries.setdefault(entry['edge_id'], entry)
+    return list(entries.values()), refused
 
 
 def resolve_citation_entries(
-    inputs: tuple[CitationInput, ...],
-    *,
-    source_record: Any,
-    store: Any,
-    corpus_resolver: Any | None,
-    now: Any,
+    inputs: Sequence[CitationInput], *, source_record: Any, store: Any, corpus_resolver: Any | None, now: Any,
 ) -> list[dict[str, Any]]:
-    """Resolve every requested body citation against current evidence, or refuse all."""
-    targets = _Targets(store, corpus_resolver)
-
-    def resolved(item: CitationInput) -> dict[str, Any]:
-        target = targets.resolve(item)
-        if item.renewing is not None and target.document is not None:
-            target = replace(target, document=replace(target.document, renewing=item.renewing))
-        return build_citation_entry(source_record=source_record, target=target, now=now,
-                                    source_quote=item.source_quote, target_quote=item.target_quote)
-
-    entries: dict[str, dict[str, Any]] = {}
-    for item in inputs:
-        try:
-            entry = resolved(item)
-        except CitationError as exc:
-            if item.entry is None:
-                raise
-            # A refusal names the citation where the request wrote it; a malformed argument, such as its
-            # target_quote, is named as the field at fault.
-            raise CitationError(exc.code, f'{item.entry}: {exc}', retryable=exc.retryable, memory_id=exc.memory_id,
-                                field=f'{item.entry}.{exc.field}' if exc.field is not None else None,
-                                entry=item.entry) from exc
-        entries.setdefault(entry['edge_id'], entry)
-    return list(entries.values())
+    """Resolve every requested body citation against current evidence, or refuse all, naming each one at fault."""
+    entries, refused = judge_citations(
+        inputs, source_record=source_record, store=store, corpus_resolver=corpus_resolver, now=now)
+    if refused:
+        raise CitationsRefused(refused) from refused[0].error
+    return entries
 
 
 def cite_record(
@@ -215,7 +242,11 @@ def cite_record(
 
 
 __all__ = [
+    'CITATION_FAULTS',
+    'CitationTargets',
+    'CitationsRefused',
+    'RefusedCitation',
     'cite_record',
+    'judge_citations',
     'resolve_citation_entries',
-    'resolve_citation_target',
 ]

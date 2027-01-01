@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from functools import partial
 from typing import Annotated
 
 from mcp.server.mcpserver import Context
@@ -9,6 +10,7 @@ from pydantic import Field
 
 from daecore.memory.canonical.access_lock import MEMORY_STORE_ACQUISITION_ERRORS
 from daecore.memory.canonical.errors import MemoryRetiredError, MemoryWriteTimeError
+from daecore.memory.citation_resolution import CitationsRefused, RefusedCitation
 from daecore.memory.correction import CorrectionError, CurrentReplacementRequiredError
 from daecore.memory.records.citations import CitationError, CitationInput
 from daecore.memory.records.revisions import MemoryRevisionError
@@ -17,6 +19,7 @@ from daecore.memory.records.revisions import MemoryRevisionError
 from daecore.server.lifecycle import get_context
 from daecore.server.mutations import mutation_author
 from daecore.server.packets import PendingToolResult, RememberPacket, remember_packet
+from daecore.server.reads.refused_citations import RefusedCitations
 from daecore.server.refusals import InvalidField
 from daecore.server.tool_calls import mcp_tool_guard
 from daecore.server.tools._arguments import MEMORY_WRITING, CitationList, Model, Readopt
@@ -93,11 +96,14 @@ def remember(
     Closeness, even one marked `near_duplicate`, does not establish
     duplication by itself.
 
-    Reading the reply: a reply with an `id` means the memory is saved whole;
-    it needs no read-back. `reaffirmed` means an exact current repeat, so
-    nothing new was saved. Inspect a related memory shown `shortened` before
-    you judge it. If a result is lost, repeat the identical call within the
-    hour: it replays the saved result.
+    Reading the reply: a reply with an `id` means the text is saved whole; it
+    needs no read-back. `citations_refused` lists the citations it was saved
+    without: repair them with the `update_citations` call in `next`, copying
+    from each one's `choices` the place your claim rests on. `reaffirmed`
+    means an exact current repeat, so nothing new was saved. Inspect a
+    related memory shown `shortened` before you judge it. If a result is
+    lost, repeat the identical call within the hour: it replays the saved
+    result.
     """
 
     from daecore.memory.action_preflight import (
@@ -134,13 +140,7 @@ def _save(prepared, citations: tuple[CitationInput, ...], readopt) -> PendingToo
     from daecore.memory.store import MemoryStoreWriteError
 
     try:
-        outcome = get_context().memory_store().remember(
-            prepared.content,
-            author=prepared.author,
-            citations=citations,
-            corpus_resolver=corpus_citation_resolver(citations, home=prepared.author.workspace_id),
-            readopt=readopt,
-        )
+        outcome, left_out = _with_what_holds(prepared, citations, readopt)
     except (CitationError, MemoryRetiredError, MemoryWriteTimeError) as exc:
         return failed_from(remember_packet, exc, retirement=getattr(exc, 'retirement', None))
     except MemoryRevisionError as exc:
@@ -158,10 +158,27 @@ def _save(prepared, citations: tuple[CitationInput, ...], readopt) -> PendingToo
     # A writer that breaks its own contract is Daecore's failure, never the request's.
     if not isinstance(outcome, RememberWriteResult):
         raise TypeError("the memory writer did not return a typed result")
-    return _remember_result(outcome)
+    return _remember_result(outcome, left_out)
 
 
-def _remember_result(outcome):
+def _with_what_holds(prepared, citations: tuple[CitationInput, ...], readopt):
+    """Save a memory with the citations that can be made, and return those that cannot. The store refuses a write over
+    any of them and names each, so every try leaves out the ones named before it."""
+    store, refused = get_context().memory_store(), list[RefusedCitation]()
+    resolver_for = partial(corpus_citation_resolver, home=prepared.author.workspace_id)
+    resolver = resolver_for(citations)
+    while True:
+        left_out = {one.item.entry for one in refused}
+        try:
+            return store.remember(
+                prepared.content, author=prepared.author, corpus_resolver=resolver, readopt=readopt,
+                citations=tuple(item for item in citations if item.entry not in left_out),
+            ), RefusedCitations(tuple(refused), resolver_for)
+        except CitationsRefused as exc:
+            refused += exc.refused
+
+
+def _remember_result(outcome, left_out: RefusedCitations):
     """The committed write as its compact agent response. What the reply adds
     once the save has committed comes after, from ``complete_write_reply``."""
     from daecore.server.scoping import memory_only_home
@@ -172,8 +189,12 @@ def _remember_result(outcome):
     if outcome.workspace_id is None and not memory_only_home():
         notices.append({'code': 'workspace_unattributed', 'message':
                         'Saved without workspace attribution; the request directory is not registered.'})
-    return PendingToolResult(remember_packet(
+    packet = remember_packet(
         outcome=outcome.disposition.value, duration_ms=0,
         memory_id=stored.id, memory_revision=outcome.memory_revision,
         adoption_event_id=outcome.adoption_event_id, notices=notices,
-    ))
+    )
+    if not left_out.refused:
+        return PendingToolResult(packet)
+    packet['citations_refused'] = left_out.items()
+    return PendingToolResult(packet, audit={'citations_refused': len(left_out.refused)}, refused_citations=left_out)

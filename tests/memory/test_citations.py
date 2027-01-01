@@ -532,16 +532,15 @@ def test_the_fixture_for_citations_without_a_quote_binds_as_a_save_does(cited) -
     """Tests that need a citation without a quote build it outside the binder, so a quoted one pins the two
     together: built either way, it is the same citation."""
     from daecore.documents.identity import document_id
-    from daecore.memory.citation_resolution import resolve_citation_target
     from daecore.memory.records.citations import build_citation_entry
     from daecore.time_utils import utc_now
-    from tests._helpers.unquoted_citations import citation_entry
+    from tests._helpers.unquoted_citations import citation_entry, citation_target
 
     whole = document_id('ws-docs', 'docs/deploy.md')
     passages = {**CORPUS, whole: document_target(whole, DEPLOY_NOTES, path='docs/deploy.md', entry=0)}
     reference, quote = (PASSAGE, 'Rebuild first.') if cited == 'passage' else (whole, 'the index was stale')
     record, now = make_record('deploys rebuild first'), utc_now()
-    target = resolve_citation_target(reference, store=None, corpus_resolver=_corpus(passages))
+    target = citation_target(reference, store=None, corpus_resolver=_corpus(passages))
     saved = build_citation_entry(source_record=record, target=target, source_quote=None, target_quote=quote, now=now)
     assert citation_entry(source_record=record, target=target, now=now, target_quote=quote) == saved
 

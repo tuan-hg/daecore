@@ -227,7 +227,7 @@ def _apply(packet, operation, targets, request, *, new_content, replacement) -> 
         return failed(packet, refusal.code, str(refusal), refused=refusal.refused, retirement=refusal.retirement,
                       field=refusal.field)
     except (CitationError, MemoryWriteTimeError, CorrectionTargetChangedError, CorrectionIsolationError) as exc:
-        return failed_from(packet, exc)
+        return failed_from(packet, exc, resolver_for=request.corpus_resolver_for)
     winner = applied.winner_id
     return finish(packet, outcome=applied.outcome, correction_id=applied.result['correction_id'],
                   target_ids=applied.target_ids, memory_id=winner,

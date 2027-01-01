@@ -176,17 +176,16 @@ def test_a_carried_citation_keeps_the_binding_it_was_made_with(store, status) ->
 def test_a_citation_saved_without_a_quote_is_carried_and_restored_as_it_was(store) -> None:
     """Carry-over never asks a citation it moves for a quote, and undoing the correction gives the old memory back
     the citation it made."""
-    from daecore.memory.citation_resolution import resolve_citation_target
     from tests._helpers.document_targets import document_target
     from tests._helpers.evidence_ids import corp_ref
-    from tests._helpers.unquoted_citations import store_unquoted_citations
+    from tests._helpers.unquoted_citations import citation_target, store_unquoted_citations
 
     sized = corp_ref('sized')
     corpus = {sized: document_target(sized, '# Pools\n\nThe pool size was measured at ten.\n',
                                      words='The pool size was measured at ten.')}
     target = _remember(store, 'the pool size is ten')
     target = store_unquoted_citations(
-        store, target.id, [resolve_citation_target(sized, store=store, corpus_resolver=corpus.get)], now=NOW)
+        store, target.id, [citation_target(sized, store=store, corpus_resolver=corpus.get)], now=NOW)
     winner = _hidden_winner(store, 'the pool size is ten under load', target.id)
 
     result = supersede_record(

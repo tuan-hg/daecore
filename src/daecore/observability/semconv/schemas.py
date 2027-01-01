@@ -78,6 +78,8 @@ _MCP_EVENTS = {
         # Where the write's model came from: `host_reported` (sent by the host
         # with the call), `caller_declared`, or `unknown`.
         'attribution_source': STR,
+        # How many citations a save left out for the agent to repair.
+        'citations_refused': INT,
     }, closed=True),
     'rate_limited': _schema(optional={
         'tool': STR,

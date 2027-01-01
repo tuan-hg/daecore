@@ -21,7 +21,8 @@ ENVELOPE_FIELDS = ('tool', 'ok', 'outcome', 'duration_ms', 'code', 'error', 'ret
 # Packet fields no reply shows: recall states `metadata_omitted` as a notice instead.
 INTERNAL_FIELDS = ('tool', 'ok', 'metadata_omitted')
 # A failed reply keeps next-action facts, never an empty successful result.
-FAILURE_DETAIL_FIELDS = ('notices', 'notes', 'references', 'retirement', 'blockers', 'blockers_total', 'next')
+FAILURE_DETAIL_FIELDS = ('notices', 'notes', 'references', 'retirement', 'citations_refused', 'blockers', 'blockers_total',
+                         'next', 'evidence_policy')
 # Stored-text lanes receive the evidence boundary and public workspace names.
 EVIDENCE_FIELDS = {'recall': ('items',), 'recent_context': ('items',), 'browse': ('items',),
                    'explore_link': ('items',), 'remember': ('neighbors',)}  # internal names

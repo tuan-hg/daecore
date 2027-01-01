@@ -1,0 +1,1 @@
+Changed `remember` to save a memory even when some of its citations are refused. The reply names each citation it left out, says why, and gives the call that adds it once it is repaired. Before, one bad citation refused the whole save.

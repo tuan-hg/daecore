@@ -47,7 +47,7 @@ answers on its own.
 
 ## What a save checks
 
-Daecore checks the text and its citations before it saves. If something is wrong, it
+Daecore checks the text and its citations before it saves. If the text is wrong, it
 refuses and says why. It never changes the text by itself.
 
 - **Length.** New text, from `remember` or a correction, must fit one search passage of the embedding model: 1,024 tokens
@@ -58,6 +58,12 @@ refuses and says why. It never changes the text by itself.
   must quote the words the claim rests on. See
   [what a citation preserves](documents.md#citations-preserve-what-was-cited). A saved
   memory can be cited whole.
+- **A citation that fails its check** doesn't cost the memory. `remember` saves the text
+  with the citations that hold. The reply names each one it left out, says why, and gives
+  the call that adds it once it is repaired. If no citation can be checked at that moment,
+  for example because the index can't be read, nothing is saved and the agent retries. A
+  list of citations that Daecore can't read, or a relative path from a Git worktree that
+  isn't registered, still refuses the whole save.
 - **Who saved it.** The record can name the workspace, the agent app and the model. What
   isn't known stays unknown. The workspace says where a memory came from and doesn't
   limit where it is used.

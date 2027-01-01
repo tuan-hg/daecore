@@ -272,6 +272,8 @@ class _Lookup:
         try:
             return document_at_path(self._links, spec, self._relative_to, citing=True)
         except DocumentPathError as exc:
+            if exc.code == 'not_found':
+                raise CitationError('invalid_request', self._no_one_heading(spec), field='target_path') from exc
             if exc.code != 'not_indexed':
                 raise CitationError(exc.code, str(exc)) from exc
         if names_text_document(spec):
@@ -282,6 +284,23 @@ class _Lookup:
         self._sources.at(spec)
         raise CitationError('quote_required', f'no index holds {spec}, so it is cited by the words it holds: add '
                             'target_quote, copied from the file', field='target_quote')
+
+    def _no_one_heading(self, spec: str) -> str:
+        """Why a path that finds its file names no one heading in it."""
+        from daecore.documents.links import heading_key
+        from daecore.documents.resolution import document_at_path
+
+        path, _, heading = spec.partition('#')
+        outline = self._stored(document_at_path(self._links, path, self._relative_to, citing=True)).outline()
+        key = heading_key(heading)
+        named = [entry for entry in outline.headings if heading_key(entry.title or '') == key] if key and outline else []
+        if not named:
+            return (f'{path} has no heading {heading!r}; write a heading as the file does, or leave it out: a quote that '
+                    'stands once in the file needs none')
+        places = [f'{path}#{entry.slug}' + (f' (under {" > ".join(entry.path[:-1])})' if entry.path[:-1] else '')
+                  for entry in named[:3]]
+        return (f'{path} has {len(named)} headings {heading!r}; name the one you mean as {", ".join(places[:-1])} or '
+                f'{places[-1]}{", among others" if len(named) > 3 else ""}')
 
 
 __all__ = ['corpus_citation_resolver', 'judge_document_citations']

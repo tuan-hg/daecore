@@ -333,8 +333,17 @@ flagged by any edit. There are two exceptions:
   agent cites its file or a heading.
 
 Differences in spaces and line endings don't matter. The quote must match exactly one
-place. If it matches several, the refusal lists them, so the agent can quote more of the
-surrounding words.
+place. If it matches several, or none, the citation is refused, and the reply names every
+citation at fault. A new memory is saved without it. A correction or a change of citations
+is refused whole instead, since there a shorter list could replace evidence the memory
+already has.
+
+For a repeated quote, the reply also offers whole citations to copy, one for each place
+that can be told apart. If a guide says "Press Go." under both Step 1 and Step 2, the
+choices are `docs/guide.md#Step 1` and `docs/guide.md#Step 2`. Where no heading holds one
+copy alone, as in source code, a choice quotes the lines around it. Daecore first tries
+each choice the way the agent will send it, and leaves out any that would be refused. The
+agent picks the place its claim rests on.
 
 **Which path to use:**
 
@@ -346,7 +355,7 @@ surrounding words.
 - `explore_link` finds a document by filename before you cite it.
 - From a Git worktree that isn't registered, cite the document by its ID or by its
   absolute path in a registered checkout, because two branches can say different things
-  under the same heading.
+  under the same heading. A relative path there refuses the whole write, even a new memory.
 
 ### What the status means
 

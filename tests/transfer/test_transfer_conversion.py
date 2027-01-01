@@ -575,9 +575,9 @@ def test_fixed_export_identity_and_time_produce_identical_member_bytes(homes) ->
 
 def test_corpus_is_absent_and_its_citations_render_as_unavailable(homes) -> None:
     """Source files do not move; a citation to one stays a typed dead reference."""
-    from daecore.memory.citation_resolution import resolve_citation_target
     from daecore.memory.records.citations import CitationError, CitationInput
     from tests._helpers.document_targets import document_target
+    from tests._helpers.unquoted_citations import citation_target
 
     corpus_ref = 'corp_' + 'ab' * 32
     homes.seed_source()
@@ -603,7 +603,7 @@ def test_corpus_is_absent_and_its_citations_render_as_unavailable(homes) -> None
     # With no corpus behind it the reference resolves to nothing: it can never
     # satisfy a citation resolution.
     with pytest.raises(CitationError) as unavailable:
-        resolve_citation_target(corpus_ref, store=None, corpus_resolver=None)
+        citation_target(corpus_ref, store=None, corpus_resolver=None)
     assert unavailable.value.code == 'citation_lookup_failed'
 
     # And an intentionally excluded corpus is not an integrity fault.

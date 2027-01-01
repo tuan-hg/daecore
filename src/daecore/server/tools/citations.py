@@ -1,6 +1,7 @@
 """The update_citations MCP tool."""
 from __future__ import annotations
 
+from functools import partial
 from typing import Annotated
 
 from mcp.server.mcpserver import Context
@@ -119,14 +120,15 @@ def _change(memory_id: str, memory_revision: str, changes: CitationChanges, auth
     # An edit keeps what it leaves out, and a renewal keeps everything, so what they keep joins the one lookup this write
     # makes. The reviewed memory_revision refuses the write if this memory is no longer current.
     held = store.get(memory_id) if changes.edit or changes.renew else None
+    resolver_for = partial(corpus_citation_resolver, home=author.workspace_id)
     try:
         result = store.update_citations(
             memory_id, memory_revision=memory_revision,
             add=changes.add, remove=changes.remove, edit=changes.edit, renew=changes.renew, author=author,
-            corpus_resolver=corpus_citation_resolver(changes.lookups(held), home=author.workspace_id),
+            corpus_resolver=resolver_for(changes.lookups(held)),
         )
     except (CitationError, MemoryWriteTimeError) as exc:
-        return failed_from(citations_packet, exc)
+        return failed_from(citations_packet, exc, resolver_for=resolver_for)
     except MEMORY_STORE_ACQUISITION_ERRORS:
         raise
     except (MemoryStoreWriteError, OSError) as exc:

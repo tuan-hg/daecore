@@ -156,12 +156,15 @@ def test_worktree_citations_must_identify_the_indexed_version_even_on_retry(work
     assert not refused['ok'] and refused['field'] == 'citations[0].target_path', refused
     assert 'absolute' in refused['error'] and 'target_id' in refused['error']
     assert save(main, shared)['retry']['replayed']
-    missing = save(side, {**shared, 'target_path': str(main / 'missing' / 'guide.md')})
-    assert not missing['ok'] and missing['code'] == 'not_indexed', missing
-    side_only = save(side, {**shared, 'target_path': str(side / guide)})
-    assert not side_only['ok'] and side_only['code'] == 'not_indexed'
-    wrong = save(side, {'target_id': doc, 'target_quote': 'Deploy on Saturday.'})
-    assert not wrong['ok'] and wrong['code'] == 'quote_not_found'
+    for citation, code in [
+        ({**shared, 'target_path': str(main / 'missing' / 'guide.md')}, 'not_indexed'),
+        ({**shared, 'target_path': str(side / guide)}, 'not_indexed'),
+        ({'target_id': doc, 'target_quote': 'Deploy on Saturday.'}, 'quote_not_found'),
+    ]:
+        # The text was saved before, so these only try to add evidence that is not in the index.
+        left_out = save(side, citation)
+        assert [item['code'] for item in left_out['citations_refused']] == [code], left_out
+    assert len(store.get(stored(store, first['id'])).citations) == 1
     for key, target in [('target_id', doc), ('target_path', str(main / guide))]:
         result = save(side, {key: target, 'target_quote': 'Deploy on Friday.'}, f'Friday was verified by {key}.')
         assert result['ok'], result

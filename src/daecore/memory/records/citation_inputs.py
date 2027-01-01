@@ -83,7 +83,7 @@ def _citation(item: object, entry: str, *, editing: bool) -> CitationInput:
     return CitationInput(
         _target(item['target_id'], entry) if 'target_id' in item else None, entry=entry, **quotes,
         target_path=_path(item['target_path'], entry) if 'target_path' in item else None,
-        keeps=frozenset(CITATION_QUOTES) - item.keys() if editing else frozenset(),
+        keeps=frozenset(CITATION_QUOTES).difference(item) if editing else frozenset(),
     )
 
 

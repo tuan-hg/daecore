@@ -1,7 +1,7 @@
 """Change one current owned memory's citation set under its memory_revision."""
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -13,7 +13,7 @@ from daecore.evidence_identity import (
     require_kind,
     resolve,
 )
-from daecore.memory.citation_resolution import resolve_citation_entries
+from daecore.memory.citation_resolution import CitationsRefused, RefusedCitation, judge_citations
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.citation_changes import apply_citation_delta
 from daecore.memory.records.citations import (
@@ -78,7 +78,7 @@ def asked_again(entry: dict[str, Any], change: CitationInput) -> tuple[CitationI
     """
     same_words = 'target_quote' in change.keeps and not (change.target_id or '').startswith('mem_')
     whole = replace(
-        change, keeps=frozenset(),
+        change,
         source_quote=entry.get('source_quote') if 'source_quote' in change.keeps else change.source_quote,
         target_quote=entry.get('target_quote') if same_words else change.target_quote,
     )
@@ -143,16 +143,41 @@ def _bound_place(entry: dict[str, Any]) -> DocumentLocator | None:
     return place
 
 
-def _bound(resolved_entries, forms: tuple[CitationInput, ...]) -> dict[str, Any]:
-    """The entry of the first form whose target still resolves."""
-    *earlier, last = forms
-    for form in earlier:
-        try:
-            return resolved_entries((form,))[0]
-        except CitationError as exc:
-            if exc.code not in {'stale_id', 'not_found'}:
-                raise
-    return resolved_entries((last,))[0]
+class _Judging:
+    """The citations one call asks for, judged in turn, so that a refusal names every one at fault."""
+
+    def __init__(self, record: MemoryRecord, **against: Any) -> None:
+        self._judge = partial(judge_citations, source_record=record, **against)
+        self._refused: list[RefusedCitation] = []
+
+    def added(self, items: Iterable[CitationInput]) -> list[dict[str, Any]]:
+        entries, refused = self._judge(tuple(items))
+        self._refused += refused
+        return entries
+
+    def changed(
+        self, changes: Iterable[tuple[str, CitationInput]], held: Mapping[str, dict[str, Any]],
+    ) -> list[tuple[str, dict[str, Any]]]:
+        """Each changed citation of ``held`` with its new form. Each is judged alone, so it stays paired with the citation
+        it replaces even when two produce the same one."""
+        formed = [(edge, self._first_found(edge, asked_again(held[edge], change))) for edge, change in changes]
+        return [(edge, entry) for edge, entry in formed if entry is not None]
+
+    def _first_found(self, edge: str, forms: tuple[CitationInput, ...]) -> dict[str, Any] | None:
+        """The entry of the first form whose target still resolves."""
+        refused: list[RefusedCitation] = []
+        for form in forms:
+            entries, refused = self._judge((form,))
+            if entries:
+                return entries[0]
+            if refused[0].error.code not in {'stale_id', 'not_found'}:
+                break
+        self._refused += [replace(one, edge_id=edge) for one in refused]
+        return None
+
+    def require_all(self) -> None:
+        if self._refused:
+            raise CitationsRefused(self._refused) from self._refused[0].error
 
 
 def _changeable(observation, record_id: str) -> MemoryRecord:
@@ -196,23 +221,19 @@ def update_citations(
             raise CitationError('empty_request', 'update_citations needs at least one addition, removal, edit or '
                                 'renewal')
         require_observed_revision(observation.memory_revision, memory_revision)
-        resolved_entries = partial(
-            resolve_citation_entries, source_record=record, store=store, corpus_resolver=corpus_resolver, now=at,
-        )
         named = _Named(record)
         removals = [named.once(edge, f'remove[{index}]') for index, edge in enumerate(remove)]
         edits = [(named.once(edge, f'edit[{index}].edge_id'), change) for index, (edge, change) in enumerate(edit)]
         again = [(named.once(edge, change.entry or ''), change) for edge, change in renewals(renew)]
         held = {entry['edge_id']: entry for entry in record.citations}
-        # Each edit and renewal resolves alone, so its new form stays paired
-        # with the citation it replaces even when two produce the same one.
-        edited, renewed = ([(old, _bound(resolved_entries, asked_again(held[old], change))) for old, change in changes]
-                           for changes in (edits, again))
+        judging = _Judging(record, store=store, corpus_resolver=corpus_resolver, now=at)
+        edited, renewed, added = judging.changed(edits, held), judging.changed(again, held), judging.added(add)
+        judging.require_all()
         # A renewal keeps its id unless the document respaced the quoted words; then it is paired like an edit.
         paired = [*edited, *((old, entry) for old, entry in renewed if old != entry['edge_id'])]
         changed = [*edited, *renewed]
         removed = list(dict.fromkeys([*removals, *(old for old, _ in changed)]))
-        entries = [*resolved_entries(add), *(entry for _, entry in changed)]
+        entries = [*added, *(entry for _, entry in changed)]
         store.database.require_write_time([record.id], at)
         event = apply_citation_delta(record, operation='update', added=entries, removed=removed, author=author, now=at)
         validate_record(record)

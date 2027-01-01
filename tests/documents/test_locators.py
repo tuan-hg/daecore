@@ -99,7 +99,8 @@ def test_an_ambiguous_quote_is_refused_with_where_it_occurs(outline) -> None:
         _locate(outline, quote='Repeated\nwords.')
     assert str(refused.value) == (
         'target_quote occurs 2 times in the cited document, under Guide > Install and under '
-        'Guide > Install > Checks; quote more of the surrounding words so it occurs once'
+        'Guide > Install > Checks; name the heading that holds yours, or quote more of the surrounding words, '
+        'so it occurs once'
     )
     # A cited heading narrows the search; words outside it are not there.
     with pytest.raises(LocatorError, match='occurs 2 times in the cited heading, under Guide > Install and'):
@@ -108,7 +109,7 @@ def test_an_ambiguous_quote_is_refused_with_where_it_occurs(outline) -> None:
         _locate(outline, quote='Repeated words.', entry=4)
     # Text outside any heading is placed by its line.
     plain = outline_document('one two\nthree one two\n', markdown=False)
-    with pytest.raises(LocatorError, match='occurs 2 times in the cited document, on line 1 and on line 2;'):
+    with pytest.raises(LocatorError, match='in the cited document, on line 1 and on line 2; quote more of the'):
         locate_citation(plain, scope='ws-a', path='notes.txt', quote='one two')
 
 

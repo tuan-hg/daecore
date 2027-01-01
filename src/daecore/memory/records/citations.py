@@ -61,6 +61,12 @@ class CitationError(ValueError):
         self.field = field
         self.entry = entry
 
+    def at(self, entry: str | None) -> CitationError:
+        """This refusal, naming the citation where the request wrote it, and a malformed argument as the field at fault."""
+        prefix = '' if entry is None else f'{entry}: '
+        return CitationError(self.code, f'{prefix}{self}', retryable=self.retryable, memory_id=self.memory_id,
+                             field=None if self.field is None else '.'.join(filter(None, (entry, self.field))), entry=entry)
+
 
 @dataclass(frozen=True)
 class CitationInput:
@@ -69,7 +75,7 @@ class CitationInput:
     target_id: str | None
     source_quote: str | None = None
     target_quote: str | None = None
-    # Where the request wrote it, such as `citations[0]`; absent for a citation the server builds.
+    # Where the request wrote it, such as `citations[0]`.
     entry: str | None = field(default=None, compare=False)
     # A workspace file path naming the target instead of ``target_id``, read as a link root is.
     target_path: str | None = None
@@ -233,7 +239,7 @@ def _located(document: DocumentTarget, content: str, quote: str | None) -> Docum
         raise CitationError(exc.code, str(exc), field=exc.field) from exc
 
 
-def _bind(
+def bind_target(
     target: CitationTarget, target_quote: str | None,
 ) -> tuple[CitationTarget, list[int] | None, str | None]:
     """The target as one citation binds it, the span of its quoted words and the quote it keeps."""
@@ -301,13 +307,14 @@ def build_citation_entry(
     if target.id == source_record.id:
         raise CitationError('self_citation', 'a memory cannot cite itself')
     try:
-        bound, target_span, target_quote = _bind(target, target_quote)
+        bound, target_span, target_quote = bind_target(target, target_quote)
         source_span = (
             quote_span(source_record.content, source_quote, role='source_quote', within="the memory's body")
             if source_quote is not None else None
         )
     except CitationError as exc:
-        raise CitationError(exc.code, f'the citation of {target.id}: {exc}', retryable=exc.retryable,
+        named = target.document.path if target.id.startswith('doc_') else target.id
+        raise CitationError(exc.code, f'the citation of {named}: {exc}', retryable=exc.retryable,
                             memory_id=exc.memory_id, field=exc.field) from exc
     return {
         'edge_id': edge_identity(source_id=source_record.id, source_incarnation_id=str(source_record.incarnation_id),
@@ -377,6 +384,7 @@ __all__ = [
     'CitationInput',
     'CitationTarget',
     'DocumentTarget',
+    'bind_target',
     'binds_memory',
     'build_citation_entry',
     'cited_file',

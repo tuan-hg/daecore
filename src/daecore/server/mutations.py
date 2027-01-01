@@ -45,6 +45,7 @@ _OUTCOME_FIELDS = frozenset({
     'removed_count',
     'tool', 'ok', 'outcome', 'id', 'added', 'removed', 'reasserted', 'edited',
     'correction_id', 'retired', 'restored', 'citations_removed', 'citations_carried', 'citations_dropped',
+    'citations_refused',
     'note_id', 'active_notes', 'active_citations',
     # A count only: flagged names are fragments of the memory's text.
     'still_flagged',
@@ -120,62 +121,82 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
         with MutationInvocation(store, tool_name, arguments, agent=agent,
                                 workspace_id=scope.workspace_id, model_attribution=attribution,
                                 authoring_client=declared_client(runtime)) as invocation:
-            replayed = invocation.replay is not None
-            if replayed:
-                result = PendingToolResult(_replayed_packet(tool_name, invocation.replay, store, calendar))
-                # A retry reports the original write, including its unknown or
-                # conflicting attribution. New host evidence cannot relabel it.
-                attribution_notices = invocation.replay.get('_authoring_notices', [])
-            else:
+            if invocation.replay is None:
                 bound.arguments['model'] = effective_model
-                result = function(*bound.args, **bound.kwargs)
-                if not isinstance(result, PendingToolResult):
-                    raise TypeError('memory mutation did not return its typed packet')
-                if not result.packet['ok']:
-                    # The reservation still binds the request, but all attempted
-                    # domain writes roll back. There is no committed outcome.
-                    result.validate(function)
-                    return audited(result)
-            result.packet['retry'] = {'replayed': replayed, 'result_availability': invocation.availability}
-            if replayed and invocation.availability == 'changed':
-                result.packet['retry'].update(message=_changed_since_message(invocation.current),
-                                              current=invocation.current)
-            if attribution_notices:
-                from daecore.server.notices import tool_notices
-
-                result.packet.setdefault('notices', []).extend(tool_notices(attribution_notices))
-            result.validate(function)
-            if not replayed:
-                invocation.complete(*_retained_outcome(result.packet, attribution_notices))
-            if invocation.availability == 'unavailable':
-                retry = {**result.packet['retry'], 'result_availability': 'unavailable'}
-                result = PendingToolResult(envelope(tool_name, outcome=result.packet['outcome'], duration_ms=0.0))
-                result.packet['retry'] = retry
-        # Related memories are read again on replay, but only a new commit wakes workers.
-        # When the lookup supplies an embedding, index while the reply is assembled.
-        from daecore.server.reads.write_reply import complete_write_reply
-
-        index_woken = False
-
-        def vector_ready():
-            nonlocal index_woken
-            if not index_woken:
-                index_woken = not _projection_wakeup_deferred(early=True)
-
-        complete_write_reply(result.packet, store=store, context=get_context(), cwd=request_cwd(ctx),
-                             calendar=calendar, on_ready=None if replayed else vector_ready)
-        from daecore.server.notices import tool_notice, tool_notices
-
-        notices = []
-        if scope.from_worktree and scope.resolved:
-            result.packet.setdefault('notices', []).append(tool_notice('worktree_checkout', display_name=scope.display_name))
-        if not replayed and not index_woken and _projection_wakeup_deferred():
-            notices.append('projection_wakeup_deferred')
-        if notices:
-            result.packet.setdefault('notices', []).extend(tool_notices(notices))
+                result = _carried_out(function, bound, invocation, attribution_notices)
+            else:
+                result = _replayed(function, invocation, calendar)
+        _complete(result, store=store, scope=scope, cwd=request_cwd(ctx), calendar=calendar,
+                  replayed=invocation.replay is not None)
         return audited(result)
     except _FAILURES as exc:
         return audited(PendingToolResult(_failure_packet(tool_name, exc, calendar)))
+
+
+def _carried_out(function, bound, invocation, notices: list) -> PendingToolResult:
+    """What a new call did, with its outcome kept for a retry. A refused one keeps none: its reservation still binds the
+    request, but every write it attempted rolls back."""
+    result = function(*bound.args, **bound.kwargs)
+    if not isinstance(result, PendingToolResult):
+        raise TypeError('memory mutation did not return its typed packet')
+    if not result.packet['ok']:
+        result.validate(function)
+        return result
+    _describe_attempt(result.packet, invocation, notices)
+    result.validate(function)
+    invocation.complete(*_retained_outcome(result.packet, notices))
+    return _disclosed(result, invocation)
+
+
+def _replayed(function, invocation, calendar) -> PendingToolResult:
+    """What an identical earlier call did, including its unknown or conflicting attribution, which new host evidence
+    cannot relabel."""
+    result = PendingToolResult(_replayed_packet(invocation.tool, invocation.replay, invocation.store, calendar))
+    _describe_attempt(result.packet, invocation, invocation.replay.get('_authoring_notices', []))
+    if invocation.availability == 'changed':
+        result.packet['retry'].update(message=_changed_since_message(invocation.current), current=invocation.current)
+    result.validate(function)
+    return _disclosed(result, invocation)
+
+
+def _describe_attempt(packet: dict, invocation, notices: list) -> None:
+    packet['retry'] = {'replayed': invocation.replay is not None, 'result_availability': invocation.availability}
+    if notices:
+        from daecore.server.notices import tool_notices
+
+        packet.setdefault('notices', []).extend(tool_notices(notices))
+
+
+def _disclosed(result: PendingToolResult, invocation) -> PendingToolResult:
+    """The result, or its outcome alone once a memory it names is gone."""
+    if invocation.availability != 'unavailable':
+        return result
+    packet = envelope(invocation.tool, outcome=result.packet['outcome'], duration_ms=0.0)
+    packet['retry'] = {**result.packet['retry'], 'result_availability': 'unavailable'}
+    return PendingToolResult(packet)
+
+
+def _complete(result: PendingToolResult, *, store, scope, cwd, calendar, replayed: bool) -> None:
+    """Add to a reply what is read once its call has let go of the store. Related memories are read again on replay, but
+    only a new commit wakes workers: when the lookup supplies an embedding, they index while the reply is assembled."""
+    from daecore.server.notices import tool_notice, tool_notices
+    from daecore.server.reads.write_reply import complete_write_reply
+
+    packet, index_woken = result.packet, False
+
+    def vector_ready():
+        nonlocal index_woken
+        if not index_woken:
+            index_woken = not _projection_wakeup_deferred(early=True)
+
+    complete_write_reply(packet, store=store, context=get_context(), cwd=cwd, calendar=calendar,
+                         on_ready=None if replayed else vector_ready, refused=result.refused_citations)
+    if not packet['ok']:
+        return
+    if scope.from_worktree and scope.resolved:
+        packet.setdefault('notices', []).append(tool_notice('worktree_checkout', display_name=scope.display_name))
+    if not replayed and not index_woken and _projection_wakeup_deferred():
+        packet.setdefault('notices', []).extend(tool_notices(['projection_wakeup_deferred']))
 
 
 def _replayed_packet(tool_name: str, saved: dict, store, calendar) -> dict:
@@ -203,21 +224,28 @@ def _retained_outcome(packet: dict, attribution_notices: list) -> tuple[dict, se
     unexpected = packet.keys() - _OUTCOME_FIELDS - {'duration_ms', 'notices', 'retry'}
     if unexpected:
         raise ValueError('mutation result has no approved replay disclosure for: ' + ', '.join(sorted(unexpected)))
-    retained = {key: value for key, value in packet.items() if key in _OUTCOME_FIELDS}
+    retained = {key: _kept(key, value) for key, value in packet.items() if key in _OUTCOME_FIELDS}
     retained['_authoring_notices'] = attribution_notices
     retained['duration_ms'] = 0.0
-    references = set()
-    if 'id' in retained:
-        references.add(retained['id'])
-    for name in ('retired', 'restored'):
+    return retained, _named_records(retained)
+
+
+def _kept(field: str, value):
+    """A field as the ledger keeps it. What says why a citation was refused can hold a source's words, so it goes."""
+    if field != 'citations_refused':
+        return value
+    return [{'citation': item['citation'], 'code': item['code']} for item in value]
+
+
+def _named_records(retained: dict) -> set[str]:
+    references = {retained['id']} if 'id' in retained else set()
+    for name in ('retired', 'restored', 'memory_revisions'):
         references.update(retained.get(name, ()))
-    references.update(retained.get('memory_revisions', ()))
-    # A carried or dropped memory is disclosed like a retired one: forgetting
-    # it makes the saved result unavailable. A source target is no record.
+    # A carried or dropped memory is disclosed like a retired one: forgetting it makes the saved result unavailable. A
+    # source target is no record.
     cited = [*retained.get('citations_carried', ()),
              *(dropped['target_id'] for dropped in retained.get('citations_dropped', ()))]
-    references.update(target for target in cited if target.startswith(('mem_', 'imp_')))
-    return retained, references
+    return references.union(target for target in cited if target.startswith(('mem_', 'imp_')))
 
 
 def _projection_wakeup_deferred(*, early=False) -> bool:

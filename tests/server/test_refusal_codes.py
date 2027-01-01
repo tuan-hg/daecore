@@ -131,7 +131,7 @@ def test_every_write_refuses_a_retired_memory_as_retired_and_says_what_replaced_
         model=None, **correction_arguments(old.id, 'The proxy listens on port 9090.'))))
     assert replaced['outcome'] == 'replaced', replaced
     revision = store.observe(old.id).memory_revision
-    # A note may still be added to a retired memory, so only the writes that change it are refused.
+    # A note may still be added to a retired memory, and a save only leaves out a citation of one.
     calls = {
         'correct_memory': lambda: tools['correct_memory'](
             operation='retire', targets=[{'id': old.id, 'memory_revision': revision}],
@@ -139,8 +139,6 @@ def test_every_write_refuses_a_retired_memory_as_retired_and_says_what_replaced_
         'update_citations': lambda: tools['update_citations'](
             id=old.id, model=None, memory_revision=revision,
             remove=['edge_' + '0' * 64]),
-        'remember': lambda: tools['remember'](content='The proxy moved in March.', model=None,
-                                              citations=[{'target_id': old.id}]),
     }
     for name, call in calls.items():
         refused = _refusal(call())
@@ -158,18 +156,18 @@ def test_a_retired_citation_says_to_change_the_citation_not_the_memory_being_wri
                             **correction_arguments(old.id, 'The proxy listens on port 9090.'))
     revision, cited = store.observe(held.id).memory_revision, [{'target_id': old.id}]
     calls = {
-        'citations[0]': (
-            lambda: tools['remember'](content='The proxy moved in March.', model=None, citations=cited),
-            lambda: tools['correct_memory'](
-                operation='replace', targets=[{'id': held.id, 'memory_revision': revision}], model=None,
-                correction_reason='It logs elsewhere.', new_content='The proxy logs to syslog.', citations=cited)),
-        'add[0]': (lambda: tools['update_citations'](id=held.id, model=None, memory_revision=revision, add=cited),),
+        'citations[0]': lambda: tools['correct_memory'](
+            operation='replace', targets=[{'id': held.id, 'memory_revision': revision}], model=None,
+            correction_reason='It logs elsewhere.', new_content='The proxy logs to syslog.', citations=cited),
+        'add[0]': lambda: tools['update_citations'](id=held.id, model=None, memory_revision=revision, add=cited),
     }
-    for entry, sent in calls.items():
-        for call in sent:
-            error = _refusal(call())['error']
-            assert error['code'] == 'target_retired' and error['message'].startswith(f'{entry}: '), error
-            assert error['action'].startswith('Change the citation the error names'), error
+    for entry, call in calls.items():
+        error = _refusal(call())['error']
+        assert error['code'] == 'target_retired' and error['message'].startswith(f'{entry}: '), error
+        assert error['action'].startswith('Change the citation the error names'), error
+    (left_out,) = json.loads(text_of(tools['remember'](
+        content='The proxy moved in March.', model=None, citations=cited)))['citations_refused']
+    assert left_out['code'] == 'target_retired' and 'if inspect shows a replacement cite that' in left_out['message']
     itself = _refusal(tools['update_citations'](id=old.id, model=None, memory_revision=store.observe(
         old.id).memory_revision, remove=['edge_' + '0' * 64]))['error']
     assert itself['action'] == next_step('target_retired').action
@@ -185,14 +183,15 @@ def test_every_tool_names_a_passage_id_the_index_does_not_hold_as_not_found(tool
     calls = {
         'inspect': lambda: tools['inspect'](id=reference),
         'explore_link': lambda: tools['explore_link'](root=reference, workspaces='all'),
-        'remember': lambda: tools['remember'](content='The queue holds at most 64 jobs.', model=None,
-                                              citations=[{'target_id': reference}]),
         'update_citations': lambda: tools['update_citations'](
             id=memory.id, model=None, memory_revision=revision,
             add=[{'target_id': reference}]),
     }
     codes = {name: _refusal(call())['error']['code'] for name, call in calls.items()}
     assert codes == dict.fromkeys(codes, 'not_found')
+    saved = json.loads(text_of(tools['remember'](
+        content='The queue holds at most 64 jobs.', model=None, citations=[{'target_id': reference}])))
+    assert [item['code'] for item in saved['citations_refused']] == ['not_found']
 
 
 def test_every_tool_leaves_an_unreadable_workspace_registry_to_the_operator(tools, monkeypatch):

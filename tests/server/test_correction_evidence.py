@@ -330,7 +330,7 @@ def test_a_wrong_folder_never_cites_a_data_file_of_the_same_name(correction_stor
     # A file must be there before its words are asked for.
     ({'target_path': 'src/app.py'}, 'not_indexed', 'add[0].target_path'),
     ({'target_path': '/nowhere/app.py'}, 'not_indexed', 'add[0].target_path'),
-    ({'target_path': 'docs/guide.md#Uninstall'}, 'not_found', None),
+    ({'target_path': 'docs/guide.md#Uninstall'}, 'invalid_request', 'add[0].target_path'),
 ])
 def test_a_path_that_names_no_single_indexed_target_is_refused(correction_store, citation, code, field):
     serving, store, target = correction_store
@@ -339,8 +339,7 @@ def test_a_path_that_names_no_single_indexed_target_is_refused(correction_store,
 
     refused = _cite(store, target, [citation])
 
-    assert (refused['ok'], refused['code'], refused.get('field')) == (False, code, field), refused
-    assert field is not None or refused['error'].startswith('add[0]: ')
+    assert (refused['ok'], refused['code'], refused['field']) == (False, code, field), refused
     assert store.get(target.id).to_dict() == before
 
 

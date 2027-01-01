@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, replace
-from typing import get_type_hints
+from typing import TYPE_CHECKING, get_type_hints
 
 from daecore.server.rendering import ReplyView, capture_view
 from daecore.server.reply_contracts import validate_result
@@ -128,6 +128,9 @@ from .packet_contracts import (
     Capacity as Capacity,
 )
 from .packet_contracts import (
+    CitationChoice as CitationChoice,
+)
+from .packet_contracts import (
     CitationsPacket as CitationsPacket,
 )
 from .packet_contracts import (
@@ -206,6 +209,9 @@ from .packet_contracts import (
     RecallWindow as RecallWindow,
 )
 from .packet_contracts import (
+    RefusedCitationItem as RefusedCitationItem,
+)
+from .packet_contracts import (
     RememberPacket as RememberPacket,
 )
 from .packet_contracts import (
@@ -239,12 +245,16 @@ from .packet_contracts import (
     write_outcome as write_outcome,
 )
 
+if TYPE_CHECKING:
+    from daecore.server.reads.refused_citations import RefusedCitations
+
 
 @dataclass
 class PendingToolResult:
     """A worker's result, before the tool guard times and serializes it. ``audit`` holds content-free facts for the
     call's one audit row, and ``view`` what the reply depends on beyond the packet. ``on_serialized`` sees the exact
-    response, though only a successful delivery may record it."""
+    response, though only a successful delivery may record it. ``refused_citations`` are those a write could not make,
+    whose choices its reply looks for only once the write is over."""
 
     packet: dict
     meta: dict | None = None
@@ -252,6 +262,7 @@ class PendingToolResult:
     audit: dict | None = None
     view: ReplyView | None = None
     publication_stamp: object | None = None
+    refused_citations: RefusedCitations | None = None
 
     def __post_init__(self) -> None:
         self.view = capture_view(self.view)

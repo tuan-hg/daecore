@@ -3,7 +3,6 @@ from contextlib import closing
 
 from daecore.config import load_config
 from daecore.documents.identity import document_id
-from daecore.memory.citation_resolution import resolve_citation_target
 from daecore.memory.citation_upkeep import read_citation
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.citation_history import reduce_citations
@@ -15,7 +14,7 @@ from daecore.storage.index.citation_reading import IndexCitationView
 from daecore.time_utils import utc_now
 from daecore.workspace.registry import load_registry
 from tests._helpers.serving_index import create_index
-from tests._helpers.unquoted_citations import store_unquoted_citations
+from tests._helpers.unquoted_citations import citation_target, store_unquoted_citations
 from tests.transfer._harness import DESTINATION_USER, SOURCE_USER, TransferHomes, canonical_mutation
 from tests.transfer._project_fixture import seed_linkable_project
 
@@ -39,7 +38,7 @@ def test_split_source_citations_keep_their_scope_in_an_export_file(tmp_path):
     # Citations without a quote, as a memory can still hold them, cite each import's whole scope.
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         store_unquoted_citations(store, citing, [
-            resolve_citation_target(reference, store=store, corpus_resolver=None)
+            citation_target(reference, store=store, corpus_resolver=None)
             for reference in (partial.id, complete.id)
         ], now=utc_now())
     source = homes.read_store(homes.source, SOURCE_USER)

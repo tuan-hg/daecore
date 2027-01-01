@@ -12,11 +12,17 @@ from collections.abc import Iterable
 from typing import Any
 
 from daecore.documents.locators import locate_citation
+from daecore.memory.citation_resolution import CitationTargets
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.citation_changes import apply_citation_delta
-from daecore.memory.records.citations import CitationTarget, edge_identity
+from daecore.memory.records.citations import CitationInput, CitationTarget, edge_identity
 from daecore.time_utils import format_time
 from tests._helpers.memory_state import append_historical_events, set_exact_record_state
+
+
+def citation_target(reference: str, *, store: Any, corpus_resolver: Any | None) -> CitationTarget:
+    """The current target a cited id names."""
+    return CitationTargets(store, corpus_resolver).resolve(CitationInput(reference))
 
 
 def citation_entry(*, source_record: Any, target: CitationTarget, now: Any, target_quote: str | None = None) -> dict:
@@ -50,4 +56,4 @@ def store_unquoted_citations(store: Any, record_id: str, targets: Iterable[Citat
     return store.get(record_id)
 
 
-__all__ = ['citation_entry', 'store_unquoted_citations']
+__all__ = ['citation_entry', 'citation_target', 'store_unquoted_citations']

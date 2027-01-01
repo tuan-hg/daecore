@@ -204,6 +204,7 @@ PUBLIC_MODULES = {
         'daecore.memory.canonical.retry_outcomes',
         'daecore.memory.canonical.store_schema',
         'daecore.memory.annotation_writes',
+        'daecore.memory.citation_choices',
         'daecore.memory.citation_lookup',
         'daecore.memory.citation_resolution',
         'daecore.memory.citation_updates',

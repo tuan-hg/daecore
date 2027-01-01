@@ -6,16 +6,15 @@ import pytest
 
 from daecore.documents.identity import heading_id
 from daecore.memory import index_projection
-from daecore.memory.citation_resolution import resolve_citation_target
 from daecore.memory.records.citations import CitationInput
 from daecore.storage.index import connections
 from daecore.storage.index.document_writers import delete_document
 from daecore.time_utils import utc_now
 from tests._helpers.document_targets import document_target
-from tests._helpers.evidence_ids import corp_ref, shown
+from tests._helpers.evidence_ids import corp_ref, shown, stored
 from tests._helpers.memory_revisions import correction_arguments, tool_revision_arguments
 from tests._helpers.replies import shown_packet
-from tests._helpers.unquoted_citations import store_unquoted_citations
+from tests._helpers.unquoted_citations import citation_target, store_unquoted_citations
 from tests.server.test_recall_support import (
     GUIDE,
     GUIDE_ID,
@@ -62,12 +61,11 @@ def _flag(tools, memory):
 
 
 @pytest.mark.parametrize(('write', 'field'), [
-    ('remember', 'citations[0].target_quote'),
     ('correct_memory', 'citations[0].target_quote'),
     ('add', 'add[0].target_quote'),
     ('edit', 'edit[0].target_quote'),
 ])
-def test_every_write_refuses_a_document_citation_without_a_quote_and_saves_nothing(served, write, field):
+def test_a_change_with_a_document_citation_that_quotes_nothing_is_refused_whole(served, write, field):
     tools, base, store = served
     memory = _remember(store, base, 'The installer runs twice.', CitationInput(GUIDE_ID, target_quote=QUOTE))
     (made,) = store.get(memory).citations
@@ -75,8 +73,6 @@ def test_every_write_refuses_a_document_citation_without_a_quote_and_saves_nothi
 
     def call(**quote):
         cited = {'target_id': shown(GUIDE_ID), **quote}
-        if write == 'remember':
-            return tools['remember'](content=content, model=MODEL, citations=[cited])
         if write == 'correct_memory':
             return tools['correct_memory'](
                 operation='replace', correction_reason='Stated exactly.', model=MODEL, new_content=content,
@@ -92,12 +88,21 @@ def test_every_write_refuses_a_document_citation_without_a_quote_and_saves_nothi
     assert shown_packet(call(target_quote='Keep the logs.'))['ok'] is True
 
 
+def test_a_save_goes_through_without_a_document_citation_that_quotes_nothing(served):
+    tools, _base, store = served
+    saved = shown_packet(tools['remember'](
+        content='The installer must run twice.', model=MODEL, citations=[{'target_id': shown(GUIDE_ID)}]))
+    (left_out,) = saved['citations_refused']
+    assert (saved['outcome'], left_out['code']) == ('created', 'quote_required') and 'target_quote' in left_out['message']
+    assert store.get(stored(store, saved['id'])).citations == []
+
+
 def test_a_citation_saved_without_a_quote_only_points_at_its_file(served):
     """An older save can hold a citation of the whole file. An edit in that file leaves it unflagged, and only the
     file's removal flags it. Renewing it asks for the words the claim rests on, which later edits are judged by."""
     tools, base, store = served
     memory = _remember(store, base, 'The installer runs twice.')
-    store_unquoted_citations(store, memory, [resolve_citation_target(GUIDE_ID, store=store, corpus_resolver=_resolve)],
+    store_unquoted_citations(store, memory, [citation_target(GUIDE_ID, store=store, corpus_resolver=_resolve)],
                              now=utc_now())
     _project(store, base, memory)
     week = GUIDE.replace('Keep the logs.', 'Keep the logs for a week.')
@@ -126,7 +131,7 @@ def test_a_citation_saved_without_a_quote_only_points_at_its_file(served):
 def test_a_citation_without_a_quote_is_gone_with_its_file(served):
     tools, base, store = served
     memory = _remember(store, base, 'The installer runs twice.')
-    store_unquoted_citations(store, memory, [resolve_citation_target(GUIDE_ID, store=store, corpus_resolver=_resolve)],
+    store_unquoted_citations(store, memory, [citation_target(GUIDE_ID, store=store, corpus_resolver=_resolve)],
                              now=utc_now())
     _project(store, base, memory)
     assert _flag(tools, memory) is None
@@ -142,7 +147,7 @@ def test_renewing_a_passage_citation_without_a_quote_asks_for_one_after_reindexi
     tools, base, store = served
     memory = _remember(store, base, 'The installer runs twice.')
     replaced = corp_ref('passage before reindexing')
-    store_unquoted_citations(store, memory, [resolve_citation_target(
+    store_unquoted_citations(store, memory, [citation_target(
         replaced, store=store,
         corpus_resolver=lambda ref: document_target(ref, GUIDE, scope=WS, path='docs/guide.md', words=QUOTE),
     )], now=utc_now())

@@ -47,7 +47,9 @@ def test_remember_is_registered_and_describes_the_current_contract(server):
     description = ' '.join(served.description.split())
     content = ' '.join(served.input_schema['properties']['content']['description'].split())
     # Without this, agents read a new memory back to check that it was not cut.
-    assert 'a reply with an `id` means the memory is saved whole' in description
+    assert 'a reply with an `id` means the text is saved whole' in description
+    # An id alone would read as if every citation had been kept.
+    assert '`citations_refused` lists the citations it was saved without' in description
     # The argument that takes the text says how much one memory holds.
     assert 'if it needs headings or a list, it is probably several memories' in content
     assert '1,200' not in description

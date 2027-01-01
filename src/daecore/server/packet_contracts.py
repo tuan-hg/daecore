@@ -592,6 +592,35 @@ class MutationPacket(ToolPacket):
     retirement: NotRequired[dict[str, Any]]
 
 
+class CitationChoice(TypedDict):
+    """A whole citation to send in place of a refused one. One with an ``edge_id`` is an ``edit``."""
+
+    edge_id: NotRequired[str]
+    target_id: NotRequired[str]
+    target_path: NotRequired[str]
+    target_quote: NotRequired[str]
+    # None in an edit that drops the quote.
+    source_quote: NotRequired[str | None]
+
+
+class RefusedCitationItem(TypedDict):
+    # Where the request wrote it, such as `citations[1]`.
+    citation: str
+    code: str
+    # Left out for the one a refusal's `error` describes.
+    message: NotRequired[str]
+    # Each names one place where a repeated quote stands, already tried the way the agent will send it.
+    choices: NotRequired[list[CitationChoice]]
+    # The longest part of a missing quote that does stand in the file.
+    part_found: NotRequired[str]
+
+
+class CitingPacket(MutationPacket):
+    citations_refused: NotRequired[list[RefusedCitationItem]]
+    # Marks the words of a file that choices hold.
+    evidence_policy: NotRequired[str]
+
+
 class MemoryNeighbor(TypedDict):
     # A current memory close to a new one: a candidate to compare, not a duplicate.
     id: str
@@ -632,7 +661,7 @@ class LinkSummary(TypedDict):
     hint: str
 
 
-class RememberPacket(MutationPacket):
+class RememberPacket(CitingPacket):
     id: NotRequired[str]
     # For a memory that already held the text: its notes and its support flags, as recall shows them.
     annotations: NotRequired[NoteDisclosure]
@@ -640,13 +669,15 @@ class RememberPacket(MutationPacket):
     neighbors: NotRequired[list[MemoryNeighbor]]
     outgoing: NotRequired[LinkSummary]
     adoption_event_id: NotRequired[str]
+    # After a save that left citations out: the call that adds them once they are repaired.
+    next: NotRequired[list[NextCall]]
 
 
 # One edited citation's edge id before (``from``) and after (``to``); the same when renewed.
 CitationChange = TypedDict('CitationChange', {'from': str, 'to': str})
 
 
-class CitationsPacket(MutationPacket):
+class CitationsPacket(CitingPacket):
     id: NotRequired[str]
     added: NotRequired[list[str]]
     removed: NotRequired[list[str]]
@@ -673,7 +704,7 @@ class UndoBlockerView(TypedDict):
     id: NotRequired[str]
 
 
-class CorrectionPacket(MutationPacket):
+class CorrectionPacket(CitingPacket):
     id: NotRequired[str]
     correction_id: NotRequired[str]
     # An undo refused because saved work relies on the replacement: the first of that work, how much there

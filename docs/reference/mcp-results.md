@@ -39,7 +39,8 @@ schema.
   for an unregistered Git worktree. Its index excludes worktree-only edits.
   New saves use that project's origin. From the worktree, use `target_id`
   or the absolute `target_path` in a registered checkout for a citation.
-  A relative path returns `invalid_request` with the affected field.
+  A relative path there refuses the whole write, a save included, with
+  `invalid_request` and the affected field.
 - On a recall item, `also_in.count` counts other files containing the same
   text within the query filters. `also_in.files` shows up to three workspace
   and `source_path` pairs. This detail uses no result slot. The command-line
@@ -358,6 +359,9 @@ Durations are whole milliseconds, left out when they round to 0.
 | `outcome` | What was done, such as `created`, `reaffirmed`, `replaced`, `retired`, `merged`, `reverted`, `annotated` or `unchanged` |
 | `retry.replayed` | The reply repeats a result already saved by an identical call within the hour |
 | `adoption_event_id` | A record of making retired wording current again. It cannot be undone by this id |
+| `citations_refused` | Every citation that could not be made: where the request wrote it (`citation`), its `code`, and its `message` unless `error` already gives it. `remember` saves the memory without them; the other tools write nothing. A replayed reply keeps only `citation` and `code` |
+| `citations_refused[].choices` | For a quote that stands in several places, up to eight whole citations, one for each place that can be told apart, each tried before it is shown. Copy the one the claim rests on. One with an `edge_id` is an `edit`, where `null` drops a quote as the request did |
+| `citations_refused[].part_found` | For a missing quote, the longest part of it that does stand there |
 | `outgoing_links` | Up to five citations and written links of the new memory |
 | `related_memories` | Up to three saved memories on the same subject, each with its similarity, dates and first 300 bytes. `citation_status` shows when its citations need a look |
 | `citations_dropped` | The targets' citations a correction left behind, by `target_id` and `reason`: `cites_retired_memory`, `cites_replacement`, `quote_not_in_new_text`, `stale` or `over_limit` |
@@ -366,6 +370,7 @@ Durations are whole milliseconds, left out when they round to 0.
 | `removed_count`, `retired`, `citations_removed` | What an undo took back |
 | `blockers`, `blockers_total` | Up to five later items that prevent an undo, and how many there are |
 | `active_notes`, `still_flagged` | Notes the memory now holds, or code references still flagged after an acknowledgment |
+| `next` after a save that left citations out | An `update_citations` call for the new memory. Add the repaired citations to it |
 | `next` after a fourth note | The memory's notes are full. For an owned memory, a `correct_memory` call that can turn the text and its notes into one |
 
 ## Select records and follow their evidence
@@ -434,8 +439,8 @@ what changed, choose the repair below. Use `update_citations` for citation edits
 | Status | Repair |
 |---|---|
 | `changed`, the quoted words still stand where they were, and the source still supports the claim | Renew it by its edge id, binding it to the source as it reads now |
-| `changed`, because a line of a source file moved and another took its place | Edit it with the same `target_quote`, which binds the words where they stand now |
 | `changed`, the quoted words themselves were edited, and the source still supports the claim | Edit its `target_quote` to the words that stand `now` |
+| `changed`, because a line of a source file moved and another took its place | Edit it with the same `target_quote`, which binds the words where they stand now |
 | `moved` | Edit its `target_path` to `moved_to` |
 | `gone`, and its words stand somewhere else now | Edit its `target_path` or `target_id` to that file or heading |
 | `gone`, because the source no longer exists | Remove it |
