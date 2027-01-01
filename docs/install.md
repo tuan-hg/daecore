@@ -78,13 +78,13 @@ daecore update
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/updating-dark.svg">
-  <img src="../assets/diagrams/updating-light.svg" alt="Daecore prepares and verifies the new runtime. It tests a real search when the installation can serve one and records the reason for a skip. A successful check allows the switch. A failed check keeps the previous version." width="886">
+  <img src="../assets/diagrams/updating-light.svg" alt="Daecore prepares and checks the new version. It tests a real search when the installation can serve one and records the reason for a skip. A successful check allows the switch. A failed check keeps the previous version." width="886">
 </picture>
 
-When a newer release is available, update prepares and verifies its runtime.
-If the installation can serve a search, the new runtime must answer one real
-search before your agents switch. If Daecore is turned off, nothing is indexed,
-a security alert blocks reads or a forget request is due, the update can finish
+When a newer release is available, update prepares the new version beside the old one
+and checks it. If the installation can serve a search, the new version must answer one
+real search before your agents switch. If Daecore is turned off, nothing is indexed,
+a security alert blocks reads or memories are due to be erased, the update can finish
 without that search. The result names the reason. Follow the reported recovery
 action if the update fails or is interrupted.
 

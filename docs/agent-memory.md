@@ -28,7 +28,7 @@ Daecore does not give it, so setup asks for the two separately.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/sync-dark.svg">
-  <img src="../assets/diagrams/sync-light.svg" alt="Claude Code and Codex keep their own memory files. Once connected, by your consent or by adding a workspace, Daecore keeps a copy in sync that agents search as agent memory in every workspace. Disconnecting removes the copy; the original files stay untouched." width="714">
+  <img src="../assets/diagrams/sync-light.svg" alt="Claude Code and Codex keep their own memory files. Once connected, by your consent or by adding a workspace, Daecore keeps a copy in sync, called agent memory, that agents can search in every project. Disconnecting removes the copy; the original files stay untouched." width="714">
 </picture>
 
 What you connect is called a *source*: Claude Code's notes about one project, or all of

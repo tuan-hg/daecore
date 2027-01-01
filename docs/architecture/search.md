@@ -22,7 +22,7 @@ tells you. For an exact phrase, a date range or a count, use an
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/search-dark.svg">
-  <img src="../../assets/diagrams/search-light.svg" alt="A question is scoped to the workspace documents and all memory, searched by meaning and by words, fused into one order of up to 50 candidates. The reranker scores the full list or a shorter prefix when time allows. With calibrated scores, results at 75% or higher are kept, up to 20, with a minimum of 3 when available. Within that limit, recall can include up to 2 close matches and offer up to 3 more on request. Without usable scores, up to 10 return unconfirmed." width="914">
+  <img src="../../assets/diagrams/search-light.svg" alt="A question covers the project documents of its workspace and all memory, is searched by meaning and by words, fused into one order of up to 50 candidates. The reranker scores the full list or a shorter prefix when time allows. With calibrated scores, results at 75% or higher are kept, up to 20, with a minimum of 3 when available. Within that limit, recall can include up to 2 close matches and offer up to 3 more on request. Without usable scores, up to 10 return unconfirmed." width="914">
 </picture>
 
 ## Start with an evidence question

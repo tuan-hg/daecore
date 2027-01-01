@@ -12,6 +12,11 @@ Daecore normally waits 24 hours, and you can undo the request until it starts. A
 memory that replaced a selected one is erased only if you select it too, as `--all`
 does. Copies outside Daecore stay as they are.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/erasing-dark.svg">
+  <img src="../assets/diagrams/erasing-light.svg" alt="Erasing a memory. A preview changes nothing. When you approve, the selection is fixed and a wait of 24 hours begins, in which you can undo the request and nothing is erased. Once erasing starts there is no way back: the memory goes, with all its older versions. Daecore keeps a record of the erasure, so that no restore or import brings the memory back." width="766">
+</picture>
+
 This command does not erase:
 
 - query logs, which stay until you delete them;

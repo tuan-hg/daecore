@@ -39,6 +39,11 @@ All your projects share saved memory and agent memory. Passages belong to a
 **workspace**, which is a project folder you added. A question searches the
 passages of the workspace the agent works in, unless it asks for more.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/scope-dark.svg">
+  <img src="../assets/diagrams/scope-light.svg" alt="What a question can find. A question in project A finds the documents of project A, and a question in project B finds those of project B. Both find the same shared memory: everything agents saved, and agent memory. A question can also ask for the documents of other projects." width="810">
+</picture>
+
 Your documents and the memory files of Claude Code and Codex stay where they
 are. Daecore reads them and never changes them.
 

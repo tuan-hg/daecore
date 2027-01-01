@@ -80,6 +80,20 @@ def test_a_recording_still_fits_the_tool(tool, contracts):
     jsonschema.validate(recording['reply'], results[tool]['schema'])
 
 
+def test_the_explained_reply_is_quoted_from_its_recording():
+    """The page about tool replies explains one recall reply by hand, in the order of the recording."""
+    page = (ROOT / 'docs/reference/mcp-results.md').read_text(encoding='utf-8')
+    section = page.split('### One reply, part by part')[1].split('\n##')[0]
+    quoted = re.findall(r'^\| `(.+?)` \|', section, flags=re.MULTILINE)
+    recording = EXAMPLES.recording('session-search')
+    assert recording['arguments']['query'] in ' '.join(section.split())
+    rest = json.dumps(recording['reply'], ensure_ascii=False)
+    assert quoted
+    for piece in (piece for row in quoted for piece in row.split('…') if piece):
+        before, found, rest = rest.partition(piece)
+        assert found == piece
+
+
 def test_every_tool_has_an_example():
     assert set(SHOWN) == set(PUBLIC_MCP_TOOL_NAMES)
 

@@ -20,7 +20,7 @@ Three things are originals, and the index is built from them:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/stores-dark.svg">
-  <img src="../../assets/diagrams/stores-light.svg" alt="Your workspace files, agent memory files and saved memory are the sources of truth, and the index is built from them. Saved memory also keeps the synced copy of agent memory, and each commit to it is on disk before the write returns. A full build writes a new index file beside the served one. It is verified, with plaintext rejected, before a pointer is replaced to name it and read back; only then do searches read it. A failed candidate is set aside for diagnosis, a file update changes the served index in one transaction, and the previous index is kept for about a day. A backup holds saved memory, encrypted metadata, key envelopes and the home identity, and no index." width="911">
+  <img src="../../assets/diagrams/stores-light.svg" alt="The files of your workspaces, the memory files of Claude Code and Codex, and saved memory are the originals, and the index is built from them. The store of saved memory also keeps agent memory, the synced copy of those memory files. A full build writes a new file beside the index in use and checks it. Searches switch to it only after the check, and the index before it is kept for about a day. A build that fails the check is set aside, and the index in use stays. When one of your files changes, the index in use is updated. A backup holds saved memory, agent memory and what opens them, and no index." width="740">
 </picture>
 
 - **The files of your workspaces** stay in your folders, and Daecore reads them there.
@@ -40,8 +40,11 @@ Two more files belong to them:
 - **The index** holds passages, the structure of documents and the data that searches
   need, all made from the three originals. Because it can be built again, no backup
   includes it. It can't replace lost memory, because your documents don't hold what
-  agents saved. A full build writes a new file beside the one in use, and switches to it
-  only after it was checked.
+  agents saved.
+
+  A full build writes a new file beside the index in use, and searches switch to it only
+  after it was checked. The index before it stays for about a day. A build that fails the
+  check is set aside. When one of your files changes, only its passages are replaced.
 
 Settings, the list of workspaces, models and the journals of unfinished work are files of
 their own. A recovery names exactly the files it replaces.
@@ -138,7 +141,7 @@ again, because a record doesn't prove that a backup works.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../assets/diagrams/restore-dark.svg">
-  <img src="../../assets/diagrams/restore-light.svg" alt="Restoring a backup: a preview verifies it without changing anything; after approval, which is rechecked, the saved state is replaced under maintenance, the index is rebuilt and verified, and Daecore reopens with memory and index matching. If any step after approval fails, the restore rolls back." width="914">
+  <img src="../../assets/diagrams/restore-light.svg" alt="Restoring a backup: a preview checks it without changing anything; after approval, which is rechecked, Daecore stops, its saved memory is replaced, the index is built again and checked, and Daecore reopens with memory and index matching. If any step after approval fails, the restore rolls back." width="914">
 </picture>
 
 `daecore memory restore --dry-run` shows what a restore would do. The

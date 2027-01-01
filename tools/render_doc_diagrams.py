@@ -12,9 +12,9 @@ OUTPUT = ROOT / 'assets' / 'diagrams'
 
 
 def constant(module: str, name: str) -> float:
-    """Read a numeric limit from source without importing the product."""
+    """Read a numeric limit, or a delay in hours, from source without importing the product."""
     text = (ROOT / 'src' / 'daecore' / module).read_text(encoding='utf-8')
-    match = re.search(rf'^{name}\s*=\s*([0-9.]+)\s*$', text, re.MULTILINE)
+    match = re.search(rf'^{name}\s*=\s*(?:timedelta\(hours=)?([0-9.]+)\)?\s*$', text, re.MULTILINE)
     if match is None:
         raise LookupError(f'{name} is not a plain number in src/daecore/{module}')
     return float(match[1])
@@ -178,9 +178,9 @@ class Diagram:
 def diagrams() -> list[Diagram]:
     """Every diagram, with the page that embeds it."""
     return [
-        _overview_diagram(), _system_diagram(), _search_diagram(), _candidates_diagram(), _ingest_diagram(),
-        _corrections_diagram(), _stores_diagram(), _restore_diagram(), _moving_diagram(),
-        _sync_diagram(), _saving_diagram(), _updating_diagram(), _keys_diagram(),
+        _overview_diagram(), _scope_diagram(), _system_diagram(), _search_diagram(), _candidates_diagram(),
+        _ingest_diagram(), _corrections_diagram(), _stores_diagram(), _restore_diagram(), _moving_diagram(),
+        _sync_diagram(), _saving_diagram(), _updating_diagram(), _keys_diagram(), _erasing_diagram(),
     ]
 
 
@@ -205,6 +205,23 @@ def _overview_diagram() -> Diagram:
     return overview
 
 
+def _scope_diagram() -> Diagram:
+    scope = Diagram(
+        'scope', 'docs/how-daecore-works.md',
+        'What a question can find. A question in project A finds the documents of project A, and a question in '
+        'project B finds those of project B. Both find the same shared memory: everything agents saved, and agent '
+        'memory. A question can also ask for the documents of other projects.')
+    scope.node('docs_a', 0, 0.5, ['Documents', 'of this project,', 'unless it asks more'])
+    scope.node('ask_a', 1, 0.5, ['Question', 'an agent works', 'in this project'], 'end')
+    scope.node('memory', 2.15, 0.5, ['Shared memory', 'saved memory and', 'agent memory'], 'accent')
+    scope.node('ask_b', 3.3, 0.5, ['Question', 'an agent works', 'in this project'], 'end')
+    scope.node('docs_b', 4.3, 0.5, ['Documents', 'of this project,', 'unless it asks more'])
+    scope.edge('ask_a', 'docs_a', kind='left').edge('ask_a', 'memory')
+    scope.edge('ask_b', 'docs_b').edge('ask_b', 'memory', kind='left')
+    scope.group('Project A', ['docs_a', 'ask_a']).group('Project B', ['ask_b', 'docs_b'])
+    return scope
+
+
 def _search_diagram() -> Diagram:
     pool = int(constant('retrieval/channel_fusion.py', 'RERANK_MAX'))
     useful = round(constant('retrieval/prefix_selection.py', 'MIN_RESULT_USEFULNESS') * 100)
@@ -215,12 +232,12 @@ def _search_diagram() -> Diagram:
     optional = int(constant('retrieval/prefix_selection.py', 'OPTIONAL_EXTRA'))
     search = Diagram(
         'search', 'docs/architecture/search.md',
-        f'A question is scoped to the workspace documents and all memory, searched by meaning and by words, '
+        f'A question covers the project documents of its workspace and all memory, is searched by meaning and by words, '
         f'fused into one order of up to {pool} candidates. The reranker scores the full list or a shorter prefix '
         f'when time allows. With calibrated scores, results at {useful}% or higher are kept, up to {ceiling}, '
         f'with a minimum of {floor} when available. Within that limit, recall can include up to {automatic} close '
         f'matches and offer up to {optional} more on request. Without usable scores, up to {unconfirmed} return unconfirmed.')
-    search.node('q', 0, 1, ['Question', 'workspace files', '+ all memory'], 'end')
+    search.node('q', 0, 1, ['Question', 'project documents', '+ all memory'], 'end')
     search.node('meaning', 1, 0.25, ['Meaning search', 'query embedding'])
     search.node('words', 1, 1.75, ['Word search', 'keyword index'])
     search.node('fusion', 2, 1, ['Fusion', 'one shared order,', f'up to {pool} candidates'])
@@ -341,31 +358,29 @@ def _ingest_diagram() -> Diagram:
 def _stores_diagram() -> Diagram:
     stores = Diagram(
         'stores', 'docs/architecture/storage.md',
-        'Your workspace files, agent memory files and saved memory are the sources of truth, and the index is '
-        'built from them. Saved memory also keeps the synced copy of agent memory, and each commit to it is on '
-        'disk before the write returns. A full build writes a new index file beside the served one. It is verified, '
-        'with plaintext rejected, before a pointer is replaced to name it and read back; only then do searches '
-        'read it. A failed candidate is set aside for diagnosis, a file update changes the served index in one '
-        'transaction, and the previous index is kept for about a day. A backup holds saved memory, '
-        'encrypted metadata, key envelopes and the home identity, and no index.', box=136)
-    sources, chain, side, kept = 0.3, 1.8, 3.3, 4.8
-    stores.node('files', 0, sources, ['Your files', 'in each workspace,', 'indexed in place'])
-    stores.node('agents', 0, chain, ['Agent memory', 'files owned by', 'each agent app'])
-    stores.node('memory', 0, side, ['Saved memory', 'encrypted store,', 'each commit on disk'])
-    stores.node('checkpoint', 0, kept, ['Backup', 'saved memory, keys,', 'identity; no index'], 'quiet')
-    stores.node('build', 1.4, chain, ['Full build', 'a new index file', 'beside the served one'])
-    stores.node('verify', 2.4, chain, ['Verify', 'contents checked,', 'plaintext rejected'])
-    stores.node('pointer', 3.4, chain, ['Pointer', 'names the new file,', 'then is read back'], 'accent')
-    stores.node('served', 4.6, chain, ['Served index', 'encrypted,', 'what searches read'], 'end')
-    stores.node('rejected', 2.4, side, ['Set aside', 'a failed candidate,', 'kept for diagnosis'], 'quiet')
-    stores.node('update', 3.4, side, ['File update', 'one transaction on', 'the served index'], 'quiet')
-    stores.node('previous', 4.6, sources, ['Previous index', 'kept for about', 'a day'], 'quiet')
-    for a, b in (('files', 'build'), ('agents', 'build'), ('memory', 'build'), ('build', 'verify'),
-                 ('verify', 'pointer'), ('pointer', 'served'), ('update', 'served')):
+        'The files of your workspaces, the memory files of Claude Code and Codex, and saved memory are the '
+        'originals, and the index is built from them. The store of saved memory also keeps agent memory, the '
+        'synced copy of those memory files. A full build writes a new file beside the index in use and checks it. '
+        'Searches switch to it only after the check, and the index before it is kept for about a day. A build that '
+        'fails the check is set aside, and the index in use stays. When one of your files changes, the index in use '
+        'is updated. A backup holds saved memory, agent memory and what opens them, and no index.', box=150)
+    first, chain, side, last = 0.3, 1.8, 3.3, 4.8
+    stores.node('files', 0, first, ['Your files', 'stay in your folders'])
+    stores.node('agents', 0, chain, ['Memory files', 'of Claude Code', 'and Codex'])
+    stores.node('memory', 0, side, ['Saved memory', 'encrypted, and on disk', 'before a save succeeds'])
+    stores.node('backup', 0, last, ['Backup', 'of this store,', 'without the index'], 'quiet')
+    stores.node('build', 1.15, chain, ['Full build', 'a new file beside', 'the index in use'])
+    stores.node('check', 2.15, chain, ['Check', 'its content, and that', 'all of it is encrypted'], 'accent')
+    stores.node('index', 3.15, chain, ['Index in use', 'encrypted; this is', 'what a search reads'], 'end')
+    stores.node('failed', 2.15, side, ['Set aside', 'the index in use', 'stays'], 'quiet')
+    stores.node('before', 3.15, first, ['Index before it', 'kept about a day'], 'quiet')
+    stores.node('update', 3.15, side, ['One file changed', 'only its passages', 'are replaced'], 'quiet')
+    for a, b in (('files', 'build'), ('agents', 'build'), ('memory', 'build'), ('build', 'check'), ('check', 'index')):
         stores.edge(a, b)
-    stores.edge('agents', 'memory', 'synced copy', 'down').edge('memory', 'checkpoint', kind='down')
-    stores.edge('verify', 'rejected', 'if it fails', 'down').edge('served', 'previous', kind='up')
-    stores.group('Sources of truth', ['files', 'agents', 'memory'])
+    stores.edge('agents', 'memory', 'agent memory', 'down').edge('memory', 'backup', kind='down')
+    stores.edge('check', 'failed', 'if it fails', 'down').edge('index', 'before', kind='up')
+    stores.edge('update', 'index', kind='up')
+    stores.group('Originals', ['files', 'agents', 'memory'])
     return stores
 
 
@@ -389,14 +404,14 @@ def _corrections_diagram() -> Diagram:
 def _restore_diagram() -> Diagram:
     restore = Diagram(
         'restore', 'docs/architecture/storage.md',
-        'Restoring a backup: a preview verifies it without changing anything; after approval, which is '
-        'rechecked, the saved state is replaced under maintenance, the index is rebuilt and verified, and Daecore '
+        'Restoring a backup: a preview checks it without changing anything; after approval, which is '
+        'rechecked, Daecore stops, its saved memory is replaced, the index is built again and checked, and Daecore '
         'reopens with memory and index matching. If any step after approval fails, the restore rolls back.')
     restore.node('cp', 0, 0.5, ['Backup', '`memory backup`', 'or automatic'], 'end')
-    restore.node('preview', 1, 0.5, ['Preview', 'verifies it,', 'changes nothing'])
+    restore.node('preview', 1, 0.5, ['Preview', 'checks it,', 'changes nothing'])
     restore.node('approve', 2, 0.5, ['Approve', 'rechecked before', 'anything changes'], 'accent')
-    restore.node('replace', 3, 0.5, ['Replace', 'the saved state,', 'under maintenance'])
-    restore.node('rebuild', 4, 0.5, ['Rebuild index', 'and verify it'])
+    restore.node('replace', 3, 0.5, ['Replace', 'all saved memory,', 'Daecore stopped'])
+    restore.node('rebuild', 4, 0.5, ['Rebuild index', 'and check it'])
     restore.node('open', 5, 0.5, ['Reopen', 'with memory and', 'index matching'], 'end')
     restore.node('rollback', 3.5, 2, ['Roll back', 'if any step after', 'approval fails'], 'quiet')
     for a, b in (('cp', 'preview'), ('preview', 'approve'), ('approve', 'replace'), ('replace', 'rebuild'),
@@ -431,12 +446,12 @@ def _sync_diagram() -> Diagram:
     sync = Diagram(
         'sync', 'docs/agent-memory.md',
         'Claude Code and Codex keep their own memory files. Once connected, by your consent or by adding a '
-        "workspace, Daecore keeps a copy in sync that agents search as agent memory in every workspace. "
+        "workspace, Daecore keeps a copy in sync, called agent memory, that agents can search in every project. "
         'Disconnecting removes the copy; the original files stay untouched.', box=150)
     sync.node('files', 0, 0.5, ['Memory files', 'Claude Code, Codex,', 'owned by each app'], 'end')
     sync.node('consent', 1, 0.5, ['Connect', 'with your consent, or', 'by adding its workspace'], 'accent')
-    sync.node('copy', 2, 0.5, ["Daecore's copy", 'kept in sync;', 'originals untouched'])
-    sync.node('search', 3, 0.5, ['Searchable', 'as agent memory,', 'in every workspace'], 'end')
+    sync.node('copy', 2, 0.5, ['Agent memory', "Daecore's copy,", 'kept in sync'])
+    sync.node('search', 3, 0.5, ['Searchable', 'by every agent,', 'in every project'], 'end')
     sync.node('gone', 2, 2, ['Disconnect', 'removes the copy;', 'files stay'], 'quiet')
     sync.edge('files', 'consent').edge('consent', 'copy').edge('copy', 'search').edge('copy', 'gone', kind='down')
     return sync
@@ -454,7 +469,7 @@ def _saving_diagram() -> Diagram:
     saving.box = 150
     saving.node('remember', 0, 0.5, ['Save', '`remember`'], 'end')
     saving.node('commit', 1, 0.5, ['Commit', 'record, history and', 'search task together'], 'accent')
-    saving.node('saved', 2, 0.5, ['Saved', 'the reply gives', 'its id'])
+    saving.node('saved', 2, 0.5, ['Saved', 'the reply gives', 'its ID'])
     saving.node('publish', 3, 0.5, ['Publish', 'a background worker', 'updates the index'])
     saving.node('ranked', 4, 0.5, ['Searchable', 'in ranked results'], 'end')
     saving.node('related', 1, 2, ['Related memories', f'up to {shown} with', f'cosine ≥ {cosine:.2f}'], 'quiet')
@@ -468,16 +483,16 @@ def _saving_diagram() -> Diagram:
 def _updating_diagram() -> Diagram:
     updating = Diagram(
         'updating', 'docs/install.md',
-        'Daecore prepares and verifies the new runtime. It tests a real search when the installation can serve '
+        'Daecore prepares and checks the new version. It tests a real search when the installation can serve '
         'one and records the reason for a skip. A successful check allows the switch. A failed check keeps '
         'the previous version.')
     updating.box = 150
     updating.node('update', 0, 0.5, ['Update', '`daecore update`'], 'end')
-    updating.node('prepare', 1, 0.5, ['Prepare', 'a new runtime from', 'the newest release'])
-    updating.node('verify', 2, 0.5, ['Verify', 'the new runtime'])
+    updating.node('prepare', 1, 0.5, ['Prepare', 'the new version', 'beside the old one'])
+    updating.node('verify', 2, 0.5, ['Check', 'the new version'])
     updating.node('test', 3, 0.5, ['Check search', 'run a search or', 'record why skipped'], 'accent')
     updating.node('switch', 4, 0.5, ['Switch', 'agents use the', 'new version'], 'end')
-    updating.node('keep', 3, 2, ['Keep the old one', 'previous runtime', 'stays selected'], 'quiet')
+    updating.node('keep', 3, 2, ['Keep the old one', 'the previous version', 'stays in use'], 'quiet')
     updating.edge('update', 'prepare').edge('prepare', 'verify').edge('verify', 'test').edge('test', 'switch')
     updating.edge('test', 'keep', 'if it fails', 'down')
     return updating
@@ -502,6 +517,27 @@ def _keys_diagram() -> Diagram:
     for name in ('index', 'checkpoints', 'staging', 'queries'):
         keys.edge('master', name, kind='down')
     return keys
+
+
+def _erasing_diagram() -> Diagram:
+    hours = int(constant('memory/canonical/erasure_ledger/_records.py', 'FORGET_DELAY'))
+    erasing = Diagram(
+        'erasing', 'docs/erasure.md',
+        f'Erasing a memory. A preview changes nothing. When you approve, the selection is fixed and a wait of {hours} '
+        'hours begins, in which you can undo the request and nothing is erased. Once erasing starts there is no way '
+        'back: the memory goes, with all its older versions. Daecore keeps a record of the erasure, so that no '
+        'restore or import brings the memory back.')
+    erasing.node('preview', 0, 0.5, ['Preview', '`--dry-run`', 'changes nothing'], 'end')
+    erasing.node('approve', 1, 0.5, ['Approve', 'the selection', 'is now fixed'])
+    erasing.node('wait', 2, 0.5, [f'{hours}-hour wait', 'you can still', 'change your mind'], 'accent')
+    erasing.node('start', 3, 0.5, ['Erasing starts', 'from here there is', 'no way back'])
+    erasing.node('gone', 4, 0.5, ['Erased', 'with all its', 'older versions'], 'end')
+    erasing.node('undo', 2, 2, ['Undo', '`forget undo`', 'nothing is erased'], 'quiet')
+    erasing.node('record', 4, 2, ['Record kept', 'no restore or import', 'brings it back'], 'quiet')
+    for a, b in (('preview', 'approve'), ('approve', 'wait'), ('wait', 'start'), ('start', 'gone')):
+        erasing.edge(a, b)
+    erasing.edge('wait', 'undo', kind='down').edge('gone', 'record', kind='down')
+    return erasing
 
 
 def rendered() -> dict[Path, bytes]:
