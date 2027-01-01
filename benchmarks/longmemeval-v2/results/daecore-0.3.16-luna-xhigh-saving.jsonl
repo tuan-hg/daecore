@@ -1,0 +1,413 @@
+{"domain": "web", "recording": "dce5a79b", "part": 1, "characters": 31532, "calls": {"remember": 1}, "refused": {}}
+{"domain": "web", "recording": "8a6653c8", "part": 1, "characters": 30659, "calls": {"recall": 1, "remember": 2, "inspect": 1}, "refused": {"remember": 4}}
+{"domain": "web", "recording": "2d00b63d", "part": 1, "characters": 76791, "calls": {"remember": 1}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "4ae82e48", "part": 1, "characters": 332211, "calls": {"recall": 1, "remember": 3}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "06c70de4", "part": 1, "characters": 539438, "calls": {"remember": 4}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "06c70de4", "part": 2, "characters": 534000, "calls": {"recall": 3, "inspect": 1, "remember": 2}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "06c70de4", "part": 3, "characters": 505451, "calls": {"recall": 2, "remember": 1}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "06c70de4", "part": 4, "characters": 321074, "calls": {"recall": 4, "inspect": 3, "remember": 1, "correct_memory": 1}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "06c70de4", "part": 5, "characters": 391564, "calls": {"recall": 2, "inspect": 6, "annotate_memory": 2, "remember": 2, "browse": 3}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "06c70de4", "part": 6, "characters": 494509, "calls": {"recall": 1, "remember": 1, "inspect": 6, "update_citations": 1}, "refused": {}}
+{"domain": "web", "recording": "06c70de4", "part": 7, "characters": 522604, "calls": {"recall": 4, "browse": 1, "remember": 3, "inspect": 2}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "06c70de4", "part": 8, "characters": 534414, "calls": {"remember": 4, "inspect": 6, "annotate_memory": 1}, "refused": {"remember": 6}}
+{"domain": "web", "recording": "06c70de4", "part": 9, "characters": 41070, "calls": {"recall": 1, "browse": 5, "inspect": 4, "annotate_memory": 2, "remember": 1}, "refused": {"remember": 5}}
+{"domain": "web", "recording": "06c70de4", "part": 10, "characters": 111438, "calls": {"remember": 2, "inspect": 4, "correct_memory": 2}, "refused": {"remember": 1, "correct_memory": 2}}
+{"domain": "web", "recording": "3ac1289c", "part": 1, "characters": 86760, "calls": {"remember": 1, "inspect": 2}, "refused": {"remember": 1, "inspect": 1}}
+{"domain": "web", "recording": "518d6fea", "part": 1, "characters": 47120, "calls": {"remember": 2, "inspect": 4, "correct_memory": 1}, "refused": {"remember": 3}}
+{"domain": "web", "recording": "9cd66f15", "part": 1, "characters": 549751, "calls": {"remember": 3, "inspect": 5}, "refused": {}}
+{"domain": "web", "recording": "9cd66f15", "part": 2, "characters": 121898, "calls": {"recall": 2, "remember": 1, "inspect": 1, "correct_memory": 1}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "c7fec7e9", "part": 1, "characters": 546659, "calls": {"inspect": 1, "remember": 3}, "refused": {"inspect": 2}}
+{"domain": "web", "recording": "c7fec7e9", "part": 2, "characters": 51348, "calls": {"recall": 1, "inspect": 2, "browse": 2, "update_citations": 1}, "refused": {"inspect": 2}}
+{"domain": "web", "recording": "317e3887", "part": 1, "characters": 178592, "calls": {"remember": 1}, "refused": {}}
+{"domain": "web", "recording": "894816c3", "part": 1, "characters": 261587, "calls": {"recall": 1, "remember": 1}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "f1b80250", "part": 1, "characters": 112537, "calls": {"remember": 1, "inspect": 2}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "28e88ef7", "part": 1, "characters": 505231, "calls": {"remember": 4, "inspect": 5, "correct_memory": 2}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "28e88ef7", "part": 2, "characters": 528083, "calls": {"recall": 1, "browse": 1, "inspect": 3, "remember": 1, "correct_memory": 1}, "refused": {"correct_memory": 1}}
+{"domain": "web", "recording": "28e88ef7", "part": 3, "characters": 530508, "calls": {"remember": 1, "inspect": 2, "correct_memory": 1}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "28e88ef7", "part": 4, "characters": 352052, "calls": {"remember": 1, "inspect": 4, "correct_memory": 1}, "refused": {"remember": 2, "inspect": 2}}
+{"domain": "web", "recording": "28e88ef7", "part": 5, "characters": 529895, "calls": {"recall": 1, "inspect": 2, "annotate_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "28e88ef7", "part": 6, "characters": 529612, "calls": {"remember": 2, "inspect": 3, "correct_memory": 2}, "refused": {}}
+{"domain": "web", "recording": "28e88ef7", "part": 7, "characters": 535363, "calls": {"recall": 1, "inspect": 1, "annotate_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "28e88ef7", "part": 8, "characters": 235595, "calls": {"remember": 2, "inspect": 3, "correct_memory": 2}, "refused": {}}
+{"domain": "web", "recording": "28e88ef7", "part": 9, "characters": 532290, "calls": {"remember": 4, "inspect": 5, "browse": 7, "correct_memory": 4}, "refused": {"remember": 5, "inspect": 1}}
+{"domain": "web", "recording": "28e88ef7", "part": 10, "characters": 539510, "calls": {"remember": 2, "inspect": 7, "browse": 1, "correct_memory": 2}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "28e88ef7", "part": 11, "characters": 378975, "calls": {"remember": 2, "inspect": 3, "correct_memory": 2}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "28e88ef7", "part": 12, "characters": 381446, "calls": {"recall": 1, "inspect": 1}, "refused": {}}
+{"domain": "web", "recording": "28e88ef7", "part": 13, "characters": 540661, "calls": {"remember": 1, "inspect": 4, "browse": 3, "correct_memory": 1}, "refused": {"remember": 2, "inspect": 3}}
+{"domain": "web", "recording": "28e88ef7", "part": 14, "characters": 378807, "calls": {"recall": 2, "inspect": 1}, "refused": {}}
+{"domain": "web", "recording": "2325099f", "part": 1, "characters": 81412, "calls": {"remember": 2}, "refused": {}}
+{"domain": "web", "recording": "89ea183d", "part": 1, "characters": 35992, "calls": {"remember": 1, "inspect": 2}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "ab3a3f6b", "part": 1, "characters": 296638, "calls": {"remember": 1, "annotate_memory": 1}, "refused": {"remember": 3}}
+{"domain": "web", "recording": "ab3a3f6b", "part": 2, "characters": 281900, "calls": {"recall": 1, "remember": 1, "inspect": 1, "correct_memory": 1}, "refused": {"correct_memory": 1}}
+{"domain": "web", "recording": "ab3a3f6b", "part": 3, "characters": 281893, "calls": {"remember": 1, "inspect": 3, "browse": 1, "correct_memory": 1}, "refused": {"remember": 1, "inspect": 1}}
+{"domain": "web", "recording": "ab3a3f6b", "part": 4, "characters": 287845, "calls": {"recall": 1, "inspect": 1, "update_citations": 1, "annotate_memory": 1}, "refused": {"inspect": 2}}
+{"domain": "web", "recording": "ab3a3f6b", "part": 5, "characters": 282977, "calls": {"remember": 1, "inspect": 2, "browse": 2, "correct_memory": 1}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "ab3a3f6b", "part": 6, "characters": 319783, "calls": {"remember": 1, "inspect": 1}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "ab3a3f6b", "part": 7, "characters": 319790, "calls": {"recall": 1, "inspect": 1, "annotate_memory": 2}, "refused": {}}
+{"domain": "web", "recording": "ab3a3f6b", "part": 8, "characters": 322814, "calls": {"remember": 2}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "ab3a3f6b", "part": 9, "characters": 322844, "calls": {"remember": 1, "inspect": 2, "correct_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "ab3a3f6b", "part": 10, "characters": 334534, "calls": {"remember": 1, "inspect": 3}, "refused": {}}
+{"domain": "web", "recording": "41e879fd", "part": 1, "characters": 21095, "calls": {"remember": 1}, "refused": {}}
+{"domain": "web", "recording": "dbddeaa4", "part": 1, "characters": 320923, "calls": {"remember": 1}, "refused": {}}
+{"domain": "web", "recording": "6d5f3f24", "part": 1, "characters": 297891, "calls": {"remember": 1, "inspect": 1, "correct_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "576d210a", "part": 1, "characters": 102893, "calls": {"remember": 1, "inspect": 5}, "refused": {"remember": 3, "inspect": 1}}
+{"domain": "web", "recording": "ffcfdab5", "part": 1, "characters": 39846, "calls": {"remember": 1, "inspect": 1, "correct_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "ff54501d", "part": 1, "characters": 85254, "calls": {"recall": 1, "inspect": 1, "remember": 1}, "refused": {}}
+{"domain": "web", "recording": "1ad1af4b", "part": 1, "characters": 59259, "calls": {"remember": 1}, "refused": {}}
+{"domain": "web", "recording": "4ba5e9cb", "part": 1, "characters": 52666, "calls": {"recall": 1, "remember": 1, "inspect": 2, "browse": 2}, "refused": {"remember": 5, "inspect": 2}}
+{"domain": "web", "recording": "bfd28157", "part": 1, "characters": 246231, "calls": {"remember": 2, "inspect": 1}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "8db2b8cf", "part": 1, "characters": 173788, "calls": {"remember": 1}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "755aa9ff", "part": 1, "characters": 85080, "calls": {"remember": 1, "inspect": 1, "correct_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "290edbec", "part": 1, "characters": 57961, "calls": {"recall": 3, "remember": 2}, "refused": {"remember": 3}}
+{"domain": "web", "recording": "909f8b7e", "part": 1, "characters": 87573, "calls": {"remember": 2, "inspect": 6, "correct_memory": 1}, "refused": {"remember": 3}}
+{"domain": "web", "recording": "ac3ecf96", "part": 1, "characters": 52922, "calls": {"recall": 1, "inspect": 3, "remember": 2}, "refused": {"remember": 7}}
+{"domain": "web", "recording": "6ea56646", "part": 1, "characters": 525047, "calls": {"remember": 3, "inspect": 3, "correct_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "6ea56646", "part": 2, "characters": 545722, "calls": {"recall": 8, "inspect": 2, "correct_memory": 1, "remember": 1}, "refused": {"correct_memory": 1}}
+{"domain": "web", "recording": "6ea56646", "part": 3, "characters": 285505, "calls": {"remember": 2, "inspect": 2, "correct_memory": 3, "recall": 4, "annotate_memory": 1}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "01b7cff8", "part": 1, "characters": 542884, "calls": {"remember": 1, "inspect": 5}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "01b7cff8", "part": 2, "characters": 538767, "calls": {"remember": 1, "inspect": 3, "correct_memory": 1}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "01b7cff8", "part": 3, "characters": 287687, "calls": {"remember": 1, "inspect": 4, "correct_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "cdc1b110", "part": 1, "characters": 382324, "calls": {"recall": 1, "remember": 5, "inspect": 2, "browse": 6}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "8012d4f3", "part": 1, "characters": 128998, "calls": {"remember": 1}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "8a19ff1d", "part": 1, "characters": 211305, "calls": {"recall": 1, "remember": 2}, "refused": {}}
+{"domain": "web", "recording": "8e64f1b1", "part": 1, "characters": 21137, "calls": {"remember": 1, "inspect": 1, "correct_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "53f7b75e", "part": 1, "characters": 341616, "calls": {"remember": 2}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "763605f1", "part": 1, "characters": 81461, "calls": {"remember": 1, "inspect": 2, "update_citations": 1, "correct_memory": 1}, "refused": {"remember": 1, "inspect": 2}}
+{"domain": "web", "recording": "5110abd0", "part": 1, "characters": 213167, "calls": {"recall": 2, "remember": 2, "inspect": 1, "correct_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "e43e60e4", "part": 1, "characters": 403151, "calls": {"remember": 2}, "refused": {}}
+{"domain": "web", "recording": "0de8561d", "part": 1, "characters": 111525, "calls": {"remember": 2}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "06a17a60", "part": 1, "characters": 351528, "calls": {"remember": 2, "inspect": 3}, "refused": {}}
+{"domain": "web", "recording": "868ad4c0", "part": 1, "characters": 112530, "calls": {"recall": 1, "remember": 1}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "87d5dc7f", "part": 1, "characters": 494020, "calls": {"remember": 2, "inspect": 4, "annotate_memory": 2, "correct_memory": 1}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "87d5dc7f", "part": 2, "characters": 442211, "calls": {"recall": 1, "annotate_memory": 2}, "refused": {}}
+{"domain": "web", "recording": "87d5dc7f", "part": 3, "characters": 528187, "calls": {"recall": 2, "inspect": 4, "browse": 2}, "refused": {"remember": 2, "inspect": 2}}
+{"domain": "web", "recording": "87d5dc7f", "part": 4, "characters": 510737, "calls": {"recall": 1, "remember": 1}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "87d5dc7f", "part": 5, "characters": 522457, "calls": {"remember": 2, "inspect": 2, "browse": 1, "correct_memory": 1}, "refused": {"remember": 2, "inspect": 1, "correct_memory": 1}}
+{"domain": "web", "recording": "87d5dc7f", "part": 6, "characters": 543246, "calls": {"remember": 4}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "87d5dc7f", "part": 7, "characters": 41410, "calls": {"remember": 1, "inspect": 3, "correct_memory": 1}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "70cc15dc", "part": 1, "characters": 58181, "calls": {"remember": 2, "inspect": 4, "correct_memory": 2}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "2ab85f90", "part": 1, "characters": 498321, "calls": {"remember": 2, "inspect": 8, "annotate_memory": 1, "correct_memory": 1}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "2ab85f90", "part": 2, "characters": 408209, "calls": {"remember": 3, "inspect": 6, "explore_link": 1, "browse": 8, "recall": 2, "correct_memory": 2}, "refused": {"remember": 5, "inspect": 2}}
+{"domain": "web", "recording": "2ab85f90", "part": 3, "characters": 482406, "calls": {"recall": 1, "remember": 1}, "refused": {}}
+{"domain": "web", "recording": "2ab85f90", "part": 4, "characters": 519000, "calls": {"remember": 2, "inspect": 7, "correct_memory": 2, "browse": 1, "annotate_memory": 1}, "refused": {"remember": 5, "inspect": 4, "browse": 1}}
+{"domain": "web", "recording": "2ab85f90", "part": 5, "characters": 534555, "calls": {"recall": 3, "inspect": 2}, "refused": {"inspect": 1}}
+{"domain": "web", "recording": "2ab85f90", "part": 6, "characters": 487208, "calls": {"recall": 1, "inspect": 1, "annotate_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "2ab85f90", "part": 7, "characters": 539822, "calls": {"recall": 2, "inspect": 1, "remember": 1}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "2ab85f90", "part": 8, "characters": 341343, "calls": {"recall": 3, "remember": 1}, "refused": {}}
+{"domain": "web", "recording": "2ab85f90", "part": 9, "characters": 521421, "calls": {"recall": 2, "inspect": 2}, "refused": {}}
+{"domain": "web", "recording": "2ab85f90", "part": 10, "characters": 520402, "calls": {"recall": 1, "inspect": 1}, "refused": {"inspect": 1}}
+{"domain": "web", "recording": "2ab85f90", "part": 11, "characters": 518257, "calls": {"recall": 1, "inspect": 3, "browse": 3}, "refused": {}}
+{"domain": "web", "recording": "6279dd00", "part": 1, "characters": 481133, "calls": {"remember": 3, "inspect": 3, "correct_memory": 2}, "refused": {"remember": 4, "inspect": 1, "correct_memory": 1}}
+{"domain": "web", "recording": "6279dd00", "part": 2, "characters": 461725, "calls": {"remember": 1, "inspect": 4, "correct_memory": 1, "annotate_memory": 1}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "6279dd00", "part": 3, "characters": 399467, "calls": {"remember": 2, "inspect": 3, "correct_memory": 2}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "6279dd00", "part": 4, "characters": 461230, "calls": {"remember": 1, "inspect": 1, "correct_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "6279dd00", "part": 5, "characters": 463776, "calls": {"recall": 2, "browse": 14, "inspect": 2, "update_citations": 1, "remember": 1}, "refused": {}}
+{"domain": "web", "recording": "6279dd00", "part": 6, "characters": 545505, "calls": {"remember": 1, "inspect": 3, "correct_memory": 1, "annotate_memory": 1}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "6279dd00", "part": 7, "characters": 536816, "calls": {"recall": 2, "inspect": 6, "correct_memory": 1, "browse": 6}, "refused": {"correct_memory": 2}}
+{"domain": "web", "recording": "ef39085f", "part": 1, "characters": 319035, "calls": {"remember": 2, "inspect": 2, "browse": 2}, "refused": {"remember": 5}}
+{"domain": "web", "recording": "ef39085f", "part": 2, "characters": 452201, "calls": {"remember": 3, "inspect": 4, "recall": 1, "correct_memory": 2}, "refused": {"remember": 3}}
+{"domain": "web", "recording": "d4949793", "part": 1, "characters": 205120, "calls": {"remember": 2, "inspect": 3, "correct_memory": 2}, "refused": {}}
+{"domain": "web", "recording": "e5aec2da", "part": 1, "characters": 548748, "calls": {"recall": 1, "inspect": 1, "annotate_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "e5aec2da", "part": 2, "characters": 148597, "calls": {"recall": 1, "inspect": 2, "remember": 1}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "78f5c752", "part": 1, "characters": 108214, "calls": {"remember": 1, "inspect": 2, "correct_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "439eed03", "part": 1, "characters": 21041, "calls": {"remember": 1, "inspect": 1, "correct_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "2e8f6477", "part": 1, "characters": 127742, "calls": {"remember": 1}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "90d36b63", "part": 1, "characters": 521886, "calls": {"remember": 1, "inspect": 3}, "refused": {"remember": 4}}
+{"domain": "web", "recording": "90d36b63", "part": 2, "characters": 542897, "calls": {"recall": 1, "inspect": 1, "correct_memory": 2, "browse": 6}, "refused": {"correct_memory": 3}}
+{"domain": "web", "recording": "90d36b63", "part": 3, "characters": 469340, "calls": {"recall": 1, "inspect": 1, "annotate_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "2305e825", "part": 1, "characters": 137321, "calls": {"remember": 1}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "b9109177", "part": 1, "characters": 72155, "calls": {"recall": 1, "inspect": 1, "update_citations": 1, "annotate_memory": 1}, "refused": {"inspect": 1}}
+{"domain": "web", "recording": "6474579e", "part": 1, "characters": 378513, "calls": {"remember": 2, "inspect": 2, "annotate_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "0eef1502", "part": 1, "characters": 68093, "calls": {"recall": 2, "inspect": 1, "annotate_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "639cb243", "part": 1, "characters": 145423, "calls": {"recall": 1, "inspect": 1, "annotate_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "2a99f536", "part": 1, "characters": 47421, "calls": {"remember": 2}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "ba84f3cc", "part": 1, "characters": 91237, "calls": {"remember": 1, "inspect": 2}, "refused": {}}
+{"domain": "web", "recording": "366f17da", "part": 1, "characters": 547636, "calls": {"remember": 5, "inspect": 3}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "366f17da", "part": 2, "characters": 527371, "calls": {"recall": 3, "inspect": 1, "annotate_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "366f17da", "part": 3, "characters": 161317, "calls": {"remember": 1, "inspect": 1}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "c605a94c", "part": 1, "characters": 348453, "calls": {"remember": 3, "inspect": 1, "correct_memory": 1}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "c605a94c", "part": 2, "characters": 457246, "calls": {"remember": 3, "inspect": 4, "correct_memory": 2}, "refused": {"remember": 3, "inspect": 1}}
+{"domain": "web", "recording": "c605a94c", "part": 3, "characters": 460474, "calls": {"recall": 1}, "refused": {}}
+{"domain": "web", "recording": "c605a94c", "part": 4, "characters": 406941, "calls": {"remember": 3, "inspect": 6, "correct_memory": 3, "annotate_memory": 1, "update_citations": 1}, "refused": {"remember": 1, "inspect": 3}}
+{"domain": "web", "recording": "c605a94c", "part": 5, "characters": 176343, "calls": {"recall": 1, "annotate_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "c605a94c", "part": 6, "characters": 529367, "calls": {"browse": 1, "recall": 4, "inspect": 3}, "refused": {}}
+{"domain": "web", "recording": "c605a94c", "part": 7, "characters": 521558, "calls": {"remember": 1, "inspect": 2, "correct_memory": 1, "update_citations": 1}, "refused": {}}
+{"domain": "web", "recording": "c605a94c", "part": 8, "characters": 531016, "calls": {"remember": 3, "inspect": 2, "correct_memory": 1, "recall": 2}, "refused": {"remember": 5}}
+{"domain": "web", "recording": "c605a94c", "part": 9, "characters": 374246, "calls": {"recall": 2, "remember": 1, "inspect": 3, "correct_memory": 2}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "c605a94c", "part": 10, "characters": 375702, "calls": {"remember": 2, "inspect": 6, "correct_memory": 2}, "refused": {"remember": 4}}
+{"domain": "web", "recording": "c605a94c", "part": 11, "characters": 377832, "calls": {"recall": 1, "inspect": 1}, "refused": {}}
+{"domain": "web", "recording": "c605a94c", "part": 12, "characters": 377679, "calls": {"remember": 1, "inspect": 1, "correct_memory": 2, "revert_correction": 1}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "e9db8fea", "part": 1, "characters": 526710, "calls": {"remember": 2, "inspect": 2, "browse": 2}, "refused": {"remember": 2, "inspect": 1}}
+{"domain": "web", "recording": "02817e5d", "part": 1, "characters": 78635, "calls": {"remember": 2, "inspect": 1, "correct_memory": 1}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "e94615d0", "part": 1, "characters": 36080, "calls": {"remember": 1, "inspect": 3}, "refused": {}}
+{"domain": "web", "recording": "a48b860b", "part": 1, "characters": 72438, "calls": {"remember": 1, "inspect": 2, "correct_memory": 2, "recall": 1}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "3331c568", "part": 1, "characters": 46129, "calls": {"remember": 1, "inspect": 1, "correct_memory": 1}, "refused": {"correct_memory": 1}}
+{"domain": "web", "recording": "d0bcf4db", "part": 1, "characters": 148907, "calls": {"remember": 1, "inspect": 3, "correct_memory": 1}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "128b0f46", "part": 1, "characters": 424676, "calls": {"remember": 2, "inspect": 3, "correct_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "128b0f46", "part": 2, "characters": 547787, "calls": {"recall": 1, "remember": 1}, "refused": {}}
+{"domain": "web", "recording": "128b0f46", "part": 3, "characters": 529422, "calls": {"recall": 2, "inspect": 2, "annotate_memory": 3}, "refused": {}}
+{"domain": "web", "recording": "128b0f46", "part": 4, "characters": 394721, "calls": {"recall": 1, "inspect": 3, "remember": 1, "correct_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "c8041f65", "part": 1, "characters": 496654, "calls": {"remember": 4, "inspect": 2}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "e45b6563", "part": 1, "characters": 543124, "calls": {"remember": 3, "inspect": 3, "correct_memory": 2}, "refused": {}}
+{"domain": "web", "recording": "e45b6563", "part": 2, "characters": 418633, "calls": {"recall": 4, "browse": 1, "inspect": 2, "remember": 1, "correct_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "e9a95d4f", "part": 1, "characters": 549045, "calls": {"remember": 1, "inspect": 2}, "refused": {}}
+{"domain": "web", "recording": "e9a95d4f", "part": 2, "characters": 243257, "calls": {"recall": 1, "remember": 1, "inspect": 2}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "3e919e78", "part": 1, "characters": 87002, "calls": {"remember": 1, "inspect": 2, "correct_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "83047b5f", "part": 1, "characters": 427794, "calls": {"remember": 1, "inspect": 2, "correct_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "83047b5f", "part": 2, "characters": 531453, "calls": {"browse": 7, "recall": 1, "inspect": 3, "correct_memory": 2}, "refused": {"browse": 2, "inspect": 1, "correct_memory": 1}}
+{"domain": "web", "recording": "83047b5f", "part": 3, "characters": 532577, "calls": {"remember": 1, "inspect": 1, "correct_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "1e58cea9", "part": 1, "characters": 268864, "calls": {"remember": 3, "inspect": 2, "annotate_memory": 1}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "3b4ea1fd", "part": 1, "characters": 71276, "calls": {"remember": 1}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "64bdcaff", "part": 1, "characters": 547713, "calls": {"remember": 5, "inspect": 7, "correct_memory": 2}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "64bdcaff", "part": 2, "characters": 54866, "calls": {"remember": 1, "inspect": 1, "correct_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "83fa29f7", "part": 1, "characters": 531935, "calls": {"remember": 3}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "83fa29f7", "part": 2, "characters": 414562, "calls": {"recall": 3, "inspect": 5}, "refused": {"browse": 1}}
+{"domain": "web", "recording": "83fa29f7", "part": 3, "characters": 528067, "calls": {"remember": 2, "inspect": 4, "correct_memory": 2}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "83fa29f7", "part": 4, "characters": 352380, "calls": {"recall": 1, "inspect": 1, "annotate_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "83fa29f7", "part": 5, "characters": 528259, "calls": {"recall": 4, "inspect": 3, "browse": 2, "annotate_memory": 1}, "refused": {"browse": 1}}
+{"domain": "web", "recording": "83fa29f7", "part": 6, "characters": 530739, "calls": {"recall": 1, "inspect": 2, "browse": 9, "update_citations": 2, "annotate_memory": 1, "remember": 1, "correct_memory": 1}, "refused": {"update_citations": 1}}
+{"domain": "web", "recording": "83fa29f7", "part": 7, "characters": 528260, "calls": {"recall": 1, "browse": 3, "remember": 1}, "refused": {}}
+{"domain": "web", "recording": "83fa29f7", "part": 8, "characters": 352242, "calls": {"remember": 1, "inspect": 4, "correct_memory": 1}, "refused": {"remember": 2, "inspect": 1}}
+{"domain": "web", "recording": "2e66df34", "part": 1, "characters": 137285, "calls": {"remember": 3, "inspect": 3}, "refused": {}}
+{"domain": "web", "recording": "19022110", "part": 1, "characters": 60641, "calls": {"remember": 1, "inspect": 3, "correct_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "11c4dfb8", "part": 1, "characters": 113419, "calls": {"remember": 1}, "refused": {}}
+{"domain": "web", "recording": "07d1d6f4", "part": 1, "characters": 163234, "calls": {"remember": 1, "inspect": 3, "correct_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "5502a021", "part": 1, "characters": 284491, "calls": {"recall": 1, "remember": 2}, "refused": {}}
+{"domain": "web", "recording": "80f5526c", "part": 1, "characters": 58046, "calls": {"recall": 1, "inspect": 1, "annotate_memory": 1, "remember": 1}, "refused": {}}
+{"domain": "web", "recording": "a5a78494", "part": 1, "characters": 421702, "calls": {"remember": 2, "inspect": 3, "correct_memory": 1, "recall": 1}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "aacfe598", "part": 1, "characters": 118912, "calls": {"remember": 1, "inspect": 2}, "refused": {}}
+{"domain": "web", "recording": "1b41458b", "part": 1, "characters": 120441, "calls": {"recall": 2, "inspect": 1, "remember": 1}, "refused": {}}
+{"domain": "web", "recording": "56b3344d", "part": 1, "characters": 334512, "calls": {"remember": 1, "inspect": 5}, "refused": {"remember": 2, "inspect": 1}}
+{"domain": "web", "recording": "2af3e2bb", "part": 1, "characters": 330607, "calls": {"remember": 2, "inspect": 2}, "refused": {}}
+{"domain": "web", "recording": "dddd8aa2", "part": 1, "characters": 96887, "calls": {"recall": 1, "inspect": 1, "remember": 2}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "00c06bce", "part": 1, "characters": 67434, "calls": {"remember": 1, "inspect": 1}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "e471cc29", "part": 1, "characters": 491077, "calls": {"remember": 3, "inspect": 5, "correct_memory": 1, "annotate_memory": 1}, "refused": {"remember": 3}}
+{"domain": "web", "recording": "e471cc29", "part": 2, "characters": 537044, "calls": {"browse": 1, "recall": 3, "annotate_memory": 2}, "refused": {}}
+{"domain": "web", "recording": "e471cc29", "part": 3, "characters": 537037, "calls": {"recall": 1, "inspect": 2, "browse": 1, "annotate_memory": 2, "update_citations": 2}, "refused": {}}
+{"domain": "web", "recording": "e471cc29", "part": 4, "characters": 402736, "calls": {"remember": 2, "inspect": 5, "correct_memory": 2}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "e471cc29", "part": 5, "characters": 537331, "calls": {"recall": 2, "inspect": 4}, "refused": {}}
+{"domain": "web", "recording": "e471cc29", "part": 6, "characters": 537258, "calls": {"recall": 1, "annotate_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "e471cc29", "part": 7, "characters": 537289, "calls": {"recall": 1, "inspect": 2, "annotate_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "e471cc29", "part": 8, "characters": 268598, "calls": {"recall": 1, "inspect": 1, "annotate_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "e471cc29", "part": 9, "characters": 537298, "calls": {"recall": 1, "inspect": 1, "annotate_memory": 1, "update_citations": 1, "browse": 1}, "refused": {"update_citations": 1}}
+{"domain": "web", "recording": "e471cc29", "part": 10, "characters": 537248, "calls": {"remember": 1, "inspect": 3, "correct_memory": 1}, "refused": {"remember": 1}}
+{"domain": "web", "recording": "e471cc29", "part": 11, "characters": 537395, "calls": {"remember": 1, "inspect": 1, "correct_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "e471cc29", "part": 12, "characters": 268633, "calls": {"recall": 1, "inspect": 1}, "refused": {}}
+{"domain": "web", "recording": "e471cc29", "part": 13, "characters": 537021, "calls": {"recall": 1, "inspect": 1, "annotate_memory": 1}, "refused": {}}
+{"domain": "web", "recording": "028ee25f", "part": 1, "characters": 265271, "calls": {"recall": 1, "remember": 1}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "af969ebc", "part": 1, "characters": 330650, "calls": {"remember": 4, "inspect": 4, "correct_memory": 1}, "refused": {"remember": 2}}
+{"domain": "web", "recording": "b1c719fb", "part": 1, "characters": 89199, "calls": {"recall": 3, "remember": 1}, "refused": {}}
+{"domain": "web", "recording": "7633c3df", "part": 1, "characters": 35990, "calls": {"recall": 1, "remember": 1}, "refused": {}}
+{"domain": "web", "recording": "49886eee", "part": 1, "characters": 81352, "calls": {"remember": 1, "inspect": 4, "correct_memory": 1}, "refused": {"remember": 1, "inspect": 1}}
+{"domain": "web", "recording": "17c38707", "part": 1, "characters": 172549, "calls": {"remember": 1, "inspect": 1}, "refused": {}}
+{"domain": "web", "recording": "2cfe4dab", "part": 1, "characters": 438992, "calls": {"remember": 2, "inspect": 5, "correct_memory": 2}, "refused": {}}
+{"domain": "enterprise", "recording": "f224a4eb", "part": 1, "characters": 231737, "calls": {"remember": 2}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "1f2793bd", "part": 1, "characters": 19037, "calls": {"remember": 1}, "refused": {"remember": 2}}
+{"domain": "enterprise", "recording": "96131e7b", "part": 1, "characters": 468312, "calls": {"recall": 1, "remember": 3, "update_citations": 1}, "refused": {"remember": 2}}
+{"domain": "enterprise", "recording": "13083bae", "part": 1, "characters": 229442, "calls": {"remember": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "132da65a", "part": 1, "characters": 102704, "calls": {"remember": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "77502b3f", "part": 1, "characters": 18390, "calls": {"recall": 1, "remember": 1, "inspect": 1, "correct_memory": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "4b3a3363", "part": 1, "characters": 540397, "calls": {"remember": 2}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "4b3a3363", "part": 2, "characters": 78803, "calls": {"remember": 1, "inspect": 1, "correct_memory": 2}, "refused": {}}
+{"domain": "enterprise", "recording": "0ab99e0c", "part": 1, "characters": 514401, "calls": {"remember": 3}, "refused": {}}
+{"domain": "enterprise", "recording": "0ab99e0c", "part": 2, "characters": 129498, "calls": {"recall": 1, "remember": 2, "inspect": 3}, "refused": {"remember": 2, "inspect": 1}}
+{"domain": "enterprise", "recording": "1d03b25f", "part": 1, "characters": 21493, "calls": {"remember": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "9c420e86", "part": 1, "characters": 541887, "calls": {"remember": 4}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "9c420e86", "part": 2, "characters": 534578, "calls": {"remember": 1, "inspect": 1, "correct_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "9c420e86", "part": 3, "characters": 534853, "calls": {"remember": 4}, "refused": {}}
+{"domain": "enterprise", "recording": "9c420e86", "part": 4, "characters": 384887, "calls": {"recall": 1, "remember": 2, "inspect": 2}, "refused": {}}
+{"domain": "enterprise", "recording": "9c420e86", "part": 5, "characters": 20124, "calls": {"browse": 1, "recall": 5, "inspect": 3}, "refused": {}}
+{"domain": "enterprise", "recording": "2f191311", "part": 1, "characters": 509523, "calls": {"remember": 3, "inspect": 1}, "refused": {"remember": 3}}
+{"domain": "enterprise", "recording": "2f191311", "part": 2, "characters": 128408, "calls": {"recall": 1, "browse": 1, "remember": 1, "inspect": 3, "correct_memory": 1}, "refused": {"remember": 2}}
+{"domain": "enterprise", "recording": "2ae5ac35", "part": 1, "characters": 43115, "calls": {"remember": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "0b072635", "part": 1, "characters": 262829, "calls": {"remember": 3}, "refused": {}}
+{"domain": "enterprise", "recording": "4c9eaae0", "part": 1, "characters": 234238, "calls": {"remember": 1, "inspect": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "247282e9", "part": 1, "characters": 37299, "calls": {"remember": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "13c89395", "part": 1, "characters": 50609, "calls": {"remember": 1, "inspect": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "102263ff", "part": 1, "characters": 232499, "calls": {"remember": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "1046053f", "part": 1, "characters": 530552, "calls": {"remember": 3, "inspect": 1}, "refused": {"remember": 5, "inspect": 1}}
+{"domain": "enterprise", "recording": "1046053f", "part": 2, "characters": 535843, "calls": {"recall": 1, "browse": 13, "inspect": 5, "remember": 3, "correct_memory": 1}, "refused": {"remember": 2}}
+{"domain": "enterprise", "recording": "1046053f", "part": 3, "characters": 543535, "calls": {"recall": 4, "inspect": 1, "browse": 1, "annotate_memory": 3, "remember": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "1046053f", "part": 4, "characters": 384077, "calls": {"remember": 4, "inspect": 4, "correct_memory": 2}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "1046053f", "part": 5, "characters": 540165, "calls": {"recall": 1, "remember": 1, "inspect": 1}, "refused": {"remember": 1, "inspect": 1}}
+{"domain": "enterprise", "recording": "be7dbdb2", "part": 1, "characters": 281961, "calls": {"recall": 1, "browse": 5, "inspect": 7, "remember": 4, "correct_memory": 1}, "refused": {"remember": 4}}
+{"domain": "enterprise", "recording": "16143664", "part": 1, "characters": 538193, "calls": {"recall": 1, "remember": 1, "inspect": 2, "browse": 1}, "refused": {"remember": 2}}
+{"domain": "enterprise", "recording": "16143664", "part": 2, "characters": 536112, "calls": {"recall": 1, "inspect": 4, "update_citations": 1, "annotate_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "16143664", "part": 3, "characters": 512311, "calls": {"recall": 1, "inspect": 1, "correct_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "352226dd", "part": 1, "characters": 24488, "calls": {"remember": 1, "inspect": 2, "correct_memory": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "1dd9a032", "part": 1, "characters": 234154, "calls": {"remember": 2, "inspect": 4, "browse": 1, "correct_memory": 1}, "refused": {"remember": 2, "inspect": 1}}
+{"domain": "enterprise", "recording": "4919aae9", "part": 1, "characters": 547158, "calls": {"recall": 1, "inspect": 3, "remember": 2, "annotate_memory": 1}, "refused": {"remember": 5}}
+{"domain": "enterprise", "recording": "4919aae9", "part": 2, "characters": 547716, "calls": {"recall": 5, "inspect": 3, "remember": 3}, "refused": {"inspect": 2, "remember": 1}}
+{"domain": "enterprise", "recording": "4919aae9", "part": 3, "characters": 480255, "calls": {"recall": 3, "remember": 3, "inspect": 1, "correct_memory": 1}, "refused": {"remember": 2}}
+{"domain": "enterprise", "recording": "110d48d3", "part": 1, "characters": 530757, "calls": {"remember": 4, "inspect": 1}, "refused": {"remember": 4, "inspect": 1}}
+{"domain": "enterprise", "recording": "110d48d3", "part": 2, "characters": 541305, "calls": {"recall": 6, "inspect": 8, "remember": 1, "correct_memory": 1, "annotate_memory": 4, "browse": 2}, "refused": {"remember": 1, "annotate_memory": 1}}
+{"domain": "enterprise", "recording": "110d48d3", "part": 3, "characters": 338708, "calls": {"recall": 6, "inspect": 2, "remember": 2, "correct_memory": 1}, "refused": {"remember": 3}}
+{"domain": "enterprise", "recording": "911969c3", "part": 1, "characters": 542923, "calls": {"recall": 1, "remember": 4, "inspect": 2}, "refused": {}}
+{"domain": "enterprise", "recording": "911969c3", "part": 2, "characters": 272378, "calls": {"recall": 2, "inspect": 2}, "refused": {}}
+{"domain": "enterprise", "recording": "787ceaeb", "part": 1, "characters": 205683, "calls": {"remember": 3, "inspect": 1}, "refused": {"remember": 2}}
+{"domain": "enterprise", "recording": "c10b0c43", "part": 1, "characters": 488648, "calls": {"recall": 1, "remember": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "885de7d3", "part": 1, "characters": 20795, "calls": {"remember": 1, "inspect": 1, "correct_memory": 1}, "refused": {"remember": 1, "correct_memory": 1}}
+{"domain": "enterprise", "recording": "14825d3a", "part": 1, "characters": 63269, "calls": {"remember": 1}, "refused": {"remember": 2}}
+{"domain": "enterprise", "recording": "52836f8d", "part": 1, "characters": 360419, "calls": {"remember": 2}, "refused": {}}
+{"domain": "enterprise", "recording": "91870469", "part": 1, "characters": 540129, "calls": {"remember": 3, "inspect": 1}, "refused": {"remember": 2}}
+{"domain": "enterprise", "recording": "91870469", "part": 2, "characters": 96264, "calls": {"recall": 4, "inspect": 3, "browse": 2, "remember": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "3c588c61", "part": 1, "characters": 534489, "calls": {"remember": 3}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "3c588c61", "part": 2, "characters": 519823, "calls": {"recall": 1, "remember": 4}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "3c588c61", "part": 3, "characters": 126297, "calls": {"remember": 3}, "refused": {"remember": 4}}
+{"domain": "enterprise", "recording": "18deaf75", "part": 1, "characters": 529214, "calls": {"remember": 3}, "refused": {}}
+{"domain": "enterprise", "recording": "18deaf75", "part": 2, "characters": 542317, "calls": {"recall": 2, "inspect": 2}, "refused": {}}
+{"domain": "enterprise", "recording": "18deaf75", "part": 3, "characters": 210480, "calls": {"remember": 1, "inspect": 1, "correct_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "054c4ed2", "part": 1, "characters": 191699, "calls": {"recall": 7, "browse": 1, "remember": 1}, "refused": {"remember": 2}}
+{"domain": "enterprise", "recording": "1485f2f8", "part": 1, "characters": 514938, "calls": {"remember": 5, "inspect": 8, "correct_memory": 2, "update_citations": 1}, "refused": {"remember": 2}}
+{"domain": "enterprise", "recording": "1485f2f8", "part": 2, "characters": 514497, "calls": {"remember": 3, "correct_memory": 2, "inspect": 3}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "1485f2f8", "part": 3, "characters": 510911, "calls": {"recall": 2, "inspect": 2, "remember": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "1485f2f8", "part": 4, "characters": 448275, "calls": {"recall": 2, "remember": 1, "inspect": 1, "browse": 2}, "refused": {"remember": 1, "inspect": 1, "browse": 1}}
+{"domain": "enterprise", "recording": "1485f2f8", "part": 5, "characters": 219351, "calls": {"recall": 3, "inspect": 2, "browse": 3, "remember": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "6a84271c", "part": 1, "characters": 516440, "calls": {"remember": 3, "inspect": 2, "correct_memory": 1}, "refused": {"remember": 2}}
+{"domain": "enterprise", "recording": "6a84271c", "part": 2, "characters": 486920, "calls": {"remember": 1, "inspect": 2, "correct_memory": 1, "annotate_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "42b931a1", "part": 1, "characters": 546761, "calls": {"recall": 1, "inspect": 5, "browse": 1, "remember": 3, "correct_memory": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "42b931a1", "part": 2, "characters": 303076, "calls": {"recall": 2, "inspect": 1, "annotate_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "6dedfb73", "part": 1, "characters": 534211, "calls": {"remember": 3, "inspect": 4, "annotate_memory": 1}, "refused": {"remember": 5}}
+{"domain": "enterprise", "recording": "6dedfb73", "part": 2, "characters": 509097, "calls": {"remember": 1, "inspect": 2, "correct_memory": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "6dedfb73", "part": 3, "characters": 547464, "calls": {"recall": 2, "inspect": 1, "annotate_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "6dedfb73", "part": 4, "characters": 288060, "calls": {"browse": 22, "remember": 1, "inspect": 3, "correct_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "36041ba0", "part": 1, "characters": 529772, "calls": {"remember": 3, "inspect": 1}, "refused": {"remember": 6, "inspect": 1}}
+{"domain": "enterprise", "recording": "36041ba0", "part": 2, "characters": 504245, "calls": {"remember": 2, "inspect": 4, "correct_memory": 2}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "36041ba0", "part": 3, "characters": 512701, "calls": {"recall": 2, "inspect": 2}, "refused": {}}
+{"domain": "enterprise", "recording": "36041ba0", "part": 4, "characters": 420575, "calls": {"recall": 2, "inspect": 3, "annotate_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "36041ba0", "part": 5, "characters": 263267, "calls": {"recall": 1, "inspect": 2, "annotate_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "afc7df70", "part": 1, "characters": 501618, "calls": {"remember": 3, "inspect": 2}, "refused": {"remember": 4}}
+{"domain": "enterprise", "recording": "afc7df70", "part": 2, "characters": 541605, "calls": {"recall": 7, "remember": 4, "inspect": 8, "browse": 2, "correct_memory": 2, "update_citations": 1}, "refused": {"remember": 10}}
+{"domain": "enterprise", "recording": "afc7df70", "part": 3, "characters": 11944, "calls": {"recall": 1, "remember": 1, "inspect": 3, "correct_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "bd6eb5c4", "part": 1, "characters": 533072, "calls": {"remember": 2, "inspect": 4}, "refused": {"remember": 3, "inspect": 1}}
+{"domain": "enterprise", "recording": "bd6eb5c4", "part": 2, "characters": 526694, "calls": {"recall": 2, "remember": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "bd6eb5c4", "part": 3, "characters": 520381, "calls": {"recall": 1, "inspect": 7, "remember": 1, "browse": 12, "annotate_memory": 1}, "refused": {"remember": 2}}
+{"domain": "enterprise", "recording": "bd6eb5c4", "part": 4, "characters": 419491, "calls": {"recall": 2, "inspect": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "bd6eb5c4", "part": 5, "characters": 249738, "calls": {"recall": 1, "inspect": 2, "update_citations": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "5c4a3809", "part": 1, "characters": 523052, "calls": {"remember": 5, "inspect": 5, "correct_memory": 4}, "refused": {"correct_memory": 2}}
+{"domain": "enterprise", "recording": "5c4a3809", "part": 2, "characters": 325083, "calls": {"browse": 4, "health": 1, "remember": 1, "inspect": 6, "correct_memory": 2, "annotate_memory": 2}, "refused": {"remember": 2, "correct_memory": 2}}
+{"domain": "enterprise", "recording": "25a8b10b", "part": 1, "characters": 530055, "calls": {"recall": 3, "inspect": 4, "browse": 5, "remember": 3}, "refused": {"inspect": 2, "remember": 1}}
+{"domain": "enterprise", "recording": "25a8b10b", "part": 2, "characters": 544932, "calls": {"remember": 3, "inspect": 5, "correct_memory": 2}, "refused": {"remember": 4}}
+{"domain": "enterprise", "recording": "25a8b10b", "part": 3, "characters": 546591, "calls": {"remember": 1, "inspect": 1, "correct_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "25a8b10b", "part": 4, "characters": 116919, "calls": {"recall": 1, "browse": 9, "inspect": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "e012183c", "part": 1, "characters": 517653, "calls": {"remember": 3, "inspect": 7, "correct_memory": 1}, "refused": {"remember": 3, "inspect": 1}}
+{"domain": "enterprise", "recording": "e012183c", "part": 2, "characters": 527278, "calls": {"recall": 1, "inspect": 1, "correct_memory": 1, "remember": 1}, "refused": {"correct_memory": 2}}
+{"domain": "enterprise", "recording": "e012183c", "part": 3, "characters": 531568, "calls": {"remember": 1, "inspect": 3, "correct_memory": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "e012183c", "part": 4, "characters": 318997, "calls": {"remember": 2, "inspect": 3, "correct_memory": 2}, "refused": {}}
+{"domain": "enterprise", "recording": "55f7abe9", "part": 1, "characters": 58580, "calls": {"recall": 1, "remember": 2}, "refused": {}}
+{"domain": "enterprise", "recording": "1a755059", "part": 1, "characters": 545237, "calls": {"remember": 4, "inspect": 4, "correct_memory": 1, "annotate_memory": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "1a755059", "part": 2, "characters": 319812, "calls": {"recall": 1, "inspect": 1, "remember": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "2083b6e5", "part": 1, "characters": 131165, "calls": {"recall": 1, "inspect": 12, "remember": 2}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "658d12db", "part": 1, "characters": 542169, "calls": {"remember": 3, "inspect": 3, "correct_memory": 3, "update_citations": 1}, "refused": {"remember": 3}}
+{"domain": "enterprise", "recording": "658d12db", "part": 2, "characters": 502842, "calls": {"remember": 2, "inspect": 2, "correct_memory": 2}, "refused": {"remember": 1, "inspect": 3}}
+{"domain": "enterprise", "recording": "658d12db", "part": 3, "characters": 548288, "calls": {"recall": 1, "inspect": 2, "annotate_memory": 2}, "refused": {}}
+{"domain": "enterprise", "recording": "658d12db", "part": 4, "characters": 399453, "calls": {"recall": 1, "inspect": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "658d12db", "part": 5, "characters": 343131, "calls": {"recall": 1, "browse": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "4c36a575", "part": 1, "characters": 544684, "calls": {"recall": 3, "remember": 4, "inspect": 3, "correct_memory": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "4c36a575", "part": 2, "characters": 545664, "calls": {"recall": 1, "browse": 4, "remember": 3, "inspect": 2, "correct_memory": 1}, "refused": {"remember": 3, "inspect": 1, "browse": 1}}
+{"domain": "enterprise", "recording": "4c36a575", "part": 3, "characters": 346340, "calls": {"remember": 3, "inspect": 2, "browse": 6}, "refused": {"remember": 3}}
+{"domain": "enterprise", "recording": "785aa5fe", "part": 1, "characters": 36940, "calls": {"remember": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "28151f9c", "part": 1, "characters": 279433, "calls": {"remember": 2}, "refused": {}}
+{"domain": "enterprise", "recording": "b1ba591c", "part": 1, "characters": 412741, "calls": {"remember": 4}, "refused": {}}
+{"domain": "enterprise", "recording": "12c22166", "part": 1, "characters": 67167, "calls": {"remember": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "e9f683bd", "part": 1, "characters": 330043, "calls": {"recall": 1, "remember": 3, "inspect": 1, "browse": 4}, "refused": {}}
+{"domain": "enterprise", "recording": "fc0e8ec3", "part": 1, "characters": 516231, "calls": {"remember": 3, "inspect": 5, "browse": 2, "recall": 5, "correct_memory": 1}, "refused": {"remember": 4}}
+{"domain": "enterprise", "recording": "fc0e8ec3", "part": 2, "characters": 128777, "calls": {"recall": 3, "browse": 3, "inspect": 5, "update_citations": 1, "annotate_memory": 1, "correct_memory": 1, "remember": 1}, "refused": {"inspect": 1}}
+{"domain": "enterprise", "recording": "dc083cd0", "part": 1, "characters": 510777, "calls": {"remember": 2, "inspect": 3, "correct_memory": 2}, "refused": {"remember": 5}}
+{"domain": "enterprise", "recording": "dc083cd0", "part": 2, "characters": 504835, "calls": {"recall": 2, "browse": 1, "inspect": 1, "remember": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "dc083cd0", "part": 3, "characters": 549710, "calls": {"recall": 1, "inspect": 2}, "refused": {}}
+{"domain": "enterprise", "recording": "22743fb5", "part": 1, "characters": 29250, "calls": {"recall": 1, "remember": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "1c29cf20", "part": 1, "characters": 471915, "calls": {"remember": 2, "inspect": 3, "correct_memory": 3}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "4db02b16", "part": 1, "characters": 546508, "calls": {"recall": 4, "inspect": 2, "remember": 3, "browse": 4}, "refused": {"remember": 4}}
+{"domain": "enterprise", "recording": "4db02b16", "part": 2, "characters": 450177, "calls": {"remember": 1, "inspect": 2, "correct_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "096432bf", "part": 1, "characters": 509178, "calls": {"recall": 1, "annotate_memory": 1, "remember": 1, "inspect": 4, "correct_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "096432bf", "part": 2, "characters": 348778, "calls": {"recall": 5, "inspect": 4, "annotate_memory": 2, "remember": 2}, "refused": {"remember": 3}}
+{"domain": "enterprise", "recording": "e72dc073", "part": 1, "characters": 534685, "calls": {"remember": 3}, "refused": {"remember": 3}}
+{"domain": "enterprise", "recording": "e72dc073", "part": 2, "characters": 535603, "calls": {"remember": 4, "inspect": 7, "correct_memory": 3}, "refused": {"remember": 3}}
+{"domain": "enterprise", "recording": "e72dc073", "part": 3, "characters": 357703, "calls": {"browse": 11, "recall": 1, "inspect": 6, "remember": 2, "correct_memory": 1, "annotate_memory": 1, "recent_context": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "013696c4", "part": 1, "characters": 542981, "calls": {"remember": 2, "inspect": 3, "update_citations": 1}, "refused": {"remember": 3}}
+{"domain": "enterprise", "recording": "013696c4", "part": 2, "characters": 84003, "calls": {"recall": 1, "inspect": 1, "correct_memory": 1, "remember": 1}, "refused": {"correct_memory": 1}}
+{"domain": "enterprise", "recording": "454485ca", "part": 1, "characters": 540133, "calls": {"remember": 2, "inspect": 2, "annotate_memory": 3, "update_citations": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "454485ca", "part": 2, "characters": 539217, "calls": {"recall": 2, "inspect": 4, "browse": 7, "correct_memory": 2, "annotate_memory": 1, "remember": 2}, "refused": {}}
+{"domain": "enterprise", "recording": "454485ca", "part": 3, "characters": 498950, "calls": {"browse": 2, "recall": 2, "inspect": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "435237ce", "part": 1, "characters": 534354, "calls": {"recall": 6, "inspect": 9, "remember": 3, "correct_memory": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "435237ce", "part": 2, "characters": 548267, "calls": {"recall": 3, "inspect": 5, "browse": 3, "remember": 1, "annotate_memory": 1}, "refused": {"remember": 2}}
+{"domain": "enterprise", "recording": "435237ce", "part": 3, "characters": 419276, "calls": {"recall": 3, "inspect": 2, "browse": 3, "remember": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "afa62eac", "part": 1, "characters": 526240, "calls": {"remember": 1, "inspect": 3, "correct_memory": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "afa62eac", "part": 2, "characters": 548333, "calls": {"recall": 2, "inspect": 2, "remember": 3, "annotate_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "afa62eac", "part": 3, "characters": 523317, "calls": {"remember": 3, "inspect": 5, "correct_memory": 2, "annotate_memory": 1}, "refused": {"remember": 2}}
+{"domain": "enterprise", "recording": "afa62eac", "part": 4, "characters": 398687, "calls": {"remember": 2, "inspect": 5, "correct_memory": 2, "recall": 3, "annotate_memory": 1}, "refused": {"correct_memory": 1}}
+{"domain": "enterprise", "recording": "afa62eac", "part": 5, "characters": 530550, "calls": {"recall": 1, "inspect": 5, "correct_memory": 2, "remember": 2, "annotate_memory": 2}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "afa62eac", "part": 6, "characters": 38730, "calls": {"recall": 7, "inspect": 1, "remember": 1, "browse": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "8362568d", "part": 1, "characters": 145687, "calls": {"remember": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "2621b470", "part": 1, "characters": 59355, "calls": {"remember": 1, "inspect": 2, "correct_memory": 1}, "refused": {"remember": 2}}
+{"domain": "enterprise", "recording": "2010814f", "part": 1, "characters": 525978, "calls": {"recall": 3, "browse": 6, "inspect": 1, "remember": 2}, "refused": {"browse": 1, "remember": 1}}
+{"domain": "enterprise", "recording": "2010814f", "part": 2, "characters": 312479, "calls": {"recall": 5, "inspect": 4, "browse": 4, "remember": 2}, "refused": {"browse": 1}}
+{"domain": "enterprise", "recording": "140c90d8", "part": 1, "characters": 149311, "calls": {"recall": 1, "remember": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "8b74ffaa", "part": 1, "characters": 464409, "calls": {"remember": 3, "inspect": 6, "annotate_memory": 2, "correct_memory": 1}, "refused": {"remember": 3, "inspect": 1, "correct_memory": 2}}
+{"domain": "enterprise", "recording": "fa42acc1", "part": 1, "characters": 545355, "calls": {"remember": 4, "inspect": 7, "correct_memory": 3, "update_citations": 1}, "refused": {"remember": 1, "inspect": 6}}
+{"domain": "enterprise", "recording": "fa42acc1", "part": 2, "characters": 502284, "calls": {"recall": 1, "inspect": 1, "annotate_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "fa42acc1", "part": 3, "characters": 504081, "calls": {"recall": 1, "inspect": 1, "annotate_memory": 2}, "refused": {}}
+{"domain": "enterprise", "recording": "fa42acc1", "part": 4, "characters": 432577, "calls": {"recall": 1, "inspect": 3, "annotate_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "fa42acc1", "part": 5, "characters": 511611, "calls": {"recall": 2, "inspect": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "fa42acc1", "part": 6, "characters": 373359, "calls": {"browse": 4, "recall": 1, "remember": 1, "inspect": 3, "correct_memory": 1, "annotate_memory": 1, "update_citations": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "683720a4", "part": 1, "characters": 531281, "calls": {"remember": 3, "inspect": 2, "correct_memory": 2}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "683720a4", "part": 2, "characters": 545347, "calls": {"remember": 1, "inspect": 10, "browse": 1, "recall": 6, "correct_memory": 1}, "refused": {"remember": 2, "inspect": 1}}
+{"domain": "enterprise", "recording": "683720a4", "part": 3, "characters": 538143, "calls": {"remember": 3, "inspect": 3, "correct_memory": 3}, "refused": {}}
+{"domain": "enterprise", "recording": "683720a4", "part": 4, "characters": 220242, "calls": {"remember": 1, "inspect": 3, "correct_memory": 1}, "refused": {"remember": 1, "correct_memory": 1}}
+{"domain": "enterprise", "recording": "3fafa5c3", "part": 1, "characters": 544358, "calls": {"remember": 5, "inspect": 6, "annotate_memory": 1, "correct_memory": 3}, "refused": {}}
+{"domain": "enterprise", "recording": "3fafa5c3", "part": 2, "characters": 548209, "calls": {"recall": 1, "inspect": 3, "remember": 1, "correct_memory": 1}, "refused": {"correct_memory": 1}}
+{"domain": "enterprise", "recording": "3fafa5c3", "part": 3, "characters": 548969, "calls": {"recall": 3, "inspect": 2, "remember": 1, "correct_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "3fafa5c3", "part": 4, "characters": 107673, "calls": {"remember": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "933a1321", "part": 1, "characters": 547875, "calls": {"remember": 3, "inspect": 9, "browse": 2, "recall": 5, "correct_memory": 2}, "refused": {"remember": 6, "inspect": 1, "recall": 1}}
+{"domain": "enterprise", "recording": "933a1321", "part": 2, "characters": 543199, "calls": {"recall": 1, "remember": 2, "browse": 3, "inspect": 4, "correct_memory": 1, "update_citations": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "89cf6e06", "part": 1, "characters": 20203, "calls": {"remember": 1, "inspect": 1, "correct_memory": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "2ebe08f4", "part": 1, "characters": 548438, "calls": {"recall": 3, "remember": 5, "inspect": 2}, "refused": {"remember": 3, "inspect": 1}}
+{"domain": "enterprise", "recording": "2ebe08f4", "part": 2, "characters": 541638, "calls": {"recall": 4, "inspect": 3, "remember": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "2ebe08f4", "part": 3, "characters": 499650, "calls": {"remember": 2, "inspect": 3, "correct_memory": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "16eb5333", "part": 1, "characters": 323867, "calls": {"recall": 1, "inspect": 2, "remember": 2}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "6cd3cdc4", "part": 1, "characters": 224224, "calls": {"recall": 1, "remember": 2}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "276f9dff", "part": 1, "characters": 163177, "calls": {"remember": 1, "inspect": 4, "recall": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "02dad10c", "part": 1, "characters": 536939, "calls": {"remember": 3}, "refused": {"remember": 2}}
+{"domain": "enterprise", "recording": "02dad10c", "part": 2, "characters": 537270, "calls": {"recall": 2, "inspect": 3, "remember": 3, "browse": 2, "correct_memory": 2}, "refused": {"remember": 2}}
+{"domain": "enterprise", "recording": "02dad10c", "part": 3, "characters": 538631, "calls": {"recall": 2, "remember": 2, "inspect": 6, "correct_memory": 2}, "refused": {}}
+{"domain": "enterprise", "recording": "02dad10c", "part": 4, "characters": 379026, "calls": {"recall": 1, "inspect": 2, "browse": 2, "remember": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "02dad10c", "part": 5, "characters": 16005, "calls": {"recall": 2, "inspect": 2}, "refused": {}}
+{"domain": "enterprise", "recording": "6c4a4684", "part": 1, "characters": 36850, "calls": {"recall": 1, "remember": 1, "inspect": 4, "browse": 1, "correct_memory": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "6022defe", "part": 1, "characters": 545636, "calls": {"remember": 4}, "refused": {}}
+{"domain": "enterprise", "recording": "6022defe", "part": 2, "characters": 465568, "calls": {"remember": 2, "inspect": 3, "correct_memory": 1, "annotate_memory": 1}, "refused": {"remember": 2, "correct_memory": 1}}
+{"domain": "enterprise", "recording": "49f98e9e", "part": 1, "characters": 478471, "calls": {"remember": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "38b757f1", "part": 1, "characters": 524950, "calls": {"remember": 3, "inspect": 4, "correct_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "38b757f1", "part": 2, "characters": 528362, "calls": {"recall": 1, "inspect": 1, "remember": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "38b757f1", "part": 3, "characters": 509113, "calls": {"recall": 1, "inspect": 1, "annotate_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "38b757f1", "part": 4, "characters": 318859, "calls": {"remember": 3, "inspect": 6, "correct_memory": 3}, "refused": {"correct_memory": 2}}
+{"domain": "enterprise", "recording": "f2bbf553", "part": 1, "characters": 283388, "calls": {"remember": 2, "inspect": 2, "browse": 1, "correct_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "11c0fff6", "part": 1, "characters": 542281, "calls": {"remember": 3, "inspect": 3, "correct_memory": 3, "update_citations": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "11c0fff6", "part": 2, "characters": 200870, "calls": {"remember": 1, "inspect": 3, "correct_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "cfd9c5e9", "part": 1, "characters": 43508, "calls": {"remember": 1, "inspect": 3, "browse": 1}, "refused": {"remember": 2, "inspect": 2, "browse": 1}}
+{"domain": "enterprise", "recording": "0c80a9e1", "part": 1, "characters": 301751, "calls": {"remember": 2, "inspect": 7, "correct_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "1d56a4d6", "part": 1, "characters": 542600, "calls": {"remember": 2, "inspect": 1, "annotate_memory": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "1d56a4d6", "part": 2, "characters": 537552, "calls": {"remember": 1, "inspect": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "1d56a4d6", "part": 3, "characters": 294655, "calls": {"recall": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "170f5570", "part": 1, "characters": 332947, "calls": {"recall": 1, "inspect": 2, "annotate_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "12457787", "part": 1, "characters": 545278, "calls": {"remember": 5, "inspect": 2}, "refused": {"remember": 7}}
+{"domain": "enterprise", "recording": "12457787", "part": 2, "characters": 317447, "calls": {"recall": 1, "remember": 3, "inspect": 3, "correct_memory": 1}, "refused": {"remember": 2}}
+{"domain": "enterprise", "recording": "45a55aa7", "part": 1, "characters": 508396, "calls": {"recall": 2, "inspect": 3, "remember": 2}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "45a55aa7", "part": 2, "characters": 524682, "calls": {"recall": 1, "remember": 1, "inspect": 3, "update_citations": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "45a55aa7", "part": 3, "characters": 158749, "calls": {"recall": 1, "inspect": 1, "correct_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "ee081745", "part": 1, "characters": 357630, "calls": {"remember": 1, "inspect": 2, "correct_memory": 1}, "refused": {}}
+{"domain": "enterprise", "recording": "1d1cac57", "part": 1, "characters": 204037, "calls": {"remember": 4, "inspect": 3, "correct_memory": 3}, "refused": {"remember": 4, "inspect": 2}}
+{"domain": "enterprise", "recording": "857659bd", "part": 1, "characters": 525597, "calls": {"remember": 1, "inspect": 5, "correct_memory": 1, "recall": 4, "annotate_memory": 1}, "refused": {"remember": 5}}
+{"domain": "enterprise", "recording": "857659bd", "part": 2, "characters": 529933, "calls": {"recall": 1, "inspect": 4, "remember": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "857659bd", "part": 3, "characters": 545781, "calls": {"recall": 2, "inspect": 1, "browse": 1, "remember": 3}, "refused": {"remember": 5}}
+{"domain": "enterprise", "recording": "857659bd", "part": 4, "characters": 385227, "calls": {"recall": 1, "remember": 2, "inspect": 3, "browse": 3, "correct_memory": 1, "annotate_memory": 1, "update_citations": 2}, "refused": {"remember": 4, "annotate_memory": 1, "update_citations": 1}}
+{"domain": "enterprise", "recording": "857659bd", "part": 5, "characters": 246173, "calls": {"browse": 1, "recall": 4, "inspect": 1, "remember": 1}, "refused": {"browse": 1, "remember": 1}}
+{"domain": "enterprise", "recording": "f92c1020", "part": 1, "characters": 547030, "calls": {"recall": 3, "inspect": 6, "remember": 3}, "refused": {"remember": 4}}
+{"domain": "enterprise", "recording": "f92c1020", "part": 2, "characters": 481957, "calls": {"recall": 1, "inspect": 3, "remember": 1, "annotate_memory": 1, "browse": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "fd4c97b1", "part": 1, "characters": 421640, "calls": {"remember": 2, "inspect": 4, "correct_memory": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "433cea49", "part": 1, "characters": 50814, "calls": {"recall": 1, "remember": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "1cf3ac18", "part": 1, "characters": 527902, "calls": {"remember": 4, "inspect": 5, "correct_memory": 2, "annotate_memory": 2}, "refused": {"remember": 6}}
+{"domain": "enterprise", "recording": "1cf3ac18", "part": 2, "characters": 490620, "calls": {"recall": 1, "remember": 1, "annotate_memory": 1, "inspect": 3, "correct_memory": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "72e456ca", "part": 1, "characters": 518708, "calls": {"remember": 3, "inspect": 3, "correct_memory": 1}, "refused": {"remember": 1}}
+{"domain": "enterprise", "recording": "72e456ca", "part": 2, "characters": 549607, "calls": {"remember": 2, "inspect": 5, "correct_memory": 2}, "refused": {"remember": 4}}
+{"domain": "enterprise", "recording": "72e456ca", "part": 3, "characters": 481720, "calls": {"remember": 1, "inspect": 4, "correct_memory": 1}, "refused": {}}

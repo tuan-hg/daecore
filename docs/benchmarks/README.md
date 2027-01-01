@@ -13,6 +13,7 @@ leaves open.
 | Benchmark | What is tested | The question it answers | Compared with |
 |---|---|---|---|
 | [EnterpriseRAG-Bench](enterprise-rag-bench.md) | [Search on its own](#search-on-its-own) | Does one search find the right documents among half a million? | The benchmark's keyword and embedding searches |
+| [LongMemEval-V2](longmemeval-v2.md) | [An agent that searches](#an-agent-that-searches) | Can an agent find what another model needs in recordings of earlier work? | The benchmark's own agents and searches |
 | [DolphinBench](dolphinbench.md) | [An agent at work](#an-agent-at-work) | Can an agent get a task right when what it needs to know was said months or years ago? | Five other memory setups with the same agent and model |
 
 ## Search on its own
@@ -32,6 +33,24 @@ finding it among 511,962. A search over that many also shows what the work costs
 memory and disk space, so the page covers those as well.
 
 **[See the full EnterpriseRAG-Bench breakdown](enterprise-rag-bench.md)**
+
+## An agent that searches
+
+Here an agent looks for evidence with Daecore, and another model has to answer from that evidence
+alone. This lies between the other two kinds. The agent can ask again in other words, but it does no
+work of its own with what it finds.
+
+### LongMemEval-V2
+
+[LongMemEval-V2](https://github.com/xiaowu0162/LongMemEval-V2) asks 451 questions about recordings of
+agents that worked on websites, such as an online shop and a system for company IT.
+
+It is here because earlier work is what an agent most often needs to look up, and because it shows
+where Daecore can still improve. With Daecore, an agent was about as accurate as Codex in well under
+half the time, while the authors' newest agent did better than both. The page explains where points
+were lost, and why it made no difference here that the agent had saved notes beforehand.
+
+**[See the full LongMemEval-V2 breakdown](longmemeval-v2.md)**
 
 ## An agent at work
 
