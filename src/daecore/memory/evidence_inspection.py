@@ -17,7 +17,6 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from daecore.memory._correction_inspection import FROZEN_NOTE, dependents_shown, inspect_correction
 from daecore.memory._inspection_contract import (
     DisconnectedSourceReference,
     InvalidContinuation,
@@ -37,6 +36,7 @@ from daecore.memory._source_inspection import (
     inspect_corpus_occurrence,
     inspect_document,
 )
+from daecore.memory.correction import FROZEN_NOTE, dependents_shown, inspect_correction
 
 _EVENTS_PAGE_DEFAULT = 50
 _QUERY_OCCURRENCE_LIMIT = 50

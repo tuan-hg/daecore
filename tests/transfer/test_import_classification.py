@@ -5,8 +5,13 @@ import pytest
 
 from daecore.config import load_config
 from daecore.memory.canonical.retry_outcomes import MutationInvocation
-from daecore.memory.correction import CorrectionDependencyError, revert_correction
-from daecore.memory.correction_request import CorrectionRequest, NamedReplacement, apply_correction
+from daecore.memory.correction import (
+    CorrectionDependencyError,
+    CorrectionRequest,
+    NamedReplacement,
+    apply_correction,
+    revert_correction,
+)
 from daecore.memory.correction_state import review_retirement
 from daecore.memory.records.citations import CitationInput
 from daecore.memory.records.contracts import memory_id

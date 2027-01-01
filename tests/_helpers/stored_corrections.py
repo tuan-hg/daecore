@@ -254,8 +254,13 @@ def undone_then_described_memory_forgotten(store, shape, *, now):
     is left. ``reopened, a target kept``: it merged two memories into the reopened one, and the second keeps its
     entries. Returns the correction's id and its replacement.
     """
-    from daecore.memory.correction import merge_records, revert_correction, supersede_record
-    from daecore.memory.correction_request import CorrectionRequest, Replacement
+    from daecore.memory.correction import (
+        CorrectionRequest,
+        Replacement,
+        merge_records,
+        revert_correction,
+        supersede_record,
+    )
     from daecore.memory.records.citations import CitationInput
     from tests._helpers.memory_revisions import reviewed_revisions
 

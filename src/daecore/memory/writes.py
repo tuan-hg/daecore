@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from daecore.evidence_identity import EvidenceKind, parse_canonical, require_canonical_kind
 from daecore.memory.citation_resolution import cite_record
-from daecore.memory.correction_errors import CorrectionTargetChangedError
+from daecore.memory.correction import CorrectionTargetChangedError
 from daecore.memory.records.authorship import UNATTRIBUTED, MemoryAuthor, reaffirm_provenance
 from daecore.memory.records.citations import CitationError
 from daecore.memory.records.contracts import (
@@ -195,7 +195,7 @@ class MemoryWriter:
         if existing.is_current or retry_owned:
             return
         if existing.pending_winner_for is not None:
-            from daecore.memory.correction_errors import PendingCorrectionCollisionError
+            from daecore.memory.correction import PendingCorrectionCollisionError
 
             raise PendingCorrectionCollisionError(
                 f'memory content matches inactive revision {existing.id!r} '

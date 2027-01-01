@@ -83,7 +83,7 @@ class LiveSources:
                             yield from document_dependency_texts(document)
 
     def dependency_view(self):
-        from daecore.memory.correction_dependencies import source_view
+        from daecore.memory.correction import source_view
 
         return source_view(self.dependency_texts())
 

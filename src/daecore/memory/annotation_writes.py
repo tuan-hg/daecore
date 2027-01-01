@@ -10,8 +10,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
-from daecore.memory.correction import commit_under_lock
-from daecore.memory.correction_errors import CorrectionError
+from daecore.memory.correction import CorrectionError, commit_under_lock
 from daecore.memory.records.annotations import (
     AnnotationError,
     active_annotations,

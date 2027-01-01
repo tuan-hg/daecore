@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.cli.commands.retrieval.search import cmd_search
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import CorrectionRequest, Replacement
 from daecore.retrieval.contracts import RetrievalResponse
 from tests._helpers.memory_revisions import ABSENT_REVISION, reviewed_revisions
 from tests._helpers.memory_store import store_config

@@ -336,8 +336,7 @@ def plan_publication(config, *, home, state: ImportJob, master_key,
     decisions = decide(validator, matches, erasure, device=source.manifest.device_label, already_applied=replay)
     if erasure.exclusions.cancellations and (any(g.status != 'carried_whole' for g in decisions.groups)
                                              or _holds_undone_replacement(decisions, erasure.exclusions)):
-        from daecore.memory.correction import CorrectionDependencyError
-        from daecore.memory.correction_dependencies import CorrectionIsolationError
+        from daecore.memory.correction import CorrectionDependencyError, CorrectionIsolationError
 
         # Prove the complete incoming history before setting any overlapping group aside.
         try:
@@ -380,8 +379,7 @@ def _undo_conflict(exc: ValueError, device: str) -> TransferRefusal:
 @contextmanager
 def _converged_candidate(config, home, state, master_key, erasure, validator, *, sources=None):
     """Prove local exclusions on an unpublished copy, without changing this device's authority."""
-    from daecore.memory.correction import CorrectionDependencyError
-    from daecore.memory.correction_dependencies import dependency_scope
+    from daecore.memory.correction import CorrectionDependencyError, dependency_scope
     from daecore.memory.exclusion_recovery import converge_exclusions
     from daecore.memory.store import MemoryStore
     from daecore.operation_files.work_area import WorkArea

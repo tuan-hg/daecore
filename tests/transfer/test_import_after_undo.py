@@ -4,8 +4,12 @@ from contextlib import closing
 import pytest
 
 from daecore.config import load_config
-from daecore.memory.correction import revert_correction, supersede_record
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import (
+    CorrectionRequest,
+    Replacement,
+    revert_correction,
+    supersede_record,
+)
 from daecore.memory.records.citation_inputs import CitationInput
 from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
 from daecore.memory.store import MemoryStore

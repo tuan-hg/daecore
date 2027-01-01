@@ -7,8 +7,13 @@ from datetime import timedelta
 import pytest
 
 from daecore.config import load_config
-from daecore.memory.correction import CorrectionDependencyError, revert_correction, supersede_record
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import (
+    CorrectionDependencyError,
+    CorrectionRequest,
+    Replacement,
+    revert_correction,
+    supersede_record,
+)
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.store import MemoryStore

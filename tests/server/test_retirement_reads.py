@@ -4,8 +4,13 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore import read_vocabulary as vocabulary
-from daecore.memory.correction import merge_records, revert_correction, supersede_record
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import (
+    CorrectionRequest,
+    Replacement,
+    merge_records,
+    revert_correction,
+    supersede_record,
+)
 from daecore.memory.filter_request import compile_filters
 from daecore.memory.filtering import FilterError
 from daecore.server.reads.exact import Request, fetch_stats, read_exact_page

@@ -13,7 +13,7 @@ from daecore.memory._inspection_contract import (
     require_cursor_reference,
 )
 from daecore.memory.citation_upkeep import citation_facts
-from daecore.memory.correction_dates import first_recorded_at
+from daecore.memory.correction import first_recorded_at
 from daecore.memory.correction_state import retirement_review
 from daecore.memory.records.authorship import creation_attribution
 from daecore.memory.records.continuity_provenance import (

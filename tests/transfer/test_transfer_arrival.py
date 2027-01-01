@@ -12,7 +12,7 @@ from datetime import timedelta
 
 import pytest
 
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import CorrectionRequest, Replacement
 from daecore.time_utils import utc_now
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests.transfer._harness import DESTINATION_USER, SOURCE_USER, TransferHomes

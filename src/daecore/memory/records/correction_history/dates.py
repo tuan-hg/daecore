@@ -5,7 +5,7 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import datetime
 
-from daecore.memory.correction_errors import CorrectionDependencyError
+from daecore.memory.records.correction_history.errors import CorrectionDependencyError
 from daecore.memory.records.correction_history.operations import DateBasis
 from daecore.memory.records.schema import (
     MemoryRecord,

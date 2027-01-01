@@ -202,8 +202,7 @@ def test_recording_a_reply_never_holds_a_memory_it_cannot_read(store):
 
 @pytest.mark.parametrize('damage', ['connected retirement', 'counted history'])
 def test_recording_a_return_does_not_check_or_repair_connected_retirements(store, canonical_store_authority, damage):
-    from daecore.memory.correction import supersede_record
-    from daecore.memory.correction_request import CorrectionRequest, Replacement
+    from daecore.memory.correction import CorrectionRequest, Replacement, supersede_record
     from tests._helpers.memory_revisions import reviewed_revisions
 
     before = NOW - timedelta(days=1)
@@ -311,8 +310,7 @@ def test_only_the_current_wording_at_rank_one_to_ten_counts(store, rank, revisio
 
 
 def test_a_retired_memory_is_recorded_but_never_counts(store, canonical_store_authority):
-    from daecore.memory.correction import supersede_record
-    from daecore.memory.correction_request import CorrectionRequest
+    from daecore.memory.correction import CorrectionRequest, supersede_record
     from tests._helpers.memory_revisions import reviewed_revisions
 
     record = store.remember("retired guidance still shows in old replies", now=NOW - timedelta(days=2)).record

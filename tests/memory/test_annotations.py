@@ -6,8 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.annotation_writes import annotate_record, edit_annotation, withdraw_annotation
-from daecore.memory.correction import CorrectionError
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import CorrectionError, CorrectionRequest, Replacement
 from daecore.memory.records.annotations import (
     AnnotationError,
     active_annotations,

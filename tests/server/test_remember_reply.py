@@ -9,8 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.correction import supersede_record
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest, supersede_record
 from daecore.memory.records.contracts import memory_id
 from daecore.memory.store import MemoryStore
 from daecore.server.packets import NEIGHBOR_EXCERPT_BYTES, memory_neighbors

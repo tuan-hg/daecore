@@ -11,8 +11,12 @@ from daecore.documents.identity import document_id
 from daecore.memory import index_projection
 from daecore.memory.annotation_writes import annotate_record
 from daecore.memory.canonical.record_holds import PayloadFailure, create_hold, runtime_identity
-from daecore.memory.correction import merge_records, supersede_record
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import (
+    CorrectionRequest,
+    Replacement,
+    merge_records,
+    supersede_record,
+)
 from daecore.memory.records.citations import CitationInput
 from daecore.server.lifecycle import get_context
 from daecore.server.reads.links import reader_access, recall_support

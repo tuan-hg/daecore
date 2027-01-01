@@ -12,7 +12,7 @@ import pytest
 from pydantic import TypeAdapter
 
 import daecore.server.tools.health as server_tools_health
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest
 from daecore.retrieval.presentation import OPTIONAL_METADATA
 from daecore.server import packet_contracts
 from daecore.server.lifecycle import get_context as serving_context
@@ -544,6 +544,7 @@ def test_busy_correction_writes_return_retryable_packets(harness, monkeypatch, o
     from daecore.memory import annotation_writes, correction
     from daecore.memory.canonical.access_lock import StoreAccessBusyError
     from daecore.memory.canonical.errors import MemoryStoreLockTimeout
+    from daecore.memory.correction import transaction
 
     store = serving_context().memory_store()
     # A prior correction's publisher must not consume the outbox during this transaction check.
@@ -581,7 +582,7 @@ def test_busy_correction_writes_return_retryable_packets(harness, monkeypatch, o
         monkeypatch.setattr(store, 'remember', busy)
     else:
         owner, entry = {
-            'replace': (correction, 'supersede_record'), 'merge': (correction, 'merge_records'),
+            'replace': (transaction, 'supersede_record'), 'merge': (transaction, 'merge_records'),
             'annotate_memory': (annotation_writes, 'annotate_record'),
             'revert_correction': (correction, 'revert_correction'),
         }[operation]

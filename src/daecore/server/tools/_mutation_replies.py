@@ -3,8 +3,7 @@ preflight refusal, and the model declaration every mutation admits first."""
 from __future__ import annotations
 
 from daecore.memory.citation_resolution import CitationsRefused
-from daecore.memory.correction import CorrectionTargetChangedError
-from daecore.memory.correction_dependencies import CorrectionIsolationError
+from daecore.memory.correction import CorrectionIsolationError, CorrectionTargetChangedError
 from daecore.server.attribution import InvalidModelDeclaration, declared_model
 from daecore.server.packets import PendingToolResult, failure_text, write_outcome
 from daecore.server.reads.refused_citations import RefusedCitations

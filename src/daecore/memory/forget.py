@@ -426,7 +426,7 @@ def offer_outstanding_forgets(config, *, master_key: bytes, ask: Callable[[Forge
     """Collect all answers without a writer, then admit only those exact requests."""
     from daecore import exception_text
     from daecore.memory.canonical.access_lock import StoreAccessBusyError
-    from daecore.memory.correction_dependencies import CorrectionIsolationError
+    from daecore.memory.correction import CorrectionIsolationError
     from daecore.memory.store import (
         MemoryStore,
         MemoryStoreIntegrityError,
@@ -625,7 +625,7 @@ class _ApprovedSet(_Execution):
 
 def _reconcile(config, store: MemoryStore) -> None:
     """Apply every decision the ledger holds, so the store serves nothing that was forgotten or undone."""
-    from daecore.memory.correction_dependencies import CorrectionIsolationError
+    from daecore.memory.correction import CorrectionIsolationError
     from daecore.memory.publication import exclusive_publication
 
     if not file_probe.path_exists(erasure_ledger_path(_home(config))):
@@ -645,7 +645,7 @@ def _reconcile(config, store: MemoryStore) -> None:
 
 def _dependency_proof(config, store: MemoryStore):
     """What cancellations need to know about dependent work, or nothing when there are none."""
-    from daecore.memory.correction_dependencies import dependency_scope
+    from daecore.memory.correction import dependency_scope
 
     with _open_authority(config) as observer:
         has_cancellations = bool(observer.exclusions().cancellations)

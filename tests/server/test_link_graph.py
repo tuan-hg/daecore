@@ -13,8 +13,12 @@ from daecore.documents.outline import outline_document
 from daecore.memory import index_projection
 from daecore.memory.annotation_writes import annotate_record, edit_annotation
 from daecore.memory.consent import consent_state
-from daecore.memory.correction import merge_records, supersede_record
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import (
+    CorrectionRequest,
+    Replacement,
+    merge_records,
+    supersede_record,
+)
 from daecore.memory.mirrored_documents import publish_imported_files
 from daecore.memory.native_import import (
     discover_native_memory_sources,

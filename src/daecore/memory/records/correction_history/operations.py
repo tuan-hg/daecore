@@ -145,7 +145,7 @@ class Operation:
     # Targets forgotten since, which the description still counts.
     forgotten_targets: int | None
     # What referred to a reopened replacement before the correction, for its undo's dependency proof: the
-    # stored dependency-evidence entries, which ``correction_dependencies.decode_dependencies`` reads.
+    # stored dependency-evidence entries, which ``correction.dependencies.decode_dependencies`` reads.
     incoming_before: list | None
 
     def __post_init__(self) -> None:

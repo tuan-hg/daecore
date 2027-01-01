@@ -316,8 +316,7 @@ def test_retrieval_changes_cannot_bypass_projection_obligations(tmp_path) -> Non
 
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_successor_instance_changes_invalidate_query_and_link_views(store):
-    from daecore.memory.correction import supersede_record
-    from daecore.memory.correction_request import CorrectionRequest, Replacement
+    from daecore.memory.correction import CorrectionRequest, Replacement, supersede_record
     from daecore.memory.records.revisions import RepairedMemoryReview
     from tests._helpers.memory_revisions import reviewed_revisions
 

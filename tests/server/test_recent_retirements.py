@@ -4,8 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory.correction import revert_correction, supersede_record
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest, revert_correction, supersede_record
 from daecore.memory.store import MemoryStore
 from daecore.server.packets import activity_packet, reply_body
 from daecore.server.reads.recent_context import ACTIVITY_LIMIT, recent_context_snapshot

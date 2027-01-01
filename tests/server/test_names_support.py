@@ -323,8 +323,7 @@ def test_exact_names_continue_without_duplicates_and_expire_with_a_later_check(s
 
 
 def test_a_names_cursor_goes_on_after_the_correction_history_finished_first(served):
-    from daecore.memory.correction import merge_records
-    from daecore.memory.correction_request import CorrectionRequest, Replacement
+    from daecore.memory.correction import CorrectionRequest, Replacement, merge_records
     from tests._helpers.memory_revisions import reviewed_revisions
 
     tools, _, store = served

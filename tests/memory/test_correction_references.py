@@ -13,11 +13,12 @@ from daecore.memory.canonical.correction.references import index_names, named_by
 from daecore.memory.canonical.correction.row_data import OperationRows, RouteEvidence, read_rows
 from daecore.memory.correction import (
     CorrectionDependencyError,
+    CorrectionRequest,
+    Replacement,
     merge_records,
     revert_correction,
     supersede_record,
 )
-from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.succession import SuccessionEndpoint

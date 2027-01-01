@@ -15,8 +15,7 @@ import pytest
 from daecore.documents.identity import document_id
 from daecore.documents.locators import locator_from_binding
 from daecore.documents.text import normalize_document_text
-from daecore.memory.correction import supersede_record
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest, supersede_record
 from daecore.memory.native_import import (
     discover_native_memory_sources,
     import_native_memory_sources,

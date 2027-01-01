@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest
 from daecore.memory.correction_state import current_memory_state, resolve_successor
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.records.succession import TERMINAL_SUCCESSION, SuccessionEndpoint

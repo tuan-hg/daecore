@@ -9,8 +9,7 @@ import pytest
 
 from daecore.documents.identity import document_id
 from daecore.documents.outline import outline_document
-from daecore.memory.correction import supersede_record
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import CorrectionRequest, Replacement, supersede_record
 from daecore.request_deadline import read_budget
 from daecore.server.reads.browse import browse_projection
 from daecore.server.reads.exact import (

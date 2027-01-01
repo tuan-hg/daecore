@@ -13,7 +13,7 @@ from daecore.cli.handlers import (
     _build_command_handlers,
 )
 from daecore.cli.parser.builder import build_parser  # noqa: E402
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest
 from tests._helpers.evidence_ids import corr_ref, mem_ref
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_store import store_config

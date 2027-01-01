@@ -9,8 +9,12 @@ import pytest
 
 from daecore.documents.identity import document_id, heading_id
 from daecore.documents.outline import outline_document
-from daecore.memory.correction import merge_records, supersede_record
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import (
+    CorrectionRequest,
+    Replacement,
+    merge_records,
+    supersede_record,
+)
 from daecore.memory.correction_state import review_retirement
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.remember import ReadoptionIntent

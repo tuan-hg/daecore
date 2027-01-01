@@ -6,8 +6,7 @@ from contextlib import closing, contextmanager
 import pytest
 
 from daecore.documents.identity import document_id
-from daecore.memory.correction import supersede_record
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import CorrectionRequest, Replacement, supersede_record
 from daecore.server.lifecycle import get_context
 from daecore.server.reads.links import link_snapshot, reader_access, recall_support
 from daecore.storage.index import connections

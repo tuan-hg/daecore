@@ -7,11 +7,12 @@ import pytest
 
 from daecore.memory.correction import (
     CorrectionError,
+    CorrectionRequest,
+    Replacement,
     merge_records,
     revert_correction,
     supersede_record,
 )
-from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.citation_history import CitationRevertConflict, reduce_citations
 from daecore.memory.records.citations import (

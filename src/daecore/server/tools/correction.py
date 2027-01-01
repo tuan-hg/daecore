@@ -13,8 +13,7 @@ from daecore.memory.canonical.errors import (
     MemoryStoreWriteError,
     MemoryWriteTimeError,
 )
-from daecore.memory.correction import CorrectionTargetChangedError
-from daecore.memory.correction_dependencies import CorrectionIsolationError
+from daecore.memory.correction import CorrectionIsolationError, CorrectionTargetChangedError
 
 # mcp is bound before tools is imported
 from daecore.server.lifecycle import get_context
@@ -130,11 +129,7 @@ def correct_memory(
 def _correction_shape_problem(operation, targets, new_content, replacement):
     """What this request's shape gets wrong, before anything is read: the number of targets, then their
     ids, then the reviewed tokens, then what takes over."""
-    from daecore.memory.correction_request import (
-        CorrectionRefused,
-        require_takeover,
-        require_target_count,
-    )
+    from daecore.memory.correction import CorrectionRefused, require_takeover, require_target_count
 
     try:
         require_target_count(operation, len(targets) if isinstance(targets, list) else 0)
@@ -176,14 +171,14 @@ def _revision_tokens_problem(targets, replacement) -> InvalidField | None:
 
 def _named(replacement):
     """The existing memory a request names to take over, as the memory layer takes it."""
-    from daecore.memory.correction_request import NamedReplacement
+    from daecore.memory.correction import NamedReplacement
 
     return None if replacement is None else NamedReplacement(replacement['id'], replacement['memory_revision'])
 
 
 def _admit_correction(packet, operation, targets, *, reason, model, citations, ctx):
     """The request this call makes, or its refusal, before the store is opened."""
-    from daecore.memory.correction_request import (
+    from daecore.memory.correction import (
         CorrectionRefused,
         CorrectionRequest,
         require_citable,
@@ -216,7 +211,7 @@ def _admit_correction(packet, operation, targets, *, reason, model, citations, c
 
 def _apply(packet, operation, targets, request, *, new_content, replacement) -> PendingToolResult:
     """Apply one correction through the memory layer and describe it in the tool's reply."""
-    from daecore.memory.correction_request import CorrectionRefused, apply_correction
+    from daecore.memory.correction import CorrectionRefused, apply_correction
     from daecore.memory.records.citations import CitationError
 
     store = get_context().memory_store()

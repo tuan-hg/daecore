@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import CorrectionRequest, Replacement
 from daecore.memory.evidence_inspection import (
     InspectionOptions,
     StaleEvidenceReference,

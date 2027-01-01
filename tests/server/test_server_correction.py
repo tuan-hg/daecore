@@ -14,7 +14,7 @@ import pytest
 import daecore.server.tools.annotation as server_tools_annotation
 import daecore.server.tools.correction as server_tools_correction
 import daecore.server.tools.recall as server_tools_recall
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest
 from daecore.memory.records.contracts import ANNOTATIONS_CAP
 from daecore.memory.records.coordinates import Origin
 from daecore.server.lifecycle import get_context as serving_context
@@ -188,9 +188,9 @@ class SupersedeValidationTests(_CorrectionToolCase):
 
     def test_a_retirement_with_citations_refuses_before_the_store_is_used(self, monkeypatch):
         """Argument refusals come first, so a store fault can never replace them."""
-        from daecore.memory import correction_request
+        from daecore.memory import correction
 
-        monkeypatch.setattr(correction_request, 'apply_correction',
+        monkeypatch.setattr(correction, 'apply_correction',
                             lambda *_args, **_kwargs: pytest.fail('the correction reached the store'))
         result = json.loads(_text(server_tools_correction.correct_memory(
             model='claude-test', operation='retire', correction_reason='x',
@@ -610,7 +610,7 @@ class RevertToolTests(_CorrectionToolCase):
         targets = [store.remember(text).record for text in ('The first old rule.', 'The second old rule.')]
         correction_ids = ['corr_' + 'a' * 16 + f'{number:048x}' for number in range(2)]
         for target, correction_id in zip(targets, correction_ids, strict=True):
-            with patch('daecore.memory.correction.new_correction_id', return_value=correction_id):
+            with patch('daecore.memory.correction.transaction.new_correction_id', return_value=correction_id):
                 result = json.loads(_text(server_tools_correction.correct_memory(
                     model='claude-test', operation='retire', correction_reason='Retire this rule.',
                     **correction_arguments(target.id),
@@ -1010,9 +1010,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         # A failure leaves neither a visible nor a hidden orphan behind.
         from unittest import mock
 
-        from daecore.memory.correction import (
-            CorrectionError,
-        )
+        from daecore.memory.correction import CorrectionError
         from daecore.memory.correction import supersede_record as real_supersede
         store = self._fresh_store()
         rec = store.remember('Port is 3001.').record
@@ -1022,7 +1020,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
                 raise CorrectionError('simulated concurrent retire of target')
             return real_supersede(store_, mid, request, **kwargs)
 
-        with mock.patch('daecore.memory.correction.supersede_record', _selective):
+        with mock.patch('daecore.memory.correction.transaction.supersede_record', _selective):
             result = _text(server_tools_correction.correct_memory(model='claude-test',
                 operation='replace', correction_reason='replace it',
                 new_content='Port is 3000.',
@@ -1050,7 +1048,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
                 raise CorrectionError('simulated crash before the flip')
             return real_supersede(store_, mid, request, **kwargs)
 
-        with mock.patch('daecore.memory.correction.supersede_record', _fail_on_target):
+        with mock.patch('daecore.memory.correction.transaction.supersede_record', _fail_on_target):
             r1 = _text(server_tools_correction.correct_memory(model='claude-test',
                 operation='replace', correction_reason='replace it',
                 new_content='Port is 3000.',
@@ -1096,7 +1094,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
                 raise CorrectionError('simulated concurrent retire of target')
             return real_supersede(store_, mid, request, **kwargs)
 
-        with mock.patch('daecore.memory.correction.supersede_record', _fail_on_target):
+        with mock.patch('daecore.memory.correction.transaction.supersede_record', _fail_on_target):
             result = _text(server_tools_correction.correct_memory(model='claude-test',
                 operation='replace', correction_reason='replace it',
                 **correction_arguments(target.id, 'Port is 3000.'),  # names `bystander`, which holds the wording
@@ -1175,7 +1173,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
                 raise OSError('disk full during commit')
             return real_supersede(store_, mid, request, **kwargs)
 
-        with mock.patch('daecore.memory.correction.supersede_record', _oserror_on_target):
+        with mock.patch('daecore.memory.correction.transaction.supersede_record', _oserror_on_target):
             result = _text(server_tools_correction.correct_memory(model='claude-test',
                 operation='replace', correction_reason='replace it',
                 new_content='Port is 3000.', **correction_arguments(target.id, 'Port is 3000.'),  # fresh mint → winner_created=True
@@ -1465,8 +1463,7 @@ class ReviewedStateOrderTests(_CorrectionToolCase):
         assert reply['error']['code'] == 'memory_changed', reply
 
     def test_a_stale_reopening_is_refused_before_the_dependency_proof(self, monkeypatch):
-        from daecore.memory import correction
-        from daecore.memory.correction import supersede_record
+        from daecore.memory.correction import supersede_record, transaction
 
         store = self._fresh_store()
         inactive = store.remember('The cache database is memcached.').record
@@ -1475,7 +1472,7 @@ class ReviewedStateOrderTests(_CorrectionToolCase):
         target = store.remember('The cache database is redis.').record
         arguments = correction_arguments(target.id, inactive.content)
         self._changed(target)
-        monkeypatch.setattr(correction, 'dependency_scope',
+        monkeypatch.setattr(transaction, 'dependency_scope',
                             lambda *_a, **_kw: pytest.fail('the dependency proof ran for a stale call'))
 
         reply = json.loads(_text(server_tools_correction.correct_memory(
@@ -1567,7 +1564,7 @@ class ReopenedWinnerTests(_CorrectionToolCase):
         def _fail_once(store_, target_ids, request, **kwargs):
             raise CorrectionError('simulated crash after the hidden mint')
 
-        with mock.patch('daecore.memory.correction.merge_records', _fail_once):
+        with mock.patch('daecore.memory.correction.transaction.merge_records', _fail_once):
             r1 = _text(server_tools_correction.correct_memory(model='claude-test',
                 operation='merge', new_content='Merged AB.',
                 correction_reason='merge',

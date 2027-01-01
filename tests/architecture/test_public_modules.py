@@ -222,8 +222,6 @@ PUBLIC_MODULES = {
         'daecore.memory.code_references.targets',
         'daecore.memory.consent',
         'daecore.memory.correction',
-        'daecore.memory.correction_dependencies',
-        'daecore.memory.correction_request',
         'daecore.memory.correction_state',
         'daecore.memory.publication',
         'daecore.memory.read_facts',
@@ -380,6 +378,7 @@ PUBLIC_MODULES = {
     }),
     'daecore.storage.database': frozenset({'daecore.storage.database'}),
     'daecore.server.reads.exact': frozenset({'daecore.server.reads.exact'}),
+    'daecore.memory.correction': frozenset({'daecore.memory.correction'}),
     'daecore.server.tool_calls': frozenset({'daecore.server.tool_calls'}),
 }
 # Package -> the internals its tests and the eval harness may also reach.
@@ -390,6 +389,9 @@ TEST_INTERNALS = {
         'daecore.memory.canonical.correction.row_data',
         'daecore.memory.canonical.correction.rows',
         'daecore.memory.canonical.correction.schema',
+        'daecore.memory.correction.dependencies',
+        'daecore.memory.correction.transaction',
+        'daecore.memory.correction.undo',
         'daecore.memory.records.correction_history.derivation',
         'daecore.memory.records.correction_history.operations',
         'daecore.memory.records.correction_history.recording',
@@ -412,6 +414,11 @@ TEST_INTERNALS = {
         'daecore.retrieval.ingest_governor',
         'daecore.retrieval.resource_budget',
         'daecore.retrieval.watch_specs',
+    }),
+    'daecore.memory.correction': frozenset({
+        'daecore.memory.correction.dependencies',
+        'daecore.memory.correction.transaction',
+        'daecore.memory.correction.undo',
     }),
     'daecore.server.tool_calls': frozenset({
         'daecore.server.tool_calls.arguments',

@@ -16,8 +16,7 @@ from daecore.documents.identity import document_id
 from daecore.documents.outline import outline_document
 from daecore.memory import index_projection
 from daecore.memory.annotation_writes import annotate_record
-from daecore.memory.correction import supersede_record
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest, supersede_record
 from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.memory.records.citations import CitationInput
 from daecore.memory.store import MemoryStore

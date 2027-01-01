@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import CorrectionRequest, Replacement
 from daecore.testing.crashpoints import CRASH_EXIT_CODE
 from tests.transfer._harness import DESTINATION_USER
 

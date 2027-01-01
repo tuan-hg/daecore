@@ -129,8 +129,12 @@ def test_more_notes_join_in_rounds_by_rank_until_the_reply_is_full():
 @pytest.mark.parametrize('state', ['single', 'reason-erased', 'partial-merge', 'whole-merge'])
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_erased_predecessors_do_not_break_recall_or_reappear_as_references(store, state):
-    from daecore.memory.correction import merge_records, supersede_record
-    from daecore.memory.correction_request import CorrectionRequest, Replacement
+    from daecore.memory.correction import (
+        CorrectionRequest,
+        Replacement,
+        merge_records,
+        supersede_record,
+    )
     from tests._helpers.memory_revisions import reviewed_revisions
 
     targets = [store.remember('The original rule.').record]

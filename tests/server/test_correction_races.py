@@ -4,8 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from daecore.memory.canonical.errors import MemoryStoreWriteError
-from daecore.memory.correction import supersede_record
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest, supersede_record
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
@@ -55,7 +54,7 @@ def test_a_competing_retirement_is_a_request_conflict(served, monkeypatch, merge
 
 
 def test_a_retirement_race_is_checked_again_under_the_correction_lock(served, monkeypatch):
-    from daecore.memory import correction
+    from daecore.memory.correction import transaction
 
     tools, _base, store = served
     target = store.remember('The policy before two retirements.').record
@@ -73,7 +72,7 @@ def test_a_retirement_race_is_checked_again_under_the_correction_lock(served, mo
         result = supersede_record(*args, **kwargs)
         pytest.fail(f'a second retirement should have refused after {first}: {result}')
 
-    monkeypatch.setattr(correction, 'supersede_record', retire_after_preflight)
+    monkeypatch.setattr(transaction, 'supersede_record', retire_after_preflight)
     reply = rendered(tools['correct_memory'](
         operation='retire', correction_reason='A slower retirement.', model=None,
         **correction_arguments(target.id, None),

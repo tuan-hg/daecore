@@ -7,8 +7,13 @@ import pytest
 
 from daecore.memory.canonical.erasure_ledger import ErasureAuthority
 from daecore.memory.canonical.errors import CancellationRecoveryPending
-from daecore.memory.correction import CorrectionDependencyError, revert_correction, supersede_record
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import (
+    CorrectionDependencyError,
+    CorrectionRequest,
+    Replacement,
+    revert_correction,
+    supersede_record,
+)
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.store import MemoryStore
 from tests._helpers.memory_revisions import reviewed_revisions
@@ -260,7 +265,7 @@ def test_repeated_reuse_cancellation_survives_forgetting_an_earlier_target(
     # Independent sealed undos replay in correction-ID order. Exercise both legal orders on the same history.
     digits = ('f', 'a') if later_undo_first else ('a', 'f')
     identities = iter('corr_' + digit * 64 for digit in digits)
-    monkeypatch.setattr('daecore.memory.correction.new_correction_id', lambda: next(identities))
+    monkeypatch.setattr('daecore.memory.correction.transaction.new_correction_id', lambda: next(identities))
     a = store.remember('The first former policy.', now=_AT).record
     b = store.remember('The independent policy.', author=MemoryAuthor(workspace_id='ws-original'), now=_AT).record
     c = store.remember('The second former policy.', now=_AT).record

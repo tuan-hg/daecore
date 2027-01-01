@@ -7,8 +7,12 @@ from daecore.memory.canonical.errors import MemoryStoreLockTimeout
 from daecore.memory.code_references import limits
 from daecore.memory.code_references.results import ABSENCE_SECONDS
 from daecore.memory.code_references.targets import target_key
-from daecore.memory.correction import revert_correction, supersede_record
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import (
+    CorrectionRequest,
+    Replacement,
+    revert_correction,
+    supersede_record,
+)
 from daecore.named_references import NamedReference
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.name_rounds import flags, name_view, publish_round

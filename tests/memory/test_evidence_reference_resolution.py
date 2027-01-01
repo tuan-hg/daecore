@@ -10,7 +10,7 @@ from daecore.evidence_identity import (
     abbreviate,
     derive,
 )
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest
 from daecore.memory.reference import resolve_evidence_reference
 from tests._helpers.evidence_ids import corp_ref, mem_ref
 from tests._helpers.memory_revisions import reviewed_revisions
@@ -122,7 +122,7 @@ def test_correction_prefixes_filter_holds_before_ambiguity_and_the_match_limit(s
     held = []
     for number, correction_id in enumerate(ids):
         target = store.remember(f'Correction prefix example {number}.').record
-        monkeypatch.setattr('daecore.memory.correction.new_correction_id', lambda value=correction_id: value)
+        monkeypatch.setattr('daecore.memory.correction.transaction.new_correction_id', lambda value=correction_id: value)
         supersede_record(store, target.id, CorrectionRequest(
             reason='The source changed.', expected_revisions=reviewed_revisions(store, target.id),
         ))

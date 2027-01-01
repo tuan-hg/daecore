@@ -6,8 +6,7 @@ import pytest
 
 from daecore.documents.identity import document_id, heading_id
 from daecore.documents.outline import outline_document
-from daecore.memory.correction import supersede_record
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest, supersede_record
 from daecore.memory.index_projection import project_record
 from daecore.memory.policy import consented_source_ids, indexed_memory_selection
 from daecore.memory.records.coordinates import Origin

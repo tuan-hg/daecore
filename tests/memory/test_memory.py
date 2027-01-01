@@ -7,7 +7,7 @@ from unittest import mock
 
 import pytest
 
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import MemoryEventType, memory_id
 from daecore.memory.store import MemoryStore, MemoryStoreLockTimeout

@@ -5,8 +5,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory.correction import merge_records, revert_correction, supersede_record
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import (
+    CorrectionRequest,
+    Replacement,
+    merge_records,
+    revert_correction,
+    supersede_record,
+)
 from daecore.memory.correction_state import review_retirement
 from daecore.memory.read_facts import MemoryRead
 from daecore.memory.records.authorship import MemoryAuthor
@@ -312,7 +317,7 @@ def test_legacy_link_survives_without_an_invented_correction_reason(store):
 
 
 def test_a_legacy_missing_winner_does_not_hide_its_surviving_route(store):
-    from daecore.memory.correction import new_correction_id
+    from daecore.memory.correction.transaction import new_correction_id
     from daecore.memory.read_facts import replacement_link
     from tests._helpers.records import make_created_event, make_old_retirement, make_record
 

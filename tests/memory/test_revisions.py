@@ -11,8 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.memory.annotation_writes import annotate_record, withdraw_annotation
-from daecore.memory.correction import revert_correction, supersede_record
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest, revert_correction, supersede_record
 from daecore.memory.records.revisions import (
     MemoryRevisionError,
     memory_revision,

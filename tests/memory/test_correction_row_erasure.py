@@ -9,8 +9,12 @@ from daecore.memory.canonical.correction.erasure import erase
 from daecore.memory.canonical.correction.references import index_names
 from daecore.memory.canonical.correction.row_data import carried_dates, read_rows
 from daecore.memory.canonical.reference_cleanup import ERASED_REFERENCE_TEXT
-from daecore.memory.correction import revert_correction, supersede_record
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import (
+    CorrectionRequest,
+    Replacement,
+    revert_correction,
+    supersede_record,
+)
 from daecore.memory.records.succession import SuccessionEndpoint
 from daecore.time_utils import format_time
 from tests._helpers.evidence_ids import corr_ref, evt_ref, mem_ref

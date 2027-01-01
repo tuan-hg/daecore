@@ -9,7 +9,7 @@ from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
 from daecore.memory.consent import (
     consent_state,
 )
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest
 from daecore.memory.native_import import (
     discover_native_memory_sources,
     import_native_memory_sources,

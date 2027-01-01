@@ -121,7 +121,7 @@ def history_events_for(records: list[MemoryRecord]) -> list:
     A fixture has no correction request to replay. It supplies the replacement's original creation time to
     distinguish a replacement created for the correction from one that was already present.
     """
-    from daecore.memory.correction import new_correction_id
+    from daecore.memory.correction.transaction import new_correction_id
 
     created_at_by_id = {record.id: record.created_at for record in records}
     events: list = [

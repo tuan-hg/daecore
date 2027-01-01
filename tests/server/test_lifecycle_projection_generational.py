@@ -97,8 +97,7 @@ def test_live_projection_adds_and_retires_records_in_the_serving_generation(serv
     wait_for_projection(store)
     assert projected_ids(base) == {record.id}
     # A retirement arrives with the decision that closes it, as every correction writes it.
-    from daecore.memory.correction import supersede_record
-    from daecore.memory.correction_request import CorrectionRequest
+    from daecore.memory.correction import CorrectionRequest, supersede_record
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
 

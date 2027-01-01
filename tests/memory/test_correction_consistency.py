@@ -5,8 +5,12 @@ from itertools import pairwise
 import pytest
 
 from daecore.memory.annotation_writes import annotate_record, withdraw_annotation
-from daecore.memory.correction import revert_correction, supersede_record
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import (
+    CorrectionRequest,
+    Replacement,
+    revert_correction,
+    supersede_record,
+)
 from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
 from daecore.memory.records.revisions import MemoryRevisionError
 from tests._helpers.memory_revisions import reviewed_revisions

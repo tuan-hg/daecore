@@ -19,7 +19,7 @@ from daecore.memory.canonical.reference_cleanup import (
     scrub_record_references,
 )
 from daecore.memory.canonical.reference_index import rebuild_reference_index
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest
 from daecore.memory.records.contracts import ALTERNATE_PHRASINGS_KEY
 from tests._helpers.annotations import make_annotation
 from tests._helpers.memory_revisions import reviewed_revisions

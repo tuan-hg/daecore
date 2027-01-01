@@ -5,8 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.annotation_writes import annotate_record, withdraw_annotation
-from daecore.memory.correction import revert_correction, supersede_record
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest, revert_correction, supersede_record
 from daecore.memory.records.citations import CitationInput
 from daecore.memory.records.schema import format_time
 from tests._helpers.memory_revisions import reviewed_revisions
@@ -159,7 +158,7 @@ def test_live_clock_is_sampled_after_waiting_for_the_writer_lock(store, monkeypa
     target = store.remember('Citation evidence.', now=EARLY).record
     clock = [EARLY]
     monkeypatch.setattr('daecore.memory.writes.utc_now', lambda: clock[0])
-    monkeypatch.setattr('daecore.memory.correction.utc_now', lambda: clock[0])
+    monkeypatch.setattr('daecore.memory.correction.transaction.utc_now', lambda: clock[0])
     monkeypatch.setattr('daecore.memory.citation_updates.utc_now', lambda: clock[0])
     locked = store._locked
 

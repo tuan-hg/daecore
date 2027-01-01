@@ -10,8 +10,7 @@ from daecore.documents.locators import locate_citation, locator_from_binding
 from daecore.documents.outline import outline_document
 from daecore.evidence_identity import EvidenceKind, parse_canonical
 from daecore.memory.canonical.reference_cleanup import scrub_event_fields, scrub_record_fields
-from daecore.memory.correction import supersede_record
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest, supersede_record
 from daecore.memory.records import citations
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.citation_changes import apply_citation_delta

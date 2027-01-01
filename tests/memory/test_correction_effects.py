@@ -3,8 +3,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory.correction import first_recorded_at, revert_correction, supersede_record
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import (
+    CorrectionRequest,
+    Replacement,
+    first_recorded_at,
+    revert_correction,
+    supersede_record,
+)
 from daecore.memory.records.authorship import MemoryAuthor
 from tests._helpers.memory_revisions import reviewed_revisions
 

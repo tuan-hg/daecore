@@ -12,8 +12,7 @@ import pytest
 from daecore.documents.identity import document_id
 from daecore.documents.outline import outline_document
 from daecore.memory import index_projection
-from daecore.memory.correction import supersede_record
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import CorrectionRequest, Replacement, supersede_record
 from daecore.memory.records.citations import (
     CitationInput,
 )

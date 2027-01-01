@@ -62,8 +62,7 @@ def test_memory_projects_between_document_and_memory_work_and_after_the_snapshot
 def test_late_withdrawal_cannot_return_at_cutover(tmp_path, monkeypatch, action):
     from datetime import timedelta
 
-    from daecore.memory.correction import supersede_record
-    from daecore.memory.correction_request import CorrectionRequest
+    from daecore.memory.correction import CorrectionRequest, supersede_record
     from daecore.memory.forget import execute_due_forgets, plan_forget, schedule_forget
     from daecore.testing import crashpoints
     from tests._helpers.memory_revisions import reviewed_revisions

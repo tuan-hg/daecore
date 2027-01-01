@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import CorrectionRequest, Replacement
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.continuity_provenance import (
     CONTINUITY_NATIVE_RECORDS_KEY,

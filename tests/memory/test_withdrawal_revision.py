@@ -8,8 +8,7 @@ import pytest
 
 from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreIntegrityError
 from daecore.memory.canonical.record_holds import PayloadFailure, create_hold, runtime_identity
-from daecore.memory.correction import supersede_record
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest, supersede_record
 from daecore.memory.store import MemoryStore
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_store import store_config

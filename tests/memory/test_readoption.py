@@ -9,11 +9,12 @@ from daecore.memory.annotation_writes import annotate_record, withdraw_annotatio
 from daecore.memory.canonical.errors import MemoryRetiredError
 from daecore.memory.correction import (
     CorrectionError,
+    CorrectionRequest,
     CurrentReplacementRequiredError,
+    Replacement,
     revert_correction,
     supersede_record,
 )
-from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.correction_state import review_retirement
 from daecore.memory.evidence_inspection import inspect_evidence
 from daecore.memory.records.citations import CitationInput
@@ -359,14 +360,14 @@ def test_retirement_token_survives_restart_but_not_a_new_store_publication(store
 
 
 def test_adoption_checks_the_review_again_at_commit_after_a_note_is_withdrawn(store, monkeypatch):
-    import daecore.memory.correction as correction
+    from daecore.memory.correction import transaction
 
     target = store.remember('A policy whose review can become stale.', now=NOW).record
     note = annotate_record(store, target.id, content='Written before the retirement.', now=NOW,
                            expected_revisions=reviewed_revisions(store, target.id))
     _retire(store, target)
     intent = _intent(store, target)
-    review = correction.review_retirement
+    review = transaction.review_retirement
 
     def changed_after_review(*args, **kwargs):
         result = review(*args, **kwargs)
@@ -374,7 +375,7 @@ def test_adoption_checks_the_review_again_at_commit_after_a_note_is_withdrawn(st
                             expected_revisions=reviewed_revisions(store, target.id))
         return result
 
-    monkeypatch.setattr(correction, 'review_retirement', changed_after_review)
+    monkeypatch.setattr(transaction, 'review_retirement', changed_after_review)
     with pytest.raises(MemoryRevisionError):
         store.remember(target.content, readopt=intent, now=NOW + timedelta(days=3))
     assert not store.get(target.id).is_current

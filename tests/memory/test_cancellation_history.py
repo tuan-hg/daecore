@@ -7,8 +7,13 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.action_preflight import MemoryActionIntent, prepare_memory_action
-from daecore.memory.correction import CorrectionError, revert_correction, supersede_record
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import (
+    CorrectionError,
+    CorrectionRequest,
+    Replacement,
+    revert_correction,
+    supersede_record,
+)
 from daecore.memory.evidence_inspection import inspect_evidence
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_history.contracts import CorrectionHistoryError

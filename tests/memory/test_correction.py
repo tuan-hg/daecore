@@ -8,11 +8,12 @@ import pytest
 from daecore.memory.annotation_writes import annotate_record
 from daecore.memory.correction import (
     CorrectionError,
+    CorrectionRequest,
+    Replacement,
     merge_records,
     revert_correction,
     supersede_record,
 )
-from daecore.memory.correction_request import CorrectionRequest, Replacement
 from daecore.memory.records.annotations import active_annotations
 from daecore.memory.records.authorship import MemoryAuthor, author_chain
 from daecore.memory.records.contracts import MemoryEventType
@@ -341,7 +342,7 @@ def test_the_unlocked_undo_check_never_holds_a_damaged_record(store):
     import json
 
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
-    from daecore.memory.correction import undo_dependents
+    from daecore.memory.correction.undo import undo_dependents
 
     target = _remember(store, 'Original claim.')
     winner = _hidden_winner(store, 'Corrected claim.', target.id)
@@ -983,11 +984,7 @@ def test_correction_refuses_an_unusable_replacement_without_retiring_targets(sto
 ], ids=['retire-with-text', 'replace-without-text', 'replace-two', 'merge-one', 'merge-without-text'])
 def test_the_shared_correction_refuses_what_its_operation_does_not_allow(store, operation, count, new_content):
     """Every caller gets each operation's rules, not only the callers that check them first."""
-    from daecore.memory.correction_request import (
-        CorrectionRefused,
-        CorrectionRequest,
-        apply_correction,
-    )
+    from daecore.memory.correction import CorrectionRefused, CorrectionRequest, apply_correction
 
     targets = [_remember(store, f'The cache holds {256 * (number + 1)} items.') for number in range(count)]
     references = [target.id for target in targets]
@@ -1010,7 +1007,7 @@ def test_the_shared_correction_refuses_what_its_operation_does_not_allow(store, 
 
 def test_each_write_gets_a_corpus_resolver_built_for_it():
     """A resolver holds one write's snapshot of its sources, so a second write must never reuse it."""
-    from daecore.memory.correction_request import CorrectionRequest
+    from daecore.memory.correction import CorrectionRequest
 
     built = []
 

@@ -16,8 +16,7 @@ from daecore.memory.code_references.support import (
     names_details,
 )
 from daecore.memory.code_references.targets import outside_every_root, root_parts, target_key
-from daecore.memory.correction import revert_correction, supersede_record
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest, revert_correction, supersede_record
 from daecore.named_references import NamedReference
 from daecore.workspace.filesystem import root_identity
 from daecore.workspace.registry import Registry, WorkspaceEntry

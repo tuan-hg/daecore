@@ -7,25 +7,6 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
-from daecore.memory.correction_blockers import (
-    HISTORY_INCOMPLETE,
-    HISTORY_UNREADABLE,
-    OWNERSHIP_LOST,
-    REPLACEMENT_UNAVAILABLE,
-    dependent_corrections,
-    retired_by,
-    retirement_route,
-)
-from daecore.memory.correction_dependencies import (
-    CorrectionIsolationError,
-    dependency_scope,
-    require_proof_budget,
-)
-from daecore.memory.correction_errors import (
-    CorrectionDependencyError,
-    CorrectionError,
-    SealedUndoConflict,
-)
 from daecore.memory.records import retirement
 from daecore.memory.records.authorship import (
     AUTHORS_KEY,
@@ -43,13 +24,29 @@ from daecore.memory.records.contracts import (
     MemoryEventType,
 )
 from daecore.memory.records.correction_history.contracts import WinnerDisposition
+from daecore.memory.records.correction_history.errors import (
+    CorrectionDependencyError,
+    CorrectionError,
+    SealedUndoConflict,
+)
 from daecore.memory.records.correction_history.recording import undo_entry
+from daecore.memory.records.correction_history.undo_blockers import (
+    HISTORY_INCOMPLETE,
+    HISTORY_UNREADABLE,
+    OWNERSHIP_LOST,
+    REPLACEMENT_UNAVAILABLE,
+    dependent_corrections,
+    retired_by,
+    retirement_route,
+)
 from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
     parse_time,
     utc_now,
 )
+
+from .dependencies import CorrectionIsolationError, dependency_scope, require_proof_budget
 
 
 def _uncite_winner(
@@ -258,7 +255,7 @@ def _recovery_is_settled(winner: _InverseWinner, targets, *, already_canceled: b
 
 def _prove_winner_isolated(store, decision, winner: _InverseWinner, targets, evidence: InverseEvidence) -> set:
     """What the winner still depends on, or the refusal when other work relies on it."""
-    from daecore.memory.correction_dependencies import prove_winner_isolation
+    from .dependencies import prove_winner_isolation
 
     try:
         return prove_winner_isolation(
@@ -434,9 +431,10 @@ def _seal_cancellation(store, correction_id, *, at, author, authority, retry_dig
     """Decide one cancellation in the writer's snapshot: the sealed decision and everything it writes."""
     from daecore.memory.canonical.erasure_ledger import ErasureTarget
     from daecore.memory.canonical.errors import MemoryWriteTimeError
-    from daecore.memory.correction_dependencies import decode_dependencies
     from daecore.memory.records.cancellation import Cancellation
     from daecore.memory.records.validation import validate_record
+
+    from .dependencies import decode_dependencies
 
     assessment = _read_correction(store, correction_id)
     operation = assessment.operation

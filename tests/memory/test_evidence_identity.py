@@ -31,7 +31,7 @@ from daecore.evidence_identity import (
     resolve,
     sql_reference_check,
 )
-from daecore.memory.correction import new_correction_id
+from daecore.memory.correction.transaction import new_correction_id
 from daecore.memory.records.contracts import memory_event_id, memory_id
 from tests._helpers.evidence_ids import colliding_refs
 from tests._helpers.native_import import _import_native_file

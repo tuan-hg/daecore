@@ -15,7 +15,7 @@ from daecore.memory.canonical.record_holds import (
     payload_sha256,
     release_hold,
 )
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest
 from daecore.memory.records.contracts import memory_id
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.records.schema import (

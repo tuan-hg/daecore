@@ -9,8 +9,13 @@ from daecore.memory.action_preflight import (
     PreparedMemoryAction,
     prepare_memory_action,
 )
-from daecore.memory.correction import CorrectionError, merge_records, supersede_record
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import (
+    CorrectionError,
+    CorrectionRequest,
+    Replacement,
+    merge_records,
+    supersede_record,
+)
 from daecore.memory.records.contracts import MemoryEventType
 from tests._helpers.memory_revisions import reviewed_revisions
 

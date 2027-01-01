@@ -288,8 +288,7 @@ def test_body_availability_uses_the_producers_resolved_lineage(expanded, success
     from contextlib import closing
     from datetime import timedelta
 
-    from daecore.memory.correction import supersede_record
-    from daecore.memory.correction_request import CorrectionRequest, Replacement
+    from daecore.memory.correction import CorrectionRequest, Replacement, supersede_record
     from daecore.memory.forget import (
         FORGET_DELAY,
         execute_due_forgets,
@@ -376,8 +375,7 @@ def test_code_references_are_offered_only_when_a_name_has_gone_missing(total):
 def test_inspect_keeps_a_correction_on_its_only_surviving_participant(tmp_path, retired):
     from contextlib import closing
 
-    from daecore.memory.correction import supersede_record
-    from daecore.memory.correction_request import CorrectionRequest, Replacement
+    from daecore.memory.correction import CorrectionRequest, Replacement, supersede_record
     from daecore.memory.store import MemoryStore
     from tests._helpers.memory_revisions import reviewed_revisions
     from tests._helpers.memory_store import store_config

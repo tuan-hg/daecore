@@ -4,8 +4,7 @@ from datetime import timedelta
 import pytest
 
 from daecore.memory.canonical.database import CanonicalDatabase
-from daecore.memory.correction import supersede_record
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import CorrectionRequest, Replacement, supersede_record
 from daecore.memory.index_projection import record_to_chunk
 from daecore.memory.records.succession import TERMINAL_SUCCESSION, SuccessionEndpoint
 from daecore.retrieval.selection import ChunkSelection

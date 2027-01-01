@@ -10,8 +10,12 @@ from daecore.memory.code_references import limits
 from daecore.memory.code_references.files import NameFileError, NameFileRead
 from daecore.memory.code_references.published_round import NameRound
 from daecore.memory.code_references.targets import outside_every_root, root_parts, target_key
-from daecore.memory.correction import revert_correction, supersede_record
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import (
+    CorrectionRequest,
+    Replacement,
+    revert_correction,
+    supersede_record,
+)
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.request_deadline import ReadBudgetExceeded, read_budget
 from tests._helpers.memory_revisions import reviewed_revisions

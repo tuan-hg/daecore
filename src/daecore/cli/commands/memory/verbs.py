@@ -218,11 +218,11 @@ def cmd_memory_correct(args):
     )
     from daecore.memory.canonical.retry_outcomes import MutationInvocation, MutationRetryError
     from daecore.memory.citation_upkeep import index_document_judge
-    from daecore.memory.correction import CorrectionTargetChangedError
-    from daecore.memory.correction_dependencies import CorrectionIsolationError
-    from daecore.memory.correction_request import (
+    from daecore.memory.correction import (
+        CorrectionIsolationError,
         CorrectionRefused,
         CorrectionRequest,
+        CorrectionTargetChangedError,
         NamedReplacement,
         apply_correction,
         check_correction,

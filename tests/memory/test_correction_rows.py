@@ -17,8 +17,13 @@ from daecore.memory.canonical.correction.rows import (
     write_operation,
     write_undo,
 )
-from daecore.memory.correction import merge_records, revert_correction, supersede_record
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import (
+    CorrectionRequest,
+    Replacement,
+    merge_records,
+    revert_correction,
+    supersede_record,
+)
 from daecore.memory.correction_state import review_retirement
 from daecore.memory.records.authorship import UNATTRIBUTED
 from daecore.memory.records.citations import CitationInput

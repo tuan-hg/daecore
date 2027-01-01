@@ -256,10 +256,9 @@ def test_later_work_on_the_replacement_itself_is_named_in_the_refusal(served):
 
 @pytest.mark.parametrize('refusal', ['busy', 'clock', 'citation', 'authority'])
 def test_a_check_the_undo_could_not_finish_leaves_the_view_unchecked(served, monkeypatch, refusal):
-    import daecore.memory.correction as correction
     from daecore.memory.canonical.erasure_ledger import ErasureAuthorityError
     from daecore.memory.canonical.errors import MemoryWriteTimeError
-    from daecore.memory.correction_dependencies import CorrectionIsolationError
+    from daecore.memory.correction import CorrectionIsolationError, undo
     from daecore.memory.records.citations import CitationError
 
     tools, _base, store = served
@@ -274,7 +273,7 @@ def test_a_check_the_undo_could_not_finish_leaves_the_view_unchecked(served, mon
     def stops(*_arguments, **_keywords):
         raise raised
 
-    monkeypatch.setattr(correction, 'undo_dependents', stops)
+    monkeypatch.setattr(undo, 'undo_dependents', stops)
 
     assert _view(tools, done['correction_id'])['undo'] == {'state': 'unchecked', 'note': str(raised)}
 

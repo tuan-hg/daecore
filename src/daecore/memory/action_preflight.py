@@ -20,12 +20,12 @@ from daecore.evidence_identity import (
     EvidenceKindMismatch,
     UnknownEvidenceReference,
 )
-from daecore.memory.correction_blockers import effect_blockers
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.contracts import (
     ANNOTATION_CONTENT_MAX,
     normalize_correction_reason,
 )
+from daecore.memory.records.correction_history.undo_blockers import effect_blockers
 from daecore.memory.records.schema import MemoryRecord
 from daecore.memory.reference import resolve_correction_reference, resolve_record_reference
 

@@ -8,8 +8,12 @@ from daecore.memory.annotation_writes import annotate_record
 from daecore.memory.code_references.results import ABSENCE_SECONDS
 from daecore.memory.code_references.rows import UNSTABLE_LIMIT
 from daecore.memory.code_references.targets import assertion_basis
-from daecore.memory.correction import revert_correction, supersede_record
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import (
+    CorrectionRequest,
+    Replacement,
+    revert_correction,
+    supersede_record,
+)
 from daecore.memory.correction_state import review_retirement
 from daecore.memory.records.remember import ReadoptionIntent
 from daecore.memory.store import MemoryStore

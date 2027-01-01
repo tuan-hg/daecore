@@ -12,7 +12,7 @@ import pytest
 from daecore import paths
 from daecore.memory.canonical.access_lock import StoreAccessBusyError
 from daecore.memory.canonical.errors import MemoryStoreLockTimeout
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest
 from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.server.lifecycle import get_context
 from daecore.server.packets import NEIGHBOR_EXCERPT_BYTES
@@ -394,9 +394,9 @@ def test_an_undo_waits_out_a_short_index_holder():
 
 
 def test_an_undo_reports_busy_without_waiting_out_an_index_build(monkeypatch):
-    from daecore.memory import correction_dependencies
+    from daecore.memory.correction import dependencies
 
-    monkeypatch.setattr(correction_dependencies, 'SOURCE_LEASE_WAIT_SECONDS', 0.2)
+    monkeypatch.setattr(dependencies, 'SOURCE_LEASE_WAIT_SECONDS', 0.2)
     first, _ = _replaced_then_retired()
     holder = _hold_index_lease(3)
     started = time.monotonic()

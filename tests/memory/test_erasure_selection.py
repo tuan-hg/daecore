@@ -82,8 +82,7 @@ def test_filters_agree_with_browse_and_statistics_without_an_index(population, f
 
 @pytest.mark.parametrize('undo', [False, True])
 def test_contributor_reads_follow_the_decision_even_without_a_writer_on_its_timeline_entry(population, undo):
-    from daecore.memory.correction import revert_correction, supersede_record
-    from daecore.memory.correction_request import CorrectionRequest
+    from daecore.memory.correction import CorrectionRequest, revert_correction, supersede_record
 
     config, store = population
     target = store.remember('The bridge opens at six.', now=_NOW).record

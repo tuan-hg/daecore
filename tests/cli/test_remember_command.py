@@ -12,7 +12,7 @@ import pytest
 from daecore import exit_codes, term
 from daecore.cli.commands.memory import remember as command
 from daecore.config import ResourcesConfig
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest
 from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
 from daecore.memory.records.remember import (
     RememberDisposition,

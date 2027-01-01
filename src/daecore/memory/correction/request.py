@@ -15,15 +15,19 @@ from typing import Any, Literal
 
 from daecore.memory.canonical.access_lock import MEMORY_STORE_ACQUISITION_ERRORS
 from daecore.memory.canonical.errors import MemoryStoreWriteError, MemoryWriteTimeError
-from daecore.memory.correction_dependencies import CorrectionIsolationError
-from daecore.memory.correction_errors import CorrectionTargetChangedError
 from daecore.memory.records.authorship import UNATTRIBUTED, MemoryAuthor
+from daecore.memory.records.correction_history.errors import (
+    CorrectionError,
+    CorrectionTargetChangedError,
+)
 from daecore.memory.records.revisions import (
     MemoryRevisionError,
     replacement_exists,
     require_revision_token,
 )
 from daecore.time_utils import utc_now
+
+from .dependencies import CorrectionIsolationError
 
 Operation = Literal['replace', 'retire', 'merge']
 
@@ -311,8 +315,9 @@ def _reviewed_replacement(store, checked: CheckedCorrection, named: NamedReplace
     checked now, as the targets' are. New text an existing memory already
     holds is refused: reuse is always a named, reviewed choice.
     """
-    from daecore.memory.correction import require_reusable_winner
     from daecore.memory.records.contracts import memory_id
+
+    from .transaction import require_reusable_winner
 
     if named is None:
         replacement_id = memory_id(checked.content)
@@ -429,9 +434,9 @@ def apply_correction(
     failures propagate to the invocation that owns the transaction, which rolls
     back any replacement already minted.
     """
-    from daecore.memory.correction import merge_records, supersede_record
-    from daecore.memory.correction_errors import CorrectionError
     from daecore.memory.records.citations import CitationError
+
+    from .transaction import merge_records, supersede_record
 
     checked = check_correction(store, operation, references, new_content=new_content, reason=request.reason,
                                citations=request.citations, replacement=replacement)

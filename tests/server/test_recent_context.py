@@ -4,8 +4,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.canonical.database import CanonicalDatabase
-from daecore.memory.correction import supersede_record
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest, supersede_record
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.schema import MemoryEvent
 from daecore.retrieval import candidate_cache
@@ -145,8 +144,7 @@ def test_an_added_or_edited_note_shows_its_memory_with_that_note_and_a_withdrawa
 
 
 def _merge_into(store, head, targets, at):
-    from daecore.memory.correction import merge_records
-    from daecore.memory.correction_request import CorrectionRequest, Replacement
+    from daecore.memory.correction import CorrectionRequest, Replacement, merge_records
     from tests._helpers.memory_revisions import reviewed_revisions
 
     ids = [target.id for target in targets]

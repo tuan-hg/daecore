@@ -6,8 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from daecore.memory.correction_dates import DateHistory, date_evaluator
 from daecore.memory.records.correction_history.contracts import CorrectionHistoryError
+from daecore.memory.records.correction_history.dates import DateHistory, date_evaluator
 from daecore.memory.records.correction_history.operations import DateBasis
 from daecore.memory.records.succession import SUCCESSION_KEY, SuccessionEndpoint
 

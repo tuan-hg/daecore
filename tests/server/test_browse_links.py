@@ -10,8 +10,7 @@ import pytest
 
 from daecore.documents.identity import document_id
 from daecore.memory.annotation_writes import annotate_record
-from daecore.memory.correction import supersede_record
-from daecore.memory.correction_request import CorrectionRequest
+from daecore.memory.correction import CorrectionRequest, supersede_record
 from daecore.memory.records.citations import (
     CitationInput,
 )

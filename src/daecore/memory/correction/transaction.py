@@ -7,12 +7,7 @@ history, so returning to the same content ID does not create a pointer cycle.
 Readoption makes retained retired wording current again as a new decision,
 once its whole replacement path has retired.
 
-This module is the correction subsystem's public face: other packages also
-import undo, the correction errors and the first-recorded dates a correction
-carries from here, while their owners stay private to the memory package.
-Which citations a replacement carries over is decided in
-:mod:`daecore.memory.correction_citations`. Source-owned records must instead
-be repaired at their source.
+Source-owned records must instead be repaired at their source.
 """
 from __future__ import annotations
 
@@ -25,23 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from daecore.evidence_identity import EvidenceKind, mint
 from daecore.memory.citation_resolution import cite_record
-from daecore.memory.correction_citations import CarriedCitations, carried_citations
-from daecore.memory.correction_dates import first_recorded_at
-from daecore.memory.correction_dependencies import (
-    canonical_dependencies,
-    dependency_scope,
-    encode_dependencies,
-    require_proof_budget,
-)
-from daecore.memory.correction_errors import (
-    CorrectionDependencyError,
-    CorrectionError,
-    CorrectionTargetChangedError,
-    CurrentReplacementRequiredError,
-    PendingCorrectionCollisionError,
-)
 from daecore.memory.correction_state import resolve_successor, review_retirement
-from daecore.memory.correction_undo import revert_correction, undo_dependents
 from daecore.memory.records import retirement
 from daecore.memory.records.authorship import (
     UNATTRIBUTED,
@@ -59,6 +38,13 @@ from daecore.memory.records.contracts import (
 from daecore.memory.records.correction_history.contracts import (
     CorrectionHistoryError,
     WinnerDisposition,
+)
+from daecore.memory.records.correction_history.errors import (
+    CorrectionDependencyError,
+    CorrectionError,
+    CorrectionTargetChangedError,
+    CurrentReplacementRequiredError,
+    PendingCorrectionCollisionError,
 )
 from daecore.memory.records.correction_history.recording import (
     PreparedRecording,
@@ -78,8 +64,17 @@ from daecore.memory.records.schema import (
     utc_now,
 )
 
+from .citations import CarriedCitations, carried_citations
+from .dependencies import (
+    canonical_dependencies,
+    dependency_scope,
+    encode_dependencies,
+    require_proof_budget,
+)
+
 if TYPE_CHECKING:
-    from daecore.memory.correction_request import CorrectionRequest, Replacement
+    from .request import CorrectionRequest, Replacement
+
 
 def _required_reason(reason: str) -> str:
     try:
@@ -592,7 +587,7 @@ def supersede_record(
     tuples resolved under the commit lock, so an unusable one refuses the whole
     correction with nothing written. With ``carry_citations`` the winner
     inherits the target's citations
-    (:func:`~daecore.memory.correction_citations.carried_citations`).
+    (:func:`~daecore.memory.correction.citations.carried_citations`).
 
     Refuses missing/already-superseded targets and source-anchored classes.
     Records the decision and its participants together with their timeline entries.
@@ -652,17 +647,10 @@ def merge_records(
 
 
 __all__ = [
-    'undo_dependents',
-    'CorrectionDependencyError',
-    'CorrectionError',
-    'CorrectionTargetChangedError',
-    'CurrentReplacementRequiredError',
-    'require_reusable_winner',
     'commit_under_lock',
-    'first_recorded_at',
     'merge_records',
     'new_correction_id',
     'readopt_record',
-    'revert_correction',
+    'require_reusable_winner',
     'supersede_record',
 ]

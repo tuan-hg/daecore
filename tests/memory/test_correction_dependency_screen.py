@@ -9,7 +9,7 @@ from daecore.documents import links
 from daecore.documents.links import written_links
 from daecore.documents.text import normalize_document_text
 from daecore.evidence_identity import EvidenceIdentityError, EvidenceKind, parse_lookup
-from daecore.memory import correction_dependencies as dependencies
+from daecore.memory.correction import dependencies
 
 TARGET = 'mem_' + '0123456789abcdef' * 4
 SHORT = TARGET[:20]

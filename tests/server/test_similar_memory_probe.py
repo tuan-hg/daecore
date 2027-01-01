@@ -493,8 +493,7 @@ def test_forget_after_the_lookup_cannot_publish_from_a_retained_vector(handoff_c
 @pytest.mark.parametrize('removal', ['retired', 'erased'])
 def test_a_memory_removed_during_the_lookup_leaves_no_vector_behind(handoff_context, monkeypatch, removal,
                                                                     forget_executor_authority):
-    from daecore.memory.correction import supersede_record
-    from daecore.memory.correction_request import CorrectionRequest
+    from daecore.memory.correction import CorrectionRequest, supersede_record
     from daecore.memory.forget import execute_due_forgets, plan_forget, schedule_forget
     from daecore.memory.records.contracts import memory_id
     from tests._helpers.memory_revisions import reviewed_revisions

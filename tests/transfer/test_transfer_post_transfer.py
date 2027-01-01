@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import CorrectionRequest, Replacement
 from daecore.memory.records.authorship import MemoryAuthor
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests.transfer._harness import (

@@ -27,7 +27,7 @@ def _enforce_erasure_authority(
     from contextlib import nullcontext
 
     from daecore.memory.canonical.erasure_ledger import ErasureAuthority, erasure_admission
-    from daecore.memory.correction_dependencies import source_view
+    from daecore.memory.correction import source_view
     from daecore.memory.exclusion_recovery import converge_exclusions
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
     from daecore.security.key_material import derive_memory_key

@@ -15,8 +15,12 @@ from daecore.memory.action_preflight import (
     prepare_memory_action,
 )
 from daecore.memory.annotation_writes import annotate_record
-from daecore.memory.correction import merge_records, supersede_record
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import (
+    CorrectionRequest,
+    Replacement,
+    merge_records,
+    supersede_record,
+)
 from daecore.memory.records.annotations import active_annotations
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.remember import RememberDisposition, RememberWriteResult
@@ -340,7 +344,7 @@ def test_merge_still_requires_review_of_changed_workspace_attribution(tmp_path: 
 
 
 def test_a_correction_refuses_new_text_that_is_not_a_string(tmp_path: Path) -> None:
-    from daecore.memory.correction_request import CorrectionRefused, check_correction
+    from daecore.memory.correction import CorrectionRefused, check_correction
 
     store = MemoryStore(store_config(tmp_path))
     target = store.remember("outdated fact").record

@@ -6,8 +6,7 @@ from contextlib import closing
 import pytest
 
 from daecore.config import load_config
-from daecore.memory.correction import supersede_record
-from daecore.memory.correction_request import CorrectionRequest, Replacement
+from daecore.memory.correction import CorrectionRequest, Replacement, supersede_record
 from daecore.memory.correction_state import review_retirement
 from daecore.memory.records.remember import ReadoptionIntent
 from daecore.memory.store import MemoryStore

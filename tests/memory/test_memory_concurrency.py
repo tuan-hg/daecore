@@ -94,8 +94,7 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
     def test_reading_a_memory_does_not_cut_short_another_read_on_the_stores_connection(self):
         """Threads share the store's connection, so a read must not end a transaction on it: that would reset a
         statement another thread is still fetching, which is how one writer's read failed the other's write."""
-        from daecore.memory.correction import supersede_record
-        from daecore.memory.correction_request import CorrectionRequest, Replacement
+        from daecore.memory.correction import CorrectionRequest, Replacement, supersede_record
         from tests._helpers.memory_revisions import reviewed_revisions
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:

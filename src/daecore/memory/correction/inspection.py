@@ -17,12 +17,19 @@ from daecore.evidence_identity import (
     parse_lookup,
     require_kind,
 )
-from daecore.memory.correction_blockers import UndoBlocker, dependent_blockers, read_undo_check
-from daecore.memory.correction_errors import CorrectionDependencyError, CorrectionError
 from daecore.memory.records.annotations import notes_left
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.correction_history.contracts import WinnerDisposition
+from daecore.memory.records.correction_history.errors import (
+    CorrectionDependencyError,
+    CorrectionError,
+)
 from daecore.memory.records.correction_history.operations import Absent
+from daecore.memory.records.correction_history.undo_blockers import (
+    UndoBlocker,
+    dependent_blockers,
+    read_undo_check,
+)
 from daecore.memory.reference import resolve_correction_reference
 from daecore.time_utils import format_time
 
@@ -77,9 +84,10 @@ def _undo(store, correction_id, check) -> dict[str, Any]:
     from daecore import read_posture
     from daecore.memory.canonical.erasure_ledger import ErasureAuthorityError
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError, MemoryWriteTimeError
-    from daecore.memory.correction import undo_dependents
-    from daecore.memory.correction_dependencies import CorrectionIsolationError
     from daecore.memory.records.citations import CitationError
+
+    from .dependencies import CorrectionIsolationError
+    from .undo import undo_dependents
 
     blockers = list(check.blockers)
     if not blockers and check.references_unread:

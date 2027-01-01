@@ -199,7 +199,7 @@ def test_a_refusal_raised_while_applying_keeps_its_own_code(store, capsys, monke
     """These errors are ValueErrors too, so the generic usage handler must not swallow them first."""
     import importlib
 
-    from daecore.memory import correction_request
+    from daecore.memory import correction
 
     raised = getattr(importlib.import_module(module), name)(code, 'It cannot apply now.')
     target = store.remember('The service listens on port 3001.').record
@@ -207,7 +207,7 @@ def test_a_refusal_raised_while_applying_keeps_its_own_code(store, capsys, monke
     def refuse(*_args, **_kwargs):
         raise raised
 
-    monkeypatch.setattr(correction_request, 'apply_correction', refuse)
+    monkeypatch.setattr(correction, 'apply_correction', refuse)
     returned, out = _run(capsys, _args(target.id, retire=True))
 
     error = json.loads(out)
@@ -375,7 +375,7 @@ def test_a_refusal_after_an_erasure_since_the_read_never_names_the_expanded_id(s
     before that, so an erasure completed in between withholds the refusal's details."""
     from contextlib import contextmanager
 
-    from daecore.memory import correction_request
+    from daecore.memory import correction
     from daecore.memory.publication import PublicationStamp, current_stamp
 
     target = store.remember('The service listens on port 3001.').record
@@ -392,7 +392,7 @@ def test_a_refusal_after_an_erasure_since_the_read_never_names_the_expanded_id(s
     monkeypatch.setattr(verbs, 'preparation_scope', recorded_scope)
     monkeypatch.setattr(PublicationStamp, 'is_current', lambda stamp: not (erased['after_read'] and stamp is stamps[0]))
 
-    checked = correction_request.check_correction
+    checked = correction.check_correction
 
     def erased_after_the_read(*args, **kwargs):
         # The last step between the read and the write.
@@ -400,10 +400,10 @@ def test_a_refusal_after_an_erasure_since_the_read_never_names_the_expanded_id(s
         return checked(*args, **kwargs)
 
     def refuse(*_args, **_kwargs):
-        raise correction_request.CorrectionRefused('not_found', f'memory record {target.id!r} not found.')
+        raise correction.CorrectionRefused('not_found', f'memory record {target.id!r} not found.')
 
-    monkeypatch.setattr(correction_request, 'check_correction', erased_after_the_read)
-    monkeypatch.setattr(correction_request, 'apply_correction', refuse)
+    monkeypatch.setattr(correction, 'check_correction', erased_after_the_read)
+    monkeypatch.setattr(correction, 'apply_correction', refuse)
 
     code, out = _run(capsys, _args(target.id[:12], retire=True))
 
