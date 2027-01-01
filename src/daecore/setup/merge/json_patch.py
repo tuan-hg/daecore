@@ -289,66 +289,39 @@ class _JsonPlan:
         return None
 
     def _select_action(self) -> tuple[MergeAction, str]:
-        stamped_content_hash = self.base.get(SETUP_CONTENT_HASH_KEY)
-        recorded_template_hash = self.base.get(SETUP_TEMPLATE_HASH_KEY)
-        recorded_hash_basis = self.base.get(SETUP_HASH_BASIS_KEY)
-
         if self.existing is None:
-            action = MergeAction.CREATE
-            rationale = 'No settings.json present; creating with Daecore patches.'
-        elif self.base.get(SETUP_VERSION_KEY) is None:
-            action = MergeAction.MERGE_KEYS
-            rationale = 'Daecore patches absent; inserting alongside existing entries.'
-        elif recorded_hash_basis != SETUP_HASH_BASIS:
-            # Daecore maintains the entries its stamps own, so a missing or
-            # unknown hash basis never blocks restoring them; it only means
-            # the difference cannot be told apart from an older template.
-            action = MergeAction.STALE_REFRESH
-            if self.current_owned_projection == self.expected_owned_projection:
-                rationale = (
-                    'Daecore ownership metadata names no supported hash basis, '
-                    'but the owned entries match the current template; '
-                    'refreshing metadata without treating the file as edited.'
-                )
-            else:
-                rationale = (
-                    'Daecore ownership metadata names no supported hash basis '
-                    "and the owned entries differ from the current template; restoring Daecore's entries."
-                )
-        elif (
-            not isinstance(stamped_content_hash, str)
-            or not isinstance(recorded_template_hash, str)
-        ):
-            action = MergeAction.STALE_REFRESH
-            if self.current_owned_projection == self.expected_owned_projection:
-                rationale = (
-                    'Daecore ownership metadata is incomplete, but the owned '
-                    'entries match the current template; repairing metadata.'
-                )
-            else:
-                rationale = (
-                    'Daecore ownership metadata is incomplete and the owned entries '
-                    "differ from the current template; restoring Daecore's entries."
-                )
-        elif (
-            stamped_content_hash != self.current_owned_hash
-        ):
-            if self.retired or self.current_owned_projection != self.expected_owned_projection:
-                action = MergeAction.STALE_REFRESH
-                rationale = (
-                    'Daecore-owned entries changed after their installed '
-                    "content hash was recorded; restoring Daecore's entries."
-                )
-            else:
-                action = MergeAction.STALE_REFRESH
-                rationale = (
-                    'Daecore-owned entries match the current template; refreshing '
-                    'ownership hash metadata.'
-                )
-        else:
-            action = MergeAction.STALE_REFRESH
-            rationale = 'Older Daecore template recorded; refreshing patches in place.'
-        return action, rationale
+            return MergeAction.CREATE, 'No settings.json present; creating with Daecore patches.'
+        if self.base.get(SETUP_VERSION_KEY) is None:
+            return MergeAction.MERGE_KEYS, 'Daecore patches absent; inserting alongside existing entries.'
+        return MergeAction.STALE_REFRESH, self._refresh_reason()
+
+    def _refresh_reason(self) -> str:
+        """Daecore maintains the entries its stamps own, so nothing here blocks restoring them; it only says why."""
+        matches = self.current_owned_projection == self.expected_owned_projection
+        if self.base.get(SETUP_HASH_BASIS_KEY) != SETUP_HASH_BASIS:
+            return (
+                'Daecore ownership metadata names no supported hash basis, but the owned entries match the current '
+                'template; refreshing metadata without treating the file as edited.'
+            ) if matches else (
+                'Daecore ownership metadata names no supported hash basis and the owned entries differ from the '
+                "current template; restoring Daecore's entries."
+            )
+        stamps = [self.base.get(key) for key in (SETUP_CONTENT_HASH_KEY, SETUP_TEMPLATE_HASH_KEY)]
+        if not all(isinstance(stamp, str) for stamp in stamps):
+            return (
+                'Daecore ownership metadata is incomplete, but the owned entries match the current template; '
+                'repairing metadata.'
+            ) if matches else (
+                'Daecore ownership metadata is incomplete and the owned entries differ from the current template; '
+                "restoring Daecore's entries."
+            )
+        if stamps[0] == self.current_owned_hash:
+            return 'Older Daecore template recorded; refreshing patches in place.'
+        return (
+            'Daecore-owned entries match the current template; refreshing ownership hash metadata.'
+        ) if matches and not self.retired else (
+            "Daecore-owned entries changed after their installed content hash was recorded; restoring Daecore's entries."
+        )
 
 
 __all__ = [

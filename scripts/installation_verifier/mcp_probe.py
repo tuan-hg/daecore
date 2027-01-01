@@ -35,57 +35,53 @@ def _sweep_unauthenticated_routes(
 ) -> dict[str, object]:
     """Call each route with no credential; keep status codes and key names only."""
     statuses: dict[str, object] = {}
-    public_health_keys: list[str] | None = None
-    mcp_refusal_kind: str | None = None
+    swept = {"unauthenticated_routes": statuses, "public_health_keys": None, "mcp_refusal_kind": None}
     for method, path in routes:
-        headers = {"Accept": "application/json, text/event-stream"}
-        body = None
-        if method == "POST":
-            headers["Content-Type"] = "application/json"
-            body = _JSONRPC_TOOLS_LIST if path == "/mcp" else b"{}"
-        request = urllib.request.Request(
-            f"https://127.0.0.1:{port}{path}", data=body, method=method, headers=headers,
-        )
-        try:
-            with open_daemon_request(request, home=Path(os.environ['DAECORE_HOME']), timeout=5.0) as response:
-                status, payload = response.status, response.read()
-        except urllib.error.HTTPError as exc:
-            status = exc.code
-            try:
-                payload = exc.read()
-            except (OSError, http.client.HTTPException) as cut:
-                # An answer whose body ends early fails this route alone; the
-                # other routes are still judged.
-                statuses[f"{method} {path}"] = f"error:{type(cut).__name__} after {status}"
-                continue
-        except (OSError, http.client.HTTPException) as exc:
-            statuses[f"{method} {path}"] = f"error:{type(exc).__name__}"
-            continue
+        status, document = _call_without_credential(port, method, path)
         statuses[f"{method} {path}"] = status
+        if status == 200 and path == "/health" and isinstance(document, dict):
+            swept["public_health_keys"] = sorted(document)
+        if isinstance(status, int) and (method, path) == ("POST", "/mcp"):
+            swept["mcp_refusal_kind"] = _refusal_kind(status, document)
+    return swept
+
+
+def _call_without_credential(port: int, method: str, path: str) -> tuple[int | str, object]:
+    """A route's status and JSON document. An answer that was lost or cut fails this route alone, by its error."""
+    headers = {"Accept": "application/json, text/event-stream"}
+    body = None
+    if method == "POST":
+        headers["Content-Type"] = "application/json"
+        body = _JSONRPC_TOOLS_LIST if path == "/mcp" else b"{}"
+    request = urllib.request.Request(
+        f"https://127.0.0.1:{port}{path}", data=body, method=method, headers=headers,
+    )
+    try:
+        with open_daemon_request(request, home=Path(os.environ['DAECORE_HOME']), timeout=5.0) as response:
+            status, payload = response.status, response.read()
+    except urllib.error.HTTPError as exc:
+        status = exc.code
         try:
-            document = json.loads(payload.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            document = None
-        if path == "/health" and status == 200 and isinstance(document, dict):
-            public_health_keys = sorted(document)
-        if path == "/mcp" and method == "POST":
-            # The typed JSON-RPC refusal answers the JSON-RPC POST; the
-            # verifier compares this with the installed refusal kind. An
-            # unreadable or shapeless body is named as such so the receipt
-            # separates "no JSON-RPC refusal" from "a different kind".
-            error = document.get("error") if isinstance(document, dict) else None
-            data = error.get("data") if isinstance(error, dict) else None
-            kind = data.get("kind") if isinstance(data, dict) else None
-            mcp_refusal_kind = (
-                kind if isinstance(kind, str)
-                else f"unreadable:{status}" if document is None
-                else f"shapeless:{status}"
-            )
-    return {
-        "unauthenticated_routes": statuses,
-        "public_health_keys": public_health_keys,
-        "mcp_refusal_kind": mcp_refusal_kind,
-    }
+            payload = exc.read()
+        except (OSError, http.client.HTTPException) as cut:
+            return f"error:{type(cut).__name__} after {status}", None
+    except (OSError, http.client.HTTPException) as exc:
+        return f"error:{type(exc).__name__}", None
+    try:
+        return status, json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return status, None
+
+
+def _refusal_kind(status: int, document: object) -> str:
+    """The kind a typed JSON-RPC refusal names, which the verifier compares with the installed one. Any other
+    body is named as unreadable or shapeless, so the receipt tells it from a different kind."""
+    kind = document
+    for key in ("error", "data", "kind"):
+        kind = kind.get(key) if isinstance(kind, dict) else None
+    if isinstance(kind, str):
+        return kind
+    return f"unreadable:{status}" if document is None else f"shapeless:{status}"
 
 
 def _parse_route(value: str) -> tuple[str, str]:
@@ -96,11 +92,7 @@ def _parse_route(value: str) -> tuple[str, str]:
 
 
 def _ok(result, *, tool: str) -> bool:
-    """A served reply: no MCP error and one JSON body naming its outcome.
-
-    Replies name neither their tool nor an internal success flag; only a
-    failure carries a `code`. A read tool leaves out an empty `items` list.
-    """
+    """A served reply: no MCP error and one JSON body naming its outcome. Only a failure carries a `code`."""
     if result.is_error:
         return False
     if len(result.content) != 1 or result.content[0].type != 'text':
@@ -135,18 +127,25 @@ def _failed_result(
         exc = exc.exceptions[0]
     result = {**progress, "error_type": type(exc).__name__}
     if progress["first_call_started"] and not progress["first_call_completed"]:
-        # The SDK has loaded by this point. Keep messages and arbitrary
-        # server data out of the receipt, even on a failed run.
-        from mcp.shared.exceptions import MCPError
-
-        if isinstance(exc, MCPError):
-            result["first_call_error_code"] = exc.code
-            if isinstance(exc.data, dict) and exc.data.get("models_warming") is True:
-                result["models_warming"] = True
-                component = exc.data.get("cold_component")
-                if component in ("recall-path", "reranker"):
-                    result["cold_component"] = component
+        result.update(_refused_call(exc))
     return result
+
+
+def _refused_call(exc: BaseException) -> dict[str, object]:
+    """What a refused first call adds to the receipt. Messages and arbitrary server data stay out of it."""
+    # The first call has started, so the SDK has loaded.
+    from mcp.shared.exceptions import MCPError
+
+    if not isinstance(exc, MCPError):
+        return {}
+    refused = {"first_call_error_code": exc.code}
+    data = exc.data if isinstance(exc.data, dict) else {}
+    if data.get("models_warming") is not True:
+        return refused
+    refused["models_warming"] = True
+    if data.get("cold_component") in ("recall-path", "reranker"):
+        refused["cold_component"] = data["cold_component"]
+    return refused
 
 
 async def _probe(

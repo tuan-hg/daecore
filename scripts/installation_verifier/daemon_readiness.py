@@ -192,6 +192,14 @@ _ROUTE_SWEEP_KEYS = frozenset({
 })
 
 
+def probe_evidence(outcome: runner.Outcome, payload: dict | None) -> dict:
+    """One probe for the receipt, without the route sweep that has a step of its own."""
+    return {
+        **outcome.receipt_evidence(operation="mcp_probe"),
+        **{key: value for key, value in (payload or {}).items() if key not in _ROUTE_SWEEP_KEYS},
+    }
+
+
 def record_cold_mcp_recall(
     drive: runner.Runner,
     *,
@@ -235,16 +243,48 @@ def record_cold_mcp_recall(
         drive, "first_mcp_recall", exact,
         passed="the cold launcher initialized and its first recall tool call passed once",
         failed=failure,
-        data={
-            **outcome.receipt_evidence(operation="mcp_probe"),
-            **{
-                key: value for key, value in (payload or {}).items()
-                if key not in _ROUTE_SWEEP_KEYS
-            },
-        },
+        data=probe_evidence(outcome, payload),
         duration_ms=outcome.duration_ms,
     )
     return exact, payload
+
+
+def _compare_public_health(declared: object, published: object) -> tuple[bool, list[str], list[str]]:
+    """Whether the public tier published exactly its declared fields, then the leaked and the absent ones.
+
+    They are different failures: a leaked field is the gate letting authenticated detail through, an absent
+    one is a public tier that does not publish what the relay reads.
+    """
+    if not isinstance(declared, list) or not isinstance(published, list):
+        return False, [], []
+    leaked, absent = sorted(set(published) - set(declared)), sorted(set(declared) - set(published))
+    return not leaked and not absent, leaked, absent
+
+
+def _sweep_evidence(contract: dict, payload: dict) -> dict:
+    """How the credential-free sweep compares with the installed contract, as the receipt keeps it."""
+    observed = payload.get("unauthenticated_routes") or {}
+    mismatched = sorted(
+        f"{method} {path}"
+        for method, path, expected in runner.UNAUTHENTICATED_ROUTE_SWEEP
+        if observed.get(f"{method} {path}") != expected
+    )
+    keys_match, leaked, absent = _compare_public_health(
+        contract.get("public_health_fields"), payload.get("public_health_keys"),
+    )
+    expected_kind = contract.get("unauthenticated_kind")
+    return {
+        "route_count": len(runner.UNAUTHENTICATED_ROUTE_SWEEP),
+        "mismatched": mismatched,
+        # The status or error each mismatched route gave, so a failed run says whether
+        # the gate let a request through or the answer was lost.
+        "answered": {route: observed.get(route) for route in mismatched},
+        "public_health_keys_match": keys_match,
+        "public_health_leaked": leaked,
+        "public_health_absent": absent,
+        "mcp_refusal_kind_matches": isinstance(expected_kind, str) and payload.get("mcp_refusal_kind") == expected_kind,
+        "contract_readable": bool(contract),
+    }
 
 
 def record_unauthenticated_route_sweep(
@@ -263,50 +303,18 @@ def record_unauthenticated_route_sweep(
             detail="the probe stopped before it could check the routes without a credential",
         )
         return False
-    contract = drive.installed_transport_contract() or {}
-    expected_keys = contract.get("public_health_fields")
-    expected_kind = contract.get("unauthenticated_kind")
-    observed = (payload or {}).get("unauthenticated_routes") or {}
-    mismatched = sorted(
-        f"{method} {path}"
-        for method, path, expected in runner.UNAUTHENTICATED_ROUTE_SWEEP
-        if observed.get(f"{method} {path}") != expected
-    )
-    # The status or error each mismatched route gave, so a failed run says whether
-    # the gate let a request through or the answer was lost.
-    answered = {route: observed.get(route) for route in mismatched}
-    observed_keys = (payload or {}).get("public_health_keys")
-    declared = set(expected_keys) if isinstance(expected_keys, list) else None
-    published = set(observed_keys) if isinstance(observed_keys, list) else None
-    # A leaked field and an absent field are different failures: the first is
-    # the gate letting authenticated detail through, the second is a public
-    # tier that did not publish what the relay reads. Name each.
-    leaked = sorted(published - declared) if declared is not None and published is not None else []
-    absent = sorted(declared - published) if declared is not None and published is not None else []
-    keys_match = declared is not None and published is not None and not leaked and not absent
-    kind_matches = (
-        isinstance(expected_kind, str)
-        and (payload or {}).get("mcp_refusal_kind") == expected_kind
-    )
-    passed = not mismatched and keys_match and kind_matches
+    evidence = _sweep_evidence(drive.installed_transport_contract() or {}, payload or {})
+    passed = (not evidence["mismatched"] and evidence["public_health_keys_match"]
+              and evidence["mcp_refusal_kind_matches"])
     runner.check(
         drive, "unauthenticated_routes_refused", passed,
         passed="every route without a credential answered as the installed contract "
             "requires and the public health tier published exactly its declared fields",
         failed="a route without a credential did not answer as the installed "
-                 f"contract requires; mismatched={answered or 'none'}, "
-                 f"public_health_leaked={leaked or 'none'}, "
-                 f"public_health_absent={absent or 'none'}, "
-                 f"mcp_refusal_kind_matches={kind_matches}",
-        data={
-            "route_count": len(runner.UNAUTHENTICATED_ROUTE_SWEEP),
-            "mismatched": mismatched,
-            "answered": answered,
-            "public_health_keys_match": keys_match,
-            "public_health_leaked": leaked,
-            "public_health_absent": absent,
-            "mcp_refusal_kind_matches": kind_matches,
-            "contract_readable": bool(contract),
-        },
+                 f"contract requires; mismatched={evidence['answered'] or 'none'}, "
+                 f"public_health_leaked={evidence['public_health_leaked'] or 'none'}, "
+                 f"public_health_absent={evidence['public_health_absent'] or 'none'}, "
+                 f"mcp_refusal_kind_matches={evidence['mcp_refusal_kind_matches']}",
+        data=evidence,
     )
     return passed
