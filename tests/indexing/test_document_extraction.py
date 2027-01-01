@@ -667,10 +667,11 @@ def test_input_size_and_worker_timeout_leave_only_that_document_out(tmp_path, mo
     assert (outcome.disposition, outcome.result) == ('limit', None)
     assert outcome.reason == 'input byte limit exceeded (64 MiB)'
     path = fixtures.pdf(tmp_path / 'slow.pdf')
-    monkeypatch.setattr(limits, 'WORKER_SECONDS', .001)
+    # A fast machine reads this page within a millisecond.
+    monkeypatch.setattr(limits, 'WORKER_SECONDS', .00001)
     outcome = decoded(path)
     assert (outcome.disposition, outcome.result, outcome.cause) == ('limit', None, 'time_limit')
-    assert outcome.reason == 'document extraction time limit exceeded (0.001 seconds)'
+    assert outcome.reason == 'document extraction time limit exceeded (1e-05 seconds)'
 
 
 @pytest.mark.parametrize('encoding,meta', [('utf-8', ''), ('utf-16', ''),
