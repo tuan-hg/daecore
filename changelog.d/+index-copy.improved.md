@@ -1,0 +1,1 @@
+Improved how long `daecore refresh` and other commands that copy the search index take. Daecore now notes which stored texts the copy uses in the order in which they are kept, so the disk has far less to rewrite.

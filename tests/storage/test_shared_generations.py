@@ -79,6 +79,27 @@ def test_the_payload_check_refuses_each_kind_of_damage(generation, damage, said)
             verify_payloads(conn)
 
 
+def test_a_copy_reads_its_references_in_the_order_the_catalog_keeps_them(generation):
+    """Any other order rewrites the same catalog pages again and again, which took most of a copy's time. The order
+    must come from an index: a sort would hold every reference of a large index at once."""
+    path, _, _ = generation
+    with closing(connections.open_db(path, encryption_key=KEY)) as conn:
+        for number in range(40):
+            _put(conn, f'docs/more-{number}.md', f'evidence {number}', vector=(1., float(number), 0.))
+        conn.commit()
+        queries = []
+        conn.set_trace_callback(queries.append)
+        batches = list(reference_batches(conn))
+        conn.set_trace_callback(None)
+        texts, vectors = batches[:2]
+        assert len(texts) == len(vectors) == 42
+        assert all(batch == sorted(batch) for batch in batches)
+        plans = [row[3] for query in queries if ' ORDER BY ' in query
+                 for row in conn.execute('EXPLAIN QUERY PLAN ' + query)]
+        assert len(plans) == 6
+        assert not [plan for plan in plans if 'TEMP B-TREE' in plan]
+
+
 def test_byte_bounded_withdrawal_acknowledges_only_the_settled_keys(generation):
     from daecore.storage.database import open_encrypted_db
 

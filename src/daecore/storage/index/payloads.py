@@ -442,9 +442,9 @@ def hydrate_text_rows(conn, rows) -> list[dict]:
 def reference_batches(conn):
     """Walk the descriptor's actual references, including unpublished text deletes.
 
-    The caller holds a metadata snapshot. Repeated references are intentional:
-    the catalog's indexed insertion deduplicates them without a corpus-sized
-    Python set or SQL temporary sort.
+    The caller holds a metadata snapshot. Each column is read in the order of its own index, which is the order the
+    catalog stores memberships in: linking a copy in any other order rewrites the same pages again and again.
+    Repeated references are intentional, because removing them would take a corpus-sized Python set.
     """
     require_current_references(conn)
     tables = (
@@ -459,7 +459,7 @@ def reference_batches(conn):
         # Only record documents have an optional text reference. A missing
         # reference elsewhere is damaged metadata, not an empty membership.
         optional = f' WHERE {column} IS NOT NULL' if table == 'documents' else ''
-        cursor = conn.execute(f'SELECT {column} FROM {table}{optional}')
+        cursor = conn.execute(f'SELECT {column} FROM {table}{optional} ORDER BY {column}')
         while rows := cursor.fetchmany(BATCH_ROWS):
             yield _reference_keys(rows, hexadecimal=hexadecimal)
 
