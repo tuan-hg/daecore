@@ -34,7 +34,7 @@ def _replaced_once(relay, monkeypatch) -> list:
 
 def test_the_spawn_election_takes_the_current_file_after_a_removal(relay, monkeypatch):
     checked = _replaced_once(relay, monkeypatch)
-    monkeypatch.setattr(relay, 'settle_pending_spawn', lambda _home: True)
+    monkeypatch.setattr(relay, 'settle_pending_spawn', lambda _home, **_k: True)
 
     with relay.daemon_spawn_election(relay.daecore_home()) as won:
         assert won is True

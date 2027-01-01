@@ -145,15 +145,16 @@ class SpawnDetachedTests:
     def test_accepts_a_job_broker_without_a_popen_handle(self, home, monkeypatch):
         captured: dict = {}
 
-        def broker(cmd, *, env, boot_log):
-            captured.update(cmd=cmd, env=env, boot_log=boot_log)
+        def broker(cmd, *, env, boot_log, port, ready_within_sec):
+            captured.update(cmd=cmd, env=env, boot_log=boot_log, waiting=(port, ready_within_sec))
             boot_log.close()
             return True, None
 
         monkeypatch.setattr(spawn_launch, "spawn_daemon_process", broker)
 
-        assert spawning.spawn_detached(HOST, PORT) is None
+        assert spawning.spawn_detached(HOST, PORT, ready_within_sec=30.0) is None
         assert captured["cmd"][-5:] == ["serve", "--host", HOST, "--port", "7424"]
+        assert captured["waiting"] == (PORT, 30.0)
         assert captured["boot_log"].closed
 
     @pytest.mark.parametrize("pointer_changes", [False, True])
@@ -505,7 +506,7 @@ class SpawnAndWaitBackoffTests:
         recorded, spawn_calls = [], []
         monkeypatch.setenv("DAECORE_SPAWN_TIMEOUT", "2")
         monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
-        monkeypatch.setattr(spawning, "spawn_detached", lambda h, p, **_k: spawn_calls.append((h, p)))
+        monkeypatch.setattr(spawning, "spawn_detached", lambda h, p, **kwargs: spawn_calls.append(kwargs))
         monkeypatch.setattr(
             spawning, "wait_for_daemon",
             lambda host, port, timeout_sec, **_k: recorded.append(timeout_sec) or False,
@@ -513,7 +514,9 @@ class SpawnAndWaitBackoffTests:
 
         assert spawning.spawn_and_wait(HOST, PORT, False) is False
         assert recorded == pytest.approx([2.0, 4.0, 8.0])
-        assert len(spawn_calls) == 1
+        [started] = spawn_calls
+        # The record of the start names the whole time, in case this process dies first.
+        assert started['ready_within_sec'] == pytest.approx(14.0)
 
     @pytest.mark.parametrize(('raw', 'seconds'), [('1.5', 1.5), ('soon', 60.0), ('nan', 60.0)])
     def test_the_spawn_timeout_reads_as_the_relay_reads_it(self, monkeypatch, raw, seconds):
@@ -542,7 +545,8 @@ class SpawnAndWaitBackoffTests:
         monkeypatch.setattr(spawning, "wait_for_daemon", wait)
 
         assert spawning.spawn_and_wait(HOST, PORT, False) is False
-        spawn.assert_called_once_with(HOST, PORT)
+        spawn.assert_called_once()
+        assert spawn.call_args.args == (HOST, PORT)
         wait.assert_called_once()
 
     def test_a_peer_outcome_keeps_waiting_without_another_spawn(self, monkeypatch, capsys):
@@ -558,7 +562,8 @@ class SpawnAndWaitBackoffTests:
         monkeypatch.setattr(spawning, "wait_for_daemon", wait)
 
         assert spawning.spawn_and_wait(HOST, PORT, False) is True
-        spawn.assert_called_once_with(HOST, PORT)
+        spawn.assert_called_once()
+        assert spawn.call_args.args == (HOST, PORT)
         assert "exited during startup" not in capsys.readouterr().err
 
     def test_a_pid_monitor_from_the_windows_broker_waits_for_readiness(self, monkeypatch):
@@ -680,7 +685,7 @@ class DemandStartTests:
 
     def test_waits_for_the_peer_when_the_spawn_lock_is_owned(self, monkeypatch):
         monkeypatch.setattr(trust, "daemon_trusted", lambda *_a, **_k: False)
-        monkeypatch.setattr(spawning, "spawn_lock", lambda timeout_sec: _fake_lock(False))
+        monkeypatch.setattr(spawning, "spawn_lock", lambda **_k: _fake_lock(False))
         monkeypatch.setattr(spawning, "peer_spawn_wait_timeout", lambda: 30.0)
         monkeypatch.setattr(spawning, "wait_for_daemon", lambda *_a, **_k: True)
         monkeypatch.setattr(spawning, "spawn_detached", lambda *_a, **_k: pytest.fail('the peer owns spawning'))

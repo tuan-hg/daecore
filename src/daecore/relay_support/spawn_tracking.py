@@ -107,6 +107,42 @@ def _ended(snapshot) -> bool:
     return bool(state.get('settled') or state.get('cancelled') or snapshot['payload'].get('cancelled'))
 
 
+def unattended_start_runs(home: Path, port: int) -> bool:
+    """Whether a start that lost its starter may still give this home a service on this port."""
+    try:
+        snapshot = _spawn_recovery_snapshot(home)
+        return snapshot is not None and _joinable(snapshot, home, port)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _joinable(snapshot, home: Path, port: int) -> bool:
+    if _unattended_time_left(snapshot) <= 0:
+        return False
+    usable = snapshot['payload'].get('port') == port and snapshot['attempt'].path.parent.parent == home
+    return usable and not _published(snapshot)
+
+
+def _unattended_time_left(snapshot) -> float:
+    """Seconds left of the time that the starter, now gone, gave a service that still runs."""
+    if snapshot['owner'] != 'gone' or 'live' not in snapshot['child_statuses']:
+        return 0.0
+    if snapshot['state'] is None or _ended(snapshot):
+        return 0.0
+    payload = snapshot['payload']
+    given = payload.get('ready_within_sec')
+    if type(given) not in (int, float) or not 0 < given <= payload['startup_allowance_sec']:
+        # An older version began this start, or its record is damaged.
+        return 0.0
+    return max(0.0, payload['written_at'] + given - time.time())
+
+
+def _published(snapshot) -> bool:
+    """Whether the pidfile names a process of this start as the running service."""
+    children = spawn_process._spawn_child_tree(snapshot['children'])
+    return spawn_process._spawn_children_protection(snapshot['attempt'].path.parent.parent, children) is True
+
+
 def pending_spawn_message(home: Path) -> str | None:
     """One actionable line for both native relays and package-backed callers."""
     import math
@@ -123,8 +159,10 @@ def pending_spawn_message(home: Path) -> str | None:
         reason = 'the process that began it is still running'
     elif 'live' in snapshot['child_statuses']:
         reason = 'a process it launched is still running'
-    return (f"daecore: an earlier Daecore start is still in progress ({reason}); a new start "
-            f"waits at least {math.ceil(snapshot['remaining'])}s more. Its record: {snapshot['path']}.")
+    left = _unattended_time_left(snapshot)
+    wait = f'up to {math.ceil(left)}' if left else f"at least {math.ceil(snapshot['remaining'])}"
+    return (f'daecore: an earlier Daecore start is still in progress ({reason}); a new start '
+            f"waits {wait}s more. Its record: {snapshot['path']}.")
 
 
 def _settle_recovery_children(publication_home, snapshot) -> bool:
@@ -194,29 +232,31 @@ def _settlement_locks(directories, publication_home):
         yield
 
 
-def settle_pending_spawn(home: Path) -> bool:
-    """Recover a previous unsettled attempt while holding spawn.lock.
+def settle_pending_spawn(home: Path, *, join_port: int | None = None) -> bool:
+    """Settle the previous start while holding spawn.lock: whether a new one may begin.
 
-    Proven live owners are never expired, and proven live children must be
-    settled. Lost evidence after owner death or an unobservable owner has a
-    bounded lifetime: startup/lifetime leases still enforce one serving daemon.
+    A start whose starter lives holds the others back. Without its starter, a running one for ``join_port`` keeps the
+    time it was given, so that a client that gave up and connects again joins it. Any other ends. If its evidence is
+    lost, it holds the others back for a bounded time: the service's own leases still let only one serve.
     """
     path = spawn_records.pending_spawn_path(home)
     try:
-        return _settle_recorded_spawn(home, path)
+        return _settle_recorded_spawn(home, path, join_port)
     except FileNotFoundError:
         return not file_probe.path_exists(path)
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
 
-def _settle_recorded_spawn(home, path) -> bool:
+def _settle_recorded_spawn(home, path, join_port) -> bool:
     snapshot = _spawn_recovery_snapshot(home)
     if snapshot is None:
         return True
     attempt = snapshot['attempt']
     if snapshot['damaged']:
         spawn_records.write_spawn_pending(path, snapshot['payload'])
+    if join_port is not None and _joinable(snapshot, home, join_port):
+        return False
     if _abandoned(snapshot) and _accounts_for_children(snapshot) and attempt.finish():
         return True
     snapshot = _spawn_recovery_snapshot(home)
@@ -280,7 +320,8 @@ class DaemonSpawnAttempt:
         # entire result. Their admission receipt must not erase child custody.
         return self.path.with_name(f'.daemon-start-{self.identity}.json')
 
-    def reserve(self, startup_allowance_sec: float = spawn_records.SPAWN_RECOVERY_WAIT_SEC) -> None:
+    def reserve(self, *, port: int | None = None, ready_within_sec: float | None = None) -> None:
+        """Show the others this start, the port of its service and how long its starter waits for it."""
         path = spawn_records.pending_spawn_path(home_location.daecore_home())
         path.parent.mkdir(parents=True, exist_ok=True)
         with self._locked(self.path.parent):
@@ -288,7 +329,8 @@ class DaemonSpawnAttempt:
             with path.open('x', encoding='utf-8') as stream:
                 json.dump({
                     'attempt': self.identity, 'path': str(self.path), 'owner': state['owner'],
-                    'written_at': time.time(), 'startup_allowance_sec': max(spawn_records.SPAWN_RECOVERY_WAIT_SEC, startup_allowance_sec),
+                    'written_at': time.time(), 'port': port, 'ready_within_sec': ready_within_sec,
+                    'startup_allowance_sec': max(spawn_records.SPAWN_RECOVERY_WAIT_SEC, ready_within_sec or 0.0),
                 }, stream)
                 stream.flush()
                 os.fsync(stream.fileno())

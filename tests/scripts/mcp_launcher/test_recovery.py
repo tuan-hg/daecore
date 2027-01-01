@@ -86,10 +86,10 @@ def test_route_replaces_a_daecore_daemon_it_cannot_trust_then_spawns(
         replacement, "recover_untrusted_daemon",
         lambda host, port: calls.append(("recover", host, port)) or True,
     )
-    monkeypatch.setattr(spawning, "spawn_lock", lambda timeout_sec: _lock(calls))
+    monkeypatch.setattr(spawning, "spawn_lock", lambda **_k: _lock(calls))
     monkeypatch.setattr(
         spawning, "spawn_detached",
-        lambda host, port: calls.append(("spawn", host, port, False)),
+        lambda host, port, **_k: calls.append(("spawn", host, port, False)),
     )
     monkeypatch.setattr(spawning, 'wait_for_daemon', lambda *_a, **_k: True)
     _observe_proxy(launcher, monkeypatch, calls)
@@ -149,7 +149,7 @@ def test_auto_mode_waits_for_peer_spawn_when_spawn_lock_unavailable(monkeypatch,
     calls = []
     _auto_mode(monkeypatch)
     monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
-    monkeypatch.setattr(spawning, "spawn_lock", lambda timeout_sec: _lock(calls, held=False))
+    monkeypatch.setattr(spawning, "spawn_lock", lambda **_k: _lock(calls, held=False))
     monkeypatch.setattr(
         spawning, "wait_for_daemon",
         lambda host, port, timeout_sec, explicit_url: calls.append(
@@ -178,7 +178,7 @@ def test_auto_mode_exits_when_spawn_lock_unavailable_and_peer_never_binds(
     calls = []
     _auto_mode(monkeypatch)
     monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
-    monkeypatch.setattr(spawning, "spawn_lock", lambda timeout_sec: _lock(calls, held=False))
+    monkeypatch.setattr(spawning, "spawn_lock", lambda **_k: _lock(calls, held=False))
     monkeypatch.setattr(
         spawning, "wait_for_daemon",
         lambda host, port, timeout_sec, explicit_url: calls.append(
@@ -203,7 +203,7 @@ def test_auto_mode_exits_with_action_hint_when_spawn_retries_fail(monkeypatch, t
     calls = []
     _auto_mode(monkeypatch)
     monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
-    monkeypatch.setattr(spawning, "spawn_lock", lambda timeout_sec: _lock(calls))
+    monkeypatch.setattr(spawning, "spawn_lock", lambda **_k: _lock(calls))
     monkeypatch.setattr(spawning, "spawn_and_wait", lambda host, port, explicit_url, **_k: False)
     _refuse_proxy(launcher, monkeypatch, "a failed spawn must not be proxied")
 

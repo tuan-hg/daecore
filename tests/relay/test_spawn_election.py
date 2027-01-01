@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 
+import psutil
 import pytest
 
 from daecore.daemon import spawning
@@ -44,10 +45,11 @@ relay._windows_process_in_job = lambda: False
 relay._daecore_serve_commands = lambda _selection: [[sys.executable, str(root / 'standin.py')]]
 election = relay.daemon_spawn_election
 @contextlib.contextmanager
-def observe(home):
-    with election(home) as elected:
+def observe(home, port):
+    with election(home, port) as elected:
         if not elected:
-            (root / ('waiting-' + str(os.getpid()))).touch()
+            with (root / ('waiting-' + str(os.getpid()))).open('a') as turns:
+                turns.write('.')
         yield elected
 relay.daemon_spawn_election = observe
 (root / ('arrived-' + str(os.getpid()))).touch()
@@ -76,8 +78,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 pid = os.getpid()
 (root / ('started-' + str(pid))).write_text(str(os.getppid()), encoding='utf-8')
 wait_file('release-daemon')
-# The stand-in's lifetime lock makes the accepted parent-death residual
-# observable: an extra child may start, but it must yield to one server.
+# As the service's own lock does, this one lets a single stand-in serve.
 fd = os.open(root / 'standin.lock', os.O_RDWR | os.O_CREAT, 0o600)
 try:
     if os.name == 'nt':
@@ -214,8 +215,6 @@ def _race(tmp_path, count):
                 process.stderr.close()
         # A relay may have exited before its detached stand-in. These are
         # only PIDs recorded by this fixture; verify the script before cleanup.
-        import psutil
-
         for record in root.glob('started-*'):
             try:
                 process = psutil.Process(int(record.name.removeprefix('started-')))
@@ -247,22 +246,52 @@ def test_independent_relays_elect_one_start_and_all_attach(tmp_path):
         assert len(list(tmp_path.glob('serving-*'))) == 1
 
 
-def test_elected_relay_death_after_launch_leaves_one_serving_daemon(tmp_path):
+@pytest.mark.parametrize('start', ['goes on', 'crashes', 'hangs'])
+def test_a_start_outlives_its_relay_until_it_ends_or_its_time_is_over(tmp_path, start):
+    def starts():
+        return {int(path.name.removeprefix('started-')) for path in tmp_path.glob('started-*')}
+
     with _race(tmp_path, 2) as processes:
-        _wait_for(lambda: len(list(tmp_path.glob('started-*'))) == 1)
+        _wait_for(lambda: len(starts()) == 1)
         _wait_for(lambda: len(list(tmp_path.glob('waiting-*'))) == 1)
-        waiter_pid = int(next(tmp_path.glob('waiting-*')).name.removeprefix('waiting-'))
-        leader = next(process for process in processes if process.pid != waiter_pid)
-        # Kill only the relay, leaving its already-created child to compete.
+        [first], turns = starts(), next(tmp_path.glob('waiting-*'))
+        waiter_pid = int(turns.name.removeprefix('waiting-'))
+        leader, waiter = sorted(processes, key=lambda process: process.pid == waiter_pid)
+        # Kill only the relay. Its child goes on by itself.
         leader.kill()
         leader.wait(timeout=5)
-        _wait_for(lambda: len(list(tmp_path.glob('started-*'))) == 2)
+        seen = turns.stat().st_size
+        _wait_for(lambda: turns.stat().st_size >= seen + 5)
+        assert starts() == {first}, 'the waiting relay replaced a running start'
+        if start == 'crashes':
+            psutil.Process(first).kill()
+        elif start == 'hangs':
+            _let_the_time_of_the_start_run_out(tmp_path)
+        if start != 'goes on':
+            _wait_for(lambda: len(starts()) == 2)
         (tmp_path / 'release-daemon').touch()
-        waiter = next(process for process in processes if process.pid == waiter_pid)
         out, err = waiter.communicate(timeout=20)
         assert waiter.returncode == 0, err
-        assert json.loads(out)['daemon']
-        assert len(list(tmp_path.glob('serving-*'))) == 1
+        served = json.loads(out)['daemon']
+        assert (served == first) is (start == 'goes on')
+        assert [path.name for path in tmp_path.glob('serving-*')] == [f'serving-{served}']
+        assert not list(tmp_path.rglob('spawn-pending.json')), 'the finished start kept its record'
+
+
+def _let_the_time_of_the_start_run_out(root):
+    [path] = root.rglob('spawn-pending.json')
+    record = json.loads(path.read_text())
+    aged = path.with_suffix('.aged')
+    aged.write_text(json.dumps({**record, 'written_at': record['written_at'] - record['ready_within_sec']}))
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            os.replace(aged, path)
+            return
+        except PermissionError:
+            # Windows refuses while the waiting relay reads the record.
+            assert time.monotonic() < deadline
+            time.sleep(.01)
 
 
 def test_relay_and_package_share_the_same_lock_in_both_directions():
@@ -301,7 +330,7 @@ def test_a_refused_settlement_is_never_retried_as_contention(monkeypatch):
     relay = load_relay()
     attempts = []
 
-    def refuse(_home):
+    def refuse(_home, **_kwargs):
         # Settlement runs under the held lock: the relay cannot win meanwhile.
         with relay.daemon_spawn_election(relay.daecore_home()) as elected:
             attempts.append(elected)
@@ -361,7 +390,7 @@ def test_a_record_fault_or_failed_settlement_releases_the_lock(monkeypatch, caps
     with relay.daemon_spawn_election(relay.daecore_home()) as elected:
         assert elected
 
-    def broken(_home):
+    def broken(_home, **_kwargs):
         raise RuntimeError('settlement failed')
 
     with monkeypatch.context() as patched:
@@ -415,7 +444,7 @@ def test_election_io_failure_never_authorizes_spawn(monkeypatch):
     relay = load_relay()
 
     @contextlib.contextmanager
-    def broken(_home):
+    def broken(*_args):
         raise OSError(errno.EIO, 'cannot lock filesystem')
         yield
 

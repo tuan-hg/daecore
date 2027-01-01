@@ -118,7 +118,7 @@ def _observe_wait(monkeypatch, process, peer, action='ready'):
     monkeypatch.setattr(trust, 'resolve_endpoint', lambda: endpoint)
     monkeypatch.setattr(spawning, 'peer_spawn_wait_timeout', lambda: PEER_READY_SECONDS if action == 'ready' else .3)
     lock = spawning.spawn_lock
-    monkeypatch.setattr(spawning, 'spawn_lock', lambda timeout_sec: lock(min(timeout_sec, .05)))
+    monkeypatch.setattr(spawning, 'spawn_lock', lambda timeout_sec, **options: lock(min(timeout_sec, .05), **options))
     monkeypatch.setattr(spawning, 'spawn_detached', lambda *_a, **_k: pytest.fail('loser created a child'))
     monkeypatch.setattr(replacement, 'terminate', lambda *_a, **_k: pytest.fail('peer was terminated'))
     monkeypatch.setattr(replacement, 'request_replacement', lambda *_a, **_k: pytest.fail('peer was drained'))

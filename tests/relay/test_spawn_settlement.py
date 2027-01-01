@@ -171,25 +171,25 @@ _LISTENER = (
 
 
 def _listening_attempt(tmp_path, *, abandoned):
-    """A recorded start whose child holds a port and never publishes an identity."""
+    """A start a minute of whose time is left, whose child holds a port and never publishes an identity."""
     port_file = tmp_path / 'port'
     command = [getattr(sys, '_base_executable', sys.executable), '-I', '-c', _LISTENER, str(port_file)]
-    accepted, attempt = relay.spawn_daemon_process(command, env=dict(os.environ), boot_log=None)
+    accepted, attempt = relay.spawn_daemon_process(command, env=dict(os.environ), boot_log=None, ready_within_sec=60.0)
     assert accepted
     deadline = time.monotonic() + 15
     while not port_file.exists():
         assert time.monotonic() < deadline and attempt.process.poll() is None, 'the listener never bound'
         time.sleep(.05)
     port = int(port_file.read_text())
+    pending = {**json.loads(attempt.pending_path.read_text()), 'port': port}
     if abandoned:
         # The spawner is gone: its recorded start token no longer names a live process.
-        pending = json.loads(attempt.pending_path.read_text())
         pending['owner'] = {**pending['owner'], 'start': f"gone-{pending['owner']['start']}"}
-        attempt.pending_path.write_text(json.dumps(pending))
+    attempt.pending_path.write_text(json.dumps(pending))
     return attempt, port
 
 
-def test_relay_election_replaces_an_abandoned_start_holding_the_port(isolated_home, tmp_path, monkeypatch):
+def test_relay_replaces_an_abandoned_start_holding_the_port_once_its_time_is_over(isolated_home, tmp_path, monkeypatch):
     require_breakaway()
     attempt, port = _listening_attempt(tmp_path, abandoned=True)
     child = attempt.process
@@ -214,10 +214,57 @@ def test_relay_election_replaces_an_abandoned_start_holding_the_port(isolated_ho
     monkeypatch.setattr(relay, '_wait_local_daemon_identity', lambda *_a, **_k: True)
     try:
         assert relay.tcp_alive(LOOPBACK, port)
+        assert relay.maybe_spawn_daemon(LOOPBACK, port, timeout=.5) is False
+        assert started == [] and child.poll() is None
+        pending = json.loads(attempt.pending_path.read_text())
+        attempt.pending_path.write_text(json.dumps({**pending, 'written_at': pending['written_at'] - 60}))
         assert relay.maybe_spawn_daemon(LOOPBACK, port, timeout=10.0) is True
         # Settlement stopped the abandoned process and freed its port before the new start.
         assert started == [False]
         assert not attempt.pending_path.exists()
+    finally:
+        _cleanup(attempt)
+
+
+def test_relay_retires_a_joined_start_that_became_ready_between_two_looks(isolated_home, tmp_path, monkeypatch):
+    """Its starter is gone, so a record left here would later let a start stop the running service."""
+    require_breakaway()
+    attempt, port = _listening_attempt(tmp_path, abandoned=True)
+
+    def ready(*_args):
+        # The election has just found the start unfinished.
+        assert attempt.pending_path.exists()
+        (isolated_home / 'daemon.pid').write_text(json.dumps({
+            'schema': relay.PIDFILE_SCHEMA, 'pid': attempt.pid,
+            'process_start_token': relay.process_start_token(attempt.pid),
+        }))
+        return True
+
+    monkeypatch.setattr(relay, '_peer_is_ready', ready)
+    monkeypatch.setattr(relay, 'spawn_daemon_process', lambda *_a, **_k: pytest.fail('a second start began'))
+    try:
+        assert relay.maybe_spawn_daemon(LOOPBACK, port, timeout=10.0) is True
+        assert attempt.process.poll() is None
+        assert not attempt.pending_path.exists() and not attempt.state_path.exists()
+    finally:
+        _cleanup(attempt)
+
+
+def test_relay_uses_a_ready_service_although_it_cannot_retire_the_record(isolated_home, tmp_path, monkeypatch):
+    require_breakaway()
+    attempt, port = _listening_attempt(tmp_path, abandoned=True)
+
+    def busy(_fd):
+        raise OSError('the lock file is busy')
+
+    def ready(*_args):
+        monkeypatch.setattr(relay, 'take_spawn_lock', busy)
+        return True
+
+    monkeypatch.setattr(relay, '_peer_is_ready', ready)
+    try:
+        assert relay.maybe_spawn_daemon(LOOPBACK, port, timeout=10.0) is True
+        assert attempt.process.poll() is None
     finally:
         _cleanup(attempt)
 
@@ -232,7 +279,8 @@ def test_package_settlement_frees_only_an_abandoned_starts_port(isolated_home, t
         assert not spawning.settle_abandoned_start(LOOPBACK, unrecorded.getsockname()[1])
     attempt, port = _listening_attempt(tmp_path, abandoned=abandoned)
     try:
-        # A live spawner's start is still in progress and is never stopped.
+        # A live spawner's start is still in progress and is never stopped. Restart and disable
+        # free the port at once when the spawner is gone, although the start has time left.
         assert spawning.settle_abandoned_start(LOOPBACK, port) is abandoned
         if abandoned:
             assert_stopped(attempt.process)

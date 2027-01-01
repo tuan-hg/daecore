@@ -153,11 +153,118 @@ def test_timed_out_child_is_dead_before_the_next_election(isolated_home, monkeyp
             child.wait(timeout=5)
 
 
-def _sleeping_attempt():
+def _sleeping_attempt(**options):
     command = [getattr(sys, '_base_executable', sys.executable), '-I', '-c', 'import time; time.sleep(60)']
-    accepted, attempt = spawn_launch.spawn_daemon_process(command, env=dict(os.environ), boot_log=None)
+    accepted, attempt = spawn_launch.spawn_daemon_process(command, env=dict(os.environ), boot_log=None, **options)
     assert accepted
     return attempt
+
+
+def _lose_starter(attempt):
+    pending = json.loads(attempt.pending_path.read_text())
+    pending['owner']['start'] = f"gone-{pending['owner']['start']}"
+    attempt.pending_path.write_text(json.dumps(pending))
+
+
+@pytest.fixture
+def unattended(isolated_home):
+    """A running start with a minute of its time left, whose starter is gone."""
+    require_breakaway()
+    attempt = _sleeping_attempt(port=12345, ready_within_sec=60.0)
+    _lose_starter(attempt)
+    yield attempt
+    _cleanup(attempt)
+
+
+def _publish(home, attempt):
+    (home / 'daemon.pid').write_text(json.dumps({
+        'schema': protocol.PIDFILE_SCHEMA, 'pid': attempt.pid,
+        'process_start_token': processes.process_start_token(attempt.pid),
+    }))
+
+
+@pytest.mark.parametrize('on_demand', [True, False])
+def test_only_a_start_on_demand_joins_one_that_lost_its_starter(isolated_home, unattended, monkeypatch, on_demand):
+    """A search or an agent connection joins it. Restart, enable and maintenance want a fresh service."""
+    started, looks = [], []
+
+    def wait(seconds):
+        looks.append(seconds)
+        if len(looks) == 3:
+            _publish(isolated_home, unattended)
+
+    monkeypatch.setattr(spawning.time, 'sleep', wait)
+    monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: bool(looks))
+    monkeypatch.setattr(trust, 'daemon_trusted', lambda *_a, **_k: True)
+    monkeypatch.setattr(spawning, 'spawn_detached', lambda *_a, **_k: started.append(unattended.process.poll()))
+    monkeypatch.setattr(spawning, 'wait_for_daemon', lambda *_a, **_k: True)
+    assert spawning.spawn_and_wait('127.0.0.1', 12345, False, recover_untrusted=on_demand)
+    if on_demand:
+        assert started == [] and len(looks) == 3 and unattended.process.poll() is None
+    else:
+        assert looks == [] and len(started) == 1 and started[0] is not None, 'the old start still ran beside the new one'
+    assert not unattended.pending_path.exists()
+
+
+def test_a_start_on_demand_joins_one_that_loses_its_starter_during_the_election(isolated_home, monkeypatch):
+    require_breakaway()
+    with contextlib.ExitStack() as starter:
+        assert starter.enter_context(spawning.spawn_lock())
+        attempt = _sleeping_attempt(port=12345, ready_within_sec=60.0)
+        try:
+            def starter_dies(_seconds):
+                _lose_starter(attempt)
+                starter.close()
+
+            monkeypatch.setattr(spawning.time, 'sleep', starter_dies)
+            monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: False)
+            monkeypatch.setattr(spawning, 'spawn_detached', lambda *_a, **_k: pytest.fail('a second start began'))
+            monkeypatch.setattr(spawning, 'wait_for_daemon', lambda *_a, **_k: True)
+            assert spawning.spawn_and_wait('127.0.0.1', 12345, False, recover_untrusted=True)
+            assert attempt.process.poll() is None
+        finally:
+            _cleanup(attempt)
+
+
+@pytest.mark.parametrize('ends', ['crashes', 'hangs'])
+@pytest.mark.parametrize('budget_sec', [None, 30.0])
+def test_a_start_on_demand_replaces_a_joined_start_that_ends(unattended, monkeypatch, ends, budget_sec):
+    started, looks, clock = [], [], [100.0]
+
+    def wait(seconds):
+        looks.append(seconds)
+        clock[0] += 20.0
+        assert unattended.process.poll() is None
+        if ends == 'crashes':
+            unattended.process.kill()
+            unattended.process.wait(timeout=5)
+        else:
+            pending = json.loads(unattended.pending_path.read_text())
+            unattended.pending_path.write_text(json.dumps({**pending, 'written_at': pending['written_at'] - 60}))
+
+    def start(*_args, ready_within_sec, **_kwargs):
+        assert unattended.process.poll() is not None, 'the old start still ran beside the new one'
+        started.append(ready_within_sec)
+
+    monkeypatch.setattr(spawning.time, 'sleep', wait)
+    monkeypatch.setattr(spawning.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: False)
+    monkeypatch.setattr(spawning, 'spawn_detached', start)
+    monkeypatch.setattr(spawning, 'wait_for_daemon', lambda *_a, **_k: True)
+    assert spawning.spawn_and_wait('127.0.0.1', 12345, False, budget_sec=budget_sec, recover_untrusted=True)
+    assert len(looks) == 1
+    # Waiting does not shorten a new start, unless the caller set a deadline.
+    assert started == [pytest.approx(30.0 if budget_sec is None else 10.0)]
+
+
+def test_a_start_on_demand_leaves_a_joined_start_alone_when_its_own_time_is_up(unattended, monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(spawning.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(spawning.time, 'sleep', lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    monkeypatch.setattr(spawning, 'spawn_detached', lambda *_a, **_k: pytest.fail('a second start began'))
+    assert not spawning.spawn_and_wait('127.0.0.1', 12345, False, budget_sec=5, recover_untrusted=True)
+    assert clock[0] == pytest.approx(105.0, abs=.3)
+    assert unattended.process.poll() is None and unattended.pending_path.exists()
 
 
 def _cleanup(attempt):

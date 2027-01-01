@@ -179,7 +179,7 @@ def test_stale_listener_is_replaced_before_spawn_and_failure_blocks_doctor(
         listening[0] = False
         return recover
 
-    def start(host, port):
+    def start(host, port, **_options):
         calls.append(("spawn", host, port, False))
         return None
 

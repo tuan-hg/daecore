@@ -155,8 +155,8 @@ agent then gets Daecore's tools, and each tool's description says when to use it
 > before Daecore has started. The OpenAI Agents SDK waits 5 seconds unless you set
 > `client_session_timeout_seconds`.
 
-After a failed first try, wait half a minute before the next one. An immediate
-retry starts Daecore over.
+If your framework gives up before Daecore is ready, just connect again. Daecore keeps
+starting in the background, and the new connection works as soon as it's ready.
 
 ## When a connection fails
 

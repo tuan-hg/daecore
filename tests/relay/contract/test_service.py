@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import subprocess
 import sys
 import time
@@ -21,6 +20,7 @@ from tests._helpers.processes import kill_process_tree
 from tests._helpers.setup import allow_source_checkout_setup, run_host_setup
 from tests.e2e._drill_harness import drill_env
 from tests.relay.contract._page import saved_memory
+from tests.relay.contract._process import service_command
 
 
 def _model_free_service(home, *, site=None):
@@ -106,19 +106,6 @@ def test_real_tool_inventory_and_durable_write_across_host_reconnect(relay, pyte
             assert inspection['created_by'] == {'client': 'fixture', 'model': 'offline-test'}
 
 
-def _service_command(folder):
-    """A `daecore` command whose service is this checkout's, without models."""
-    service = [sys.executable, str(Path(__file__).with_name('_service.py'))]
-    command = folder / ('daecore.cmd' if os.name == 'nt' else 'daecore')
-    folder.mkdir()
-    if os.name == 'nt':
-        command.write_text(f'@{subprocess.list2cmdline(service)} %*\n', encoding='utf-8')
-    else:
-        command.write_text(f'#!/bin/sh\nexec {shlex.join(service)} "$@"\n', encoding='utf-8')
-        command.chmod(0o700)
-    return command
-
-
 @pytest.mark.e2e
 def test_the_connection_file_starts_a_stopped_service_on_the_chosen_port(relay, tmp_path, monkeypatch):
     from daecore.operations.contract import Initiator
@@ -127,7 +114,7 @@ def test_the_connection_file_starts_a_stopped_service_on_the_chosen_port(relay, 
     env = drill_env(relay.home, starts_service=True)
     env['PYTHONPATH'] = str(Path(__file__).resolve().parents[3]) + os.pathsep + env['PYTHONPATH']
     port = int(env.pop('DAECORE_DAEMON_PORT'))
-    command = _service_command(tmp_path / 'bin')
+    command = service_command(tmp_path / 'bin', Path(__file__).with_name('_service.py'))
     (relay.home / 'memory').mkdir()
     (relay.home / 'daecore.toml').write_text(f'schema_version = 2\n[setup.daemon]\nport = {port}\n', encoding='utf-8')
     monkeypatch.setenv('DAECORE_HOME', str(relay.home))

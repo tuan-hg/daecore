@@ -85,16 +85,10 @@ class DaemonInterpreter(NamedTuple):
 
 
 def daemon_interpreter() -> DaemonInterpreter:
-    """Resolve the daemon interpreter together with its venv launcher.
+    """Resolve the daemon interpreter together with its venv launcher, once.
 
-    One choice, made once. The shared selector chooses intact current, the
-    update target, then the newest verified eligible managed runtime;
-    committed evidence without an intact target refuses, and only an
-    installation without managed evidence uses this process's interpreter.
-    On Windows the base interpreter is chosen in place of the venv stub and
-    the stub is carried along with whether this is a managed selection. The
-    child environment follows that choice even if the runtime pointer
-    changes before spawn.
+    Only an installation without managed evidence uses this process's interpreter. The child environment follows this
+    choice even if the runtime pointer changes before the spawn.
     """
     selection = runtime_selection.select_runtime(home())
     target_python = trust.selected_runtime_python(selection)
@@ -109,12 +103,7 @@ def daemon_interpreter() -> DaemonInterpreter:
 
 
 def _remove_shadowing_pythonpath_entries(env: dict[str, str]) -> None:
-    """Drop every PYTHONPATH entry that carries an importable ``daecore``.
-
-    However the spawner acquired its own package, a source checkout on
-    ``PYTHONPATH`` or another install directory, any such entry would shadow
-    the managed runtime's code inside the daemon.
-    """
+    """Drop every PYTHONPATH entry with an importable ``daecore``: it would shadow the managed runtime's code."""
     existing = env.get("PYTHONPATH")
     if not existing:
         return
@@ -131,15 +120,8 @@ def _remove_shadowing_pythonpath_entries(env: dict[str, str]) -> None:
 def daemon_spawn_env(interpreter: DaemonInterpreter) -> dict[str, str]:
     """Build the detached daemon env without leaking dev source into stable runtimes.
 
-    A side-by-side runtime is the isolation boundary: when the daemon will run
-    the managed target, every ``PYTHONPATH`` entry that carries a ``daecore``
-    package (the source checkout this process imported from, or any other)
-    is removed from the child's environment so the daemon serves only the
-    selected runtime's code. The selection carries both this isolation rule
-    and the Windows venv launcher hint; no mutable pointer is re-read here.
-    An inherited launcher hint cannot override the selected interpreter.
-    Managed starts also use -I: neither the working directory nor Python's
-    environment and user-site imports may override that selected package.
+    A managed runtime serves only its own code, so its command also uses ``-I``. An inherited launcher hint cannot
+    override the selected interpreter.
     """
     env = child_environment()
     from daecore.daemon.runtime import recorded_seed_venv
@@ -157,11 +139,7 @@ def daemon_spawn_env(interpreter: DaemonInterpreter) -> dict[str, str]:
 def _is_spawn_process_monitor(value: object) -> bool:
     """Whether a spawn result can report that its child has exited.
 
-    Direct spawns return ``subprocess.Popen``. A Windows spawner inside a
-    host Job Object uses the WMI broker and returns a PID-backed monitor with
-    the same ``poll()`` boundary. Treating only ``Popen`` as a child made a
-    successful broker spawn look like a maintenance refusal, so the spawner
-    abandoned readiness immediately while the daemon was still starting.
+    A start through the Windows broker has no ``Popen``. Taken for a refusal, it would end the wait at once.
     """
     return callable(getattr(value, 'poll', None))
 
@@ -171,27 +149,14 @@ def spawn_detached(
     port: int,
     *,
     install_transaction_id: str | None = None,
+    ready_within_sec: float | None = None,
 ):
-    """Spawn `daecore serve` as a detached background process.
+    """Spawn `daecore serve` as a detached background process, and return the attempt that tracks it.
 
-    Stdin/stdout are redirected to DEVNULL so the daemon never inherits
-    the stdio MCP transport a launcher is about to use; stderr is
-    appended to the shared daemon boot log so a spawn that dies before
-    (or after) binding leaves a diagnosable artifact.
-    On Windows, a spawner inside a host-owned Job Object delegates creation
-    to the native-free WMI broker; an uncontained spawner uses ordinary
-    detached creation. This prevents host teardown from killing the daemon,
-    while CREATE_NEW_PROCESS_GROUP still prevents Ctrl+C from propagating.
-    POSIX uses `start_new_session` for the same effect. The full env is
-    forwarded so DAECORE_HOME / PYTHONPATH propagate — otherwise a
-    custom-pathed spawner would spawn a daemon reading stale defaults.
-    Returns an attempt monitor carrying child liveness and the typed startup
-    outcome. The readiness waiter closes its private reservation afterward.
-    When lifecycle maintenance or a peer startup owns the external lease, returns
-    its structured decision and does not create a process. ``daecore serve``
-    independently acquires the STARTUP lease, closing the advisory
-    check-to-spawn race. Package callers use ``spawn_and_wait`` so this
-    low-level creation step runs inside the spawn election.
+    The child does not inherit the stdio MCP transport of a launcher. Its stderr goes to the shared boot log, so a start
+    that dies leaves its reason there. While maintenance or a peer startup holds the external lease, this returns that
+    refusal and creates nothing. ``daecore serve`` takes the STARTUP lease itself, which closes the gap after this check.
+    Callers use ``spawn_and_wait``, which elects first.
     """
     from daecore.daemon.spawn_guard import daemon_spawn_refusal, render_daemon_spawn_refusal
 
@@ -225,6 +190,8 @@ def spawn_detached(
         cmd,
         env=spawn_env,
         boot_log=boot_log,
+        port=port,
+        ready_within_sec=ready_within_sec,
     )
     if not accepted:
         raise OSError("Windows job-isolated daemon broker could not start")
@@ -248,10 +215,8 @@ def _startup_lease_released() -> bool:
         if decision.mode is LifecycleMode.STARTUP:
             return False
         if decision.mode in {LifecycleMode.MAINTENANCE, LifecycleMode.HOST_CONFIG}:
-            # The daemon is already identity-verified. A maintenance lease is
-            # not unfinished startup publication; the request path owns the
-            # typed maintenance refusal instead of making the caller wait
-            # until its cold-start budget expires.
+            # Maintenance around a verified daemon is no unfinished start. The
+            # request itself reports it, so the caller need not wait here.
             return True
         return False
     except (LifecycleGateError, OSError):
@@ -271,20 +236,10 @@ def wait_for_daemon(
 ) -> bool:
     """Poll until TCP, ownership, health, and startup publication are ready.
 
-    TCP can bind before the daemon's pidfile writer replaces stale state.
-    Waiting for the same trust predicate used before proxying prevents a
-    false ownership failure immediately after a successful spawn. The
-    pidfile writer also launches background services before releasing the
-    external STARTUP lease. Waiting for that release prevents a successful
-    restart or MCP demand-start from handing its very next request to a
-    daemon that still refuses normal admission as startup maintenance.
-
-    ``adopt_compatible`` is forwarded to :func:`daemon_trusted`: True on
-    the reconnect/adoption path so a post-update daemon of the same protocol is
-    accepted; False (default) keeps the exact-install check for fresh spawns.
-    A typed peer-startup or handoff outcome keeps the wait alive. A refusal,
-    failure, or unclassified child exit ends it. Exit codes alone cannot
-    distinguish a peer from a disabled installation or a brokered failure.
+    TCP can bind before the pidfile names this daemon, and the daemon refuses requests until it releases its STARTUP
+    lease. ``adopt_compatible`` accepts a post-update daemon of the same protocol; a fresh spawn needs this install.
+    A typed peer-startup or handoff outcome keeps the wait alive. A refusal, a failure or an exit without an outcome
+    ends it, because an exit code alone cannot tell a peer from a disabled installation.
     """
     deadline = time.monotonic() + timeout_sec
     tcp_seen = False
@@ -306,14 +261,11 @@ def wait_for_daemon(
 
 
 @contextlib.contextmanager
-def spawn_lock(timeout_sec: float = 5.0) -> Iterator[bool]:
-    """Hold the user-wide spawn lock for the block; yield whether it was won.
+def spawn_lock(timeout_sec: float = 5.0, *, join_port: int | None = None) -> Iterator[bool]:
+    """Hold the user-wide spawn lock for the block; yield whether a new start may begin.
 
-    The OS owns the lock for the handle's lifetime: a slow startup cannot
-    lose it to an age heuristic, and a crashed owner releases it immediately.
-    The file stays in the control namespace so concurrent readers always
-    lock the same inode. Its bytes are diagnostic, not ownership evidence.
-    A caller that cannot acquire it waits for the peer daemon instead.
+    The OS owns the lock: a slow start cannot lose it to its age, and a crashed owner releases it at once. The bytes in
+    the file are diagnostic. A caller that cannot get the lock waits for the peer's daemon instead.
     """
     from daecore._exclusive_lock import LockHeldError, acquire_exclusive
     from daecore.lifecycle_gate import spawn_lock_path
@@ -338,7 +290,7 @@ def spawn_lock(timeout_sec: float = 5.0) -> Iterator[bool]:
                 )
                 break
             else:
-                yield spawn_tracking.settle_pending_spawn(home())
+                yield spawn_tracking.settle_pending_spawn(home(), join_port=join_port)
                 return
         if last_permission_error is not None:
             stderr_note(
@@ -356,10 +308,8 @@ _SETTLED_ENDPOINT_DOWN_SEC = 2.0
 def settle_abandoned_start(host: str, port: int) -> bool:
     """Whether settling a recorded start left the endpoint free.
 
-    A start whose spawner is gone can leave its process on the endpoint
-    without a published identity, which no ownership proof can name.
-    Settlement under the spawn election stops only such processes; a
-    published daemon, or a listener no start recorded, keeps the endpoint.
+    A start whose spawner is gone can leave a process on the endpoint that no ownership proof can name. Only that is
+    stopped: a published daemon, or a listener no start recorded, keeps the endpoint.
     """
     if not spawn_records.pending_spawn_path(home()).exists():
         return False
@@ -392,9 +342,8 @@ def wait_for_peer_daemon(
 ) -> bool:
     """Adopt a peer only after the same identity/publication proof as a spawn.
 
-    A loser's election grants no right to create or replace a process. The
-    winner's private outcome channel is not shared: failed or uncertain peer
-    starts remain bounded by this readiness deadline, without a second child.
+    The loser of an election may not create or replace a process, and it cannot see the winner's outcome. So a failed
+    peer start ends only at this deadline.
     """
     from daecore.daemon.spawn_guard import (
         daemon_spawn_refusal,
@@ -416,9 +365,8 @@ def wait_for_peer_daemon(
             host, port, timeout_sec=remaining, explicit_url=explicit_url,
         ):
             break
-        # Ordinary readiness permits maintenance around a running daemon.
-        # A new adoption must still be admitted after the wait, since disable
-        # or destructive maintenance may have begun during peer startup.
+        # Readiness permits maintenance around a running daemon, but disable or
+        # destructive maintenance may have begun during the wait.
         refusal = daemon_spawn_refusal(install_transaction_id=install_transaction_id)
         if refusal is None:
             return True
@@ -452,7 +400,7 @@ class _DaemonStart:
         self.install_transaction_id = install_transaction_id
         self.caller_deadline = budget_sec is not None
         self.cleanup = cleanup
-        self.base_timeout = spawn_timeout()
+        self.intervals = [min(spawn_timeout() * 2 ** n, _ATTEMPT_CEILING_SEC) for n in range(_START_ATTEMPTS)]
         self.budget = SpawnBudget(
             float(_env_get('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC'))
             if budget_sec is None
@@ -469,6 +417,17 @@ class _DaemonStart:
 
     def _note_budget_exceeded(self) -> None:
         stderr_note(budget_exceeded_message(self.host, self.port), bounded=True)
+
+    def await_unattended_start(self) -> None:
+        """Let a start that lost its starter finish, outside the election, so that a restart can still end it."""
+        while not self.budget.exceeded and spawn_tracking.unattended_start_runs(home(), self.port):
+            time.sleep(0.25)
+        self._renew_budget()
+
+    def _renew_budget(self) -> None:
+        """What came before this start may have used up the default allowance. A caller's own deadline stands."""
+        if not self.caller_deadline:
+            self.budget = SpawnBudget(self.budget.total_seconds)
 
     def follow_peer(self) -> bool:
         return wait_for_peer_daemon(
@@ -489,18 +448,13 @@ class _DaemonStart:
         if not replacement.recover_untrusted_daemon(self.host, self.port):
             stderr_note(f'daecore: Daecore at {self.host}:{self.port} could not be replaced safely.', bounded=True)
             return False
-        if not self.caller_deadline:
-            # Graceful drain can consume the whole default startup
-            # allowance. Once it stops the old daemon, retain the same
-            # startup opportunity that the former outer callers gave it.
-            self.budget = SpawnBudget(self.budget.total_seconds)
+        self._renew_budget()
         return True
 
     def run_attempts(self) -> bool:
-        for attempt in range(1, _START_ATTEMPTS + 1):
+        for attempt, allowance in enumerate(self.intervals, start=1):
             if self.out_of_budget():
                 return False
-            allowance = min(self.base_timeout * (2 ** (attempt - 1)), _ATTEMPT_CEILING_SEC)
             # Don't re-spawn if a previous attempt's daemon eventually bound
             # while the spawner was waiting between attempts.
             if attempt > 1 and identity.tcp_alive(self.host, self.port):
@@ -524,10 +478,9 @@ class _DaemonStart:
         if self.out_of_budget():
             return False
         try:
-            created = (
-                spawn_detached(self.host, self.port, install_transaction_id=self.install_transaction_id)
-                if self.install_transaction_id is not None
-                else spawn_detached(self.host, self.port)
+            created = spawn_detached(
+                self.host, self.port, install_transaction_id=self.install_transaction_id,
+                ready_within_sec=self.budget.cap_timeout(sum(self.intervals)),
             )
         except runtime_selection.DaemonRuntimeError as exc:
             stderr_note(f'daecore: Daecore start refused — {exc}', bounded=True)
@@ -556,9 +509,7 @@ class _DaemonStart:
         if self.spawned_process is not None:
             wait_kwargs['spawned_process'] = self.spawned_process
         if wait_for_daemon(self.host, self.port, **wait_kwargs):
-            # The bounded wait already checks ownership, runtime, health and
-            # startup publication. A second probe can transiently fail after
-            # that success, outside the wait's retry and deadline handling.
+            # No second probe: it could fail for a moment, outside this wait's retries and deadline.
             return True
         if spawn_tracking.spawn_wait_disposition(self.spawned_process) != 'wait':
             stderr_note(
@@ -584,21 +535,16 @@ def spawn_and_wait(
     budget_sec: float | None = None,
     recover_untrusted: bool = False,
 ) -> bool:
-    """Own the spawn election, then start or adopt one verified daemon.
+    """Own the spawn election, then start or adopt one verified daemon. No caller may already hold spawn.lock.
 
-    Every package caller enters here without already holding spawn.lock.
-    Losers only wait; the winner rechecks admission and the endpoint, then
-    holds the same user-wide lock as the relay through its complete attempt.
-    Demand callers may request ownership-proven stale-daemon recovery inside
-    that election, so a loser cannot terminate the elected peer.
+    ``recover_untrusted`` marks a start on demand. It waits for one that lost its starter but still runs, which the
+    other callers replace. It may also recover an ownership-proven stale daemon, inside the election, so that a loser
+    cannot terminate the elected peer.
 
-    One accepted child can receive three readiness intervals (1, 2, and 4
-    times DAECORE_SPAWN_TIMEOUT, each capped at 300 seconds). They never
-    create another child. ``budget_sec`` (default
-    DAECORE_LAUNCHER_SPAWN_BUDGET_SEC) bounds startup. An explicit caller budget
-    also includes election and stale-daemon recovery. Without that deadline,
-    a completed graceful recovery retains a fresh configured startup allowance
-    and losing the election uses the independent peer-wait allowance.
+    One child gets three readiness intervals (1, 2 and 4 times DAECORE_SPAWN_TIMEOUT, each at most 300 seconds).
+    ``budget_sec`` bounds them together with the waiting, the election and the recovery. Its default,
+    DAECORE_LAUNCHER_SPAWN_BUDGET_SEC, begins again after the waiting and after a recovery, and a loser waits for the
+    separate peer allowance.
     """
     from daecore.daemon.spawn_guard import (
         daemon_spawn_refusal,
@@ -608,9 +554,13 @@ def spawn_and_wait(
 
     with contextlib.ExitStack() as cleanup:
         start = _DaemonStart(host, port, explicit_url, install_transaction_id, budget_sec, cleanup)
+        if recover_untrusted:
+            start.await_unattended_start()
         if start.out_of_budget():
             return False
-        elected = cleanup.enter_context(spawn_lock(timeout_sec=start.budget.cap_timeout(5.0)))
+        elected = cleanup.enter_context(spawn_lock(
+            timeout_sec=start.budget.cap_timeout(5.0), join_port=port if recover_untrusted else None,
+        ))
         if not elected:
             return start.follow_peer()
         refusal = daemon_spawn_refusal(install_transaction_id=install_transaction_id)

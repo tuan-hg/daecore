@@ -12,7 +12,6 @@ from daecore.relay_support import (
     processes,
     runtime_selection,
     spawn_broker,
-    spawn_records,
     spawn_tracking,
 )
 
@@ -66,9 +65,7 @@ def _relay_spawn_env(prefix: list[str]) -> dict[str, str]:
 def _windows_process_in_job() -> bool:
     """Whether this process belongs to any Windows Job Object.
 
-    MCP hosts commonly place stdio servers in a kill-on-close job. A child
-    inherits that job unless every job in the parent chain permits explicit
-    breakaway; console detachment alone does not change that ownership.
+    MCP hosts often end a stdio server with its job. A child inherits the job unless every parent job allows breakaway.
     """
     if os.name != "nt":
         return False
@@ -95,11 +92,9 @@ def _windows_process_in_job() -> bool:
 
 
 def service_command(cmd: list[str], env: dict[str, str]) -> list[str]:
-    """Select the managed service image before either direct or broker launch.
+    """Select the managed service image before either direct or broker launch. The venv stays its Python environment.
 
-    Keep the original venv as the Python environment and runtime pin. The
-    Windows relay normally names its redirector, while the package has
-    already selected the base interpreter and supplied its venv hint.
+    The Windows relay names the venv's redirector. The package has already chosen the base interpreter and venv hint.
     """
     python = Path(cmd[0])
     if cmd[1:5] != ['-I', '-m', 'daecore.cli', 'serve'] or not python.is_absolute():
@@ -130,10 +125,12 @@ def spawn_daemon_process(
     *,
     env: dict[str, str] | None,
     boot_log,
-    startup_allowance_sec: float = spawn_records.SPAWN_RECOVERY_WAIT_SEC,
+    port: int | None = None,
+    ready_within_sec: float | None = None,
 ) -> tuple[bool, object | None]:
     """Start the service in the current folder: directly, or through the WMI broker inside a job.
 
+    The caller waits ``ready_within_sec`` for it on ``port``, and so does the next start if the caller dies.
     Returns whether it was started, with the attempt that tracks it."""
     child_env = environment.child_environment(env, handoff={
         name: env[name] for name in ('DAECORE_INSTALL_TRANSACTION_ID', 'DAECORE_SEED_VENV')
@@ -141,7 +138,7 @@ def spawn_daemon_process(
     })
     cmd = service_command(cmd, child_env)
     with _closed_afterwards(boot_log):
-        attempt = _reserved_attempt(child_env, startup_allowance_sec)
+        attempt = _reserved_attempt(child_env, port, ready_within_sec)
         launch, trouble = ((_launch_by_broker, 'the start broker failed') if _windows_process_in_job()
                            else (_launch_directly, 'the daemon could not be started'))
         try:
@@ -171,11 +168,13 @@ def _closed_afterwards(boot_log):
                 boot_log.close()
 
 
-def _reserved_attempt(env: dict[str, str], allowance_sec: float) -> spawn_tracking.DaemonSpawnAttempt:
+def _reserved_attempt(
+    env: dict[str, str], port: int | None, ready_within_sec: float | None,
+) -> spawn_tracking.DaemonSpawnAttempt:
     """An attempt that other starts can see before its process exists."""
     attempt = spawn_tracking.DaemonSpawnAttempt(env)
     try:
-        attempt.reserve(allowance_sec)
+        attempt.reserve(port=port, ready_within_sec=ready_within_sec)
     except OSError:
         attempt.close()
         raise

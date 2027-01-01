@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 import os
 import queue
+import shlex
 import subprocess
+import sys
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -16,6 +18,19 @@ WAIT = 20  # Deadlock guard, never a performance assertion.
 
 def result(rid, value):
     return {'jsonrpc': '2.0', 'id': rid, 'result': value}
+
+
+def service_command(folder: Path, script: Path) -> Path:
+    """A `daecore` command that runs the script, for a relay that starts its own service."""
+    folder.mkdir(exist_ok=True)
+    words = [sys.executable, str(script)]
+    command = folder / ('daecore.cmd' if os.name == 'nt' else 'daecore')
+    if os.name == 'nt':
+        command.write_text(f'@{subprocess.list2cmdline(words)} %*\n', encoding='utf-8')
+    else:
+        command.write_text(f'#!/bin/sh\nexec {shlex.join(words)} "$@"\n', encoding='utf-8')
+        command.chmod(0o700)
+    return command
 
 
 class Host:

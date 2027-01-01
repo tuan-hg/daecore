@@ -11,11 +11,12 @@ import time
 
 import pytest
 
-from tests._helpers.processes import assert_stopped, require_breakaway
+from tests._helpers.processes import assert_stopped, kill_process_tree, require_breakaway
 from tests.relay._support import load_relay
 
 WAIT = 915.0  # Three 300-second readiness intervals and the broker's 15 seconds.
 OWNER = {'pid': 10101, 'start': 'recorded-owner'}
+PORT = 17424
 
 
 @pytest.fixture
@@ -31,7 +32,7 @@ def recovery(tmp_path, monkeypatch):
     return relay, tmp_path, clock, owner_state
 
 
-def _reserve(recovery, *, child=False):
+def _reserve(recovery, *, child=False, **waiting):
     relay, _home, clock, _owner = recovery
     if child:
         accepted, attempt = relay.spawn_daemon_process(
@@ -43,7 +44,7 @@ def _reserve(recovery, *, child=False):
         attempt = relay.DaemonSpawnAttempt({})
         attempt.reserve()
     pending = json.loads(attempt.pending_path.read_text())
-    pending.update(owner=OWNER, written_at=clock[0], startup_allowance_sec=WAIT)
+    pending.update(owner=OWNER, written_at=clock[0], startup_allowance_sec=WAIT, **waiting)
     attempt.pending_path.write_text(json.dumps(pending))
     state = json.loads(attempt.state_path.read_text())
     state['owner'] = OWNER
@@ -194,12 +195,12 @@ def test_expiry_cannot_retire_a_paused_brokers_reservation(recovery, monkeypatch
 def test_reservation_records_owner_time_and_preserves_them_on_cancel(recovery):
     relay, _home, clock, _owner = recovery
     attempt = relay.DaemonSpawnAttempt({})
-    attempt.reserve(startup_allowance_sec=1200)
+    attempt.reserve(ready_within_sec=1200)
     initial = json.loads(attempt.pending_path.read_text())
     assert initial['owner'] == json.loads(attempt.state_path.read_text())['owner']
     assert initial['owner']['pid'] == os.getpid() and initial['owner']['start']
     assert initial['written_at'] == clock[0]
-    assert initial['startup_allowance_sec'] == 1200
+    assert initial['startup_allowance_sec'] == initial['ready_within_sec'] == 1200
     _break_state(attempt, 'dispatch')
     clock[0] += 100
     assert not attempt.finish()
@@ -294,6 +295,105 @@ def test_a_recorded_live_child_is_stopped_before_releasing(recovery, interrupted
             attempt.process.kill()
         attempt.process.wait(timeout=5)
         attempt.close()
+
+
+@pytest.fixture
+def unattended(recovery):
+    """A start whose process runs. Its starter would have waited a minute for it, and is gone."""
+    require_breakaway()
+    attempt = _reserve(recovery, child=True, port=PORT, ready_within_sec=60)
+    yield attempt
+    if attempt.process.poll() is None:
+        kill_process_tree(attempt.process)
+    attempt.process.wait(timeout=5)
+    attempt.close()
+
+
+def _records(attempt):
+    return attempt.pending_path.read_bytes(), attempt.state_path.read_bytes()
+
+
+def _publish(relay, home, attempt):
+    (home / 'daemon.pid').write_text(json.dumps({
+        'schema': relay.PIDFILE_SCHEMA, 'pid': attempt.pid, 'process_start_token': relay.process_start_token(attempt.pid),
+    }))
+
+
+@pytest.mark.parametrize('pidfile', ['missing', 'unreadable'])
+def test_a_running_start_without_its_starter_is_joined_until_its_time_is_over(recovery, unattended, pidfile):
+    relay, home, clock, _owner = recovery
+    if pidfile == 'unreadable':
+        (home / 'daemon.pid').write_text('{incomplete')
+    began, records = clock[0], _records(unattended)
+    for age in (0, 59):
+        clock[0] = began + age
+        with relay.daemon_spawn_election(home, PORT) as elected:
+            assert not elected, 'a second start began beside a running one'
+        assert unattended.process.poll() is None and _records(unattended) == records
+    assert f'a new start waits up to {60 - age}s more' in relay.pending_spawn_message(home)
+    clock[0] = began + 60
+    (home / 'daemon.pid').unlink(missing_ok=True)
+    with relay.daemon_spawn_election(home, PORT) as elected:
+        assert elected, 'a start that hangs was never replaced'
+        assert_stopped(unattended.process)
+    assert not unattended.pending_path.exists()
+
+
+def test_a_joined_start_that_ends_is_replaced_at_once(recovery, unattended):
+    relay, home, _clock, _owner = recovery
+    with relay.daemon_spawn_election(home, PORT) as elected:
+        assert not elected
+    kill_process_tree(unattended.process)
+    with relay.daemon_spawn_election(home, PORT) as elected:
+        assert elected
+    assert not unattended.pending_path.exists()
+
+
+@pytest.mark.parametrize('age', [1, 61])
+def test_a_joined_start_that_became_ready_is_kept_and_its_record_retired(recovery, unattended, age):
+    relay, home, clock, _owner = recovery
+    clock[0] += age
+    _publish(relay, home, unattended)
+    with relay.daemon_spawn_election(home, PORT) as elected:
+        assert elected
+    assert unattended.process.poll() is None
+    assert not unattended.pending_path.exists() and not unattended.state_path.exists()
+
+
+@pytest.mark.parametrize('ended', ['reservation', 'progress'])
+def test_a_start_that_was_called_off_is_not_joined(recovery, unattended, ended):
+    relay, home, _clock, _owner = recovery
+    path = unattended.pending_path if ended == 'reservation' else unattended.state_path
+    path.write_text(json.dumps({**json.loads(path.read_text()), 'cancelled': True}))
+    with relay.daemon_spawn_election(home, PORT) as elected:
+        assert elected
+        assert_stopped(unattended.process)
+
+
+@pytest.mark.parametrize('wanted', ['another port', 'another home', 'a fresh service'])
+def test_a_start_of_another_service_is_not_joined(recovery, unattended, wanted):
+    """The caller could not use that service, or asked for a new one. It would wait in vain."""
+    relay, home, _clock, _owner = recovery
+    if wanted == 'another home':
+        home = home / 'another'
+        home.mkdir()
+    port = {'another port': PORT + 1, 'a fresh service': None}.get(wanted, PORT)
+    with relay.daemon_spawn_election(home, port) as elected:
+        assert elected
+        assert_stopped(unattended.process)
+
+
+@pytest.mark.parametrize('recorded', [None, 0, -5, '60', True, float('nan'), float('inf'), 10 ** 500, WAIT + 1, 'absent'])
+def test_a_start_without_a_usable_time_is_replaced_at_once(recovery, unattended, recorded):
+    relay, home, _clock, _owner = recovery
+    pending = {**json.loads(unattended.pending_path.read_text()), 'ready_within_sec': recorded}
+    if recorded == 'absent':
+        # An older version of Daecore began this start.
+        pending.pop('ready_within_sec')
+    unattended.pending_path.write_text(json.dumps(pending))
+    with relay.daemon_spawn_election(home, PORT) as elected:
+        assert elected
+        assert_stopped(unattended.process)
 
 
 def test_live_child_that_cannot_be_stopped_is_not_abandoned(recovery, monkeypatch):

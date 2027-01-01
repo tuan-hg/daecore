@@ -20,7 +20,6 @@ from daecore.relay_support import (
     runtime_selection,
     spawn_broker,
     spawn_launch,
-    spawn_records,
     spawn_tracking,
     start_barriers,
     startup_files,
@@ -65,12 +64,9 @@ def _wait_local_daemon_identity(
 def take_spawn_lock(fd: int) -> bool:
     """Take the user-wide spawn lock on an open descriptor without waiting: whether it was won.
 
-    Both spawners elect through this, the relay and ``spawning.spawn_lock``.
-    On Windows it locks the past-EOF byte ``_exclusive_lock`` uses; elsewhere the
-    whole file. Only contention reads as a loss; any other fault is raised.
-    Closing the descriptor, including on process death, releases ownership. A
-    contender never unlinks or replaces the file; only a completed purge
-    removes it, so a winner re-checks that its path still names the file.
+    The relay and ``spawning.spawn_lock`` both elect through this, on Windows by the past-EOF byte that
+    ``_exclusive_lock`` uses. Closing the descriptor releases the lock, and so does the death of its process.
+    Only a completed purge removes the file, so a winner checks that its path still names it.
     """
     try:
         if os.name == 'nt':
@@ -90,12 +86,11 @@ def take_spawn_lock(fd: int) -> bool:
 
 
 @contextlib.contextmanager
-def daemon_spawn_election(home: Path):
+def daemon_spawn_election(home: Path, join_port: int | None = None):
     """The relay's one attempt at the spawn lock, settled once when won.
 
-    The relay writes nothing into the file; the package's diagnostic record,
-    if any, stays as it was. A lock won on a file that a purge removed
-    meanwhile is dropped and taken on the current file, once.
+    It leaves the package's diagnostic record in the file as it is. A lock won on a file that a purge removed meanwhile
+    is dropped and taken on the current file, once.
     """
     path = startup_files.spawn_lock_path(home)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -115,7 +110,7 @@ def daemon_spawn_election(home: Path):
         os.close(fd)
         fd, won = None, False
     try:
-        yield won and spawn_tracking.settle_pending_spawn(home)
+        yield won and spawn_tracking.settle_pending_spawn(home, join_port=join_port)
     finally:
         if fd is not None:
             os.close(fd)
@@ -129,17 +124,11 @@ def _spawn_turn(
 ) -> str:
     """Return ``ready``, ``lead``, ``occupied`` or ``refused`` for one cold-start attempt.
 
-    The lifecycle lease is transient coordination. ``daecore enable`` can
-    still own it after removing the disable sentinel, and another relay can
-    own it while its daemon is starting. Neither case is a failed first call:
-    wait inside this caller's existing spawn budget, adopt the peer daemon if
-    it appears, or become the spawn leader after the lease clears.
+    ``daecore enable`` or a service that is starting can hold the lifecycle lease for a while. That is no failure, so
+    this waits until the lease clears or the service is ready.
 
-    ``occupied`` is a listener that answers without a published identity and
-    that the election's settlement left in place: a process no start recorded,
-    or another program. A ``serve`` started into it could not bind. A daemon
-    that did publish can answer ``/health`` slowly just after it starts, so a
-    listener first gets ``_OCCUPIED_GRACE_SEC`` to prove its identity.
+    ``occupied`` is a listener that no start recorded, or another program: a ``serve`` started into it could not bind.
+    It first gets ``_OCCUPIED_GRACE_SEC``, because a daemon that has just started can answer ``/health`` slowly.
     """
     grace_ends: float | None = None
     while True:
@@ -174,9 +163,8 @@ def _turn_before_asking_the_port() -> str | None:
     if refusal is not None:
         return _refused(refusal)
     if start_barriers._native_maintenance_artifact_refusal() is not None:
-        # The native-free relay cannot adjudicate encrypted operation
-        # journals. Elect a leader so the package-backed ``serve`` child
-        # can run the one recovery coordinator before daemon startup.
+        # This helper cannot read encrypted operation journals. The ``serve`` child
+        # of a leader can, and it finishes the recovery before it starts.
         owner = start_barriers._native_lifecycle_spawn_refusal()
         if owner is not None:
             return _refused(owner)
@@ -228,7 +216,8 @@ def _start_and_wait(prefix: list[str], host: str, port: int, *, deadline: float)
         accepted, process = spawn_launch.spawn_daemon_process(
             cmd, env=spawn_launch._relay_spawn_env(prefix),
             boot_log=_open_daemon_boot_log(cmd),
-            startup_allowance_sec=max(spawn_records.SPAWN_RECOVERY_WAIT_SEC, deadline - time.monotonic()),
+            port=port,
+            ready_within_sec=deadline - time.monotonic(),
         )
     except spawn_broker.SpawnRequestWithdrawn as exc:
         diagnostics.stderr_note(f'daecore relay: {diagnostics.exception_reason(exc)}', bounded=True)
@@ -246,10 +235,8 @@ def _start_and_wait(prefix: list[str], host: str, port: int, *, deadline: float)
 def maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
     """Elect one starter across processes, then start or attach within a budget.
 
-    Losers observe identity without taking the lifecycle lease. The elected
-    relay owns spawn.lock through child refusal, failure, publication, or its
-    deadline. Serve's startup and lifetime leases remain authoritative if a
-    relay dies between creating a child and that child's startup acquisition.
+    The elected relay holds spawn.lock until its child serves, fails or runs out of time. If the relay dies first, the
+    service's own startup and lifetime leases still let only one serve.
     """
     deadline = time.monotonic() + min(max(0.0, timeout), _MAX_WAIT_SEC)
     try:
@@ -271,10 +258,11 @@ def _start_or_attach(host: str, port: int, *, deadline: float) -> bool:
         if refusal is not None:
             _refused(refusal)
             return False
-        with daemon_spawn_election(home_location.daecore_home()) as elected:
+        with daemon_spawn_election(home_location.daecore_home(), port) as elected:
             if elected:
                 return _spawn_elected_daemon(host, port, deadline=deadline)
         if _peer_is_ready(host, port):
+            _retire_joined_start(port)
             return True
         if time.monotonic() >= deadline:
             message = spawn_tracking.pending_spawn_message(home_location.daecore_home())
@@ -282,6 +270,12 @@ def _start_or_attach(host: str, port: int, *, deadline: float) -> bool:
                 diagnostics.stderr_note(message, bounded=True)
             return False
         _pause(deadline)
+
+
+def _retire_joined_start(port: int) -> None:
+    """Retire the record of a start that lost its starter, as nobody else does. A fault here costs no connection."""
+    with contextlib.suppress(OSError), daemon_spawn_election(home_location.daecore_home(), port):
+        pass
 
 
 def _peer_is_ready(host: str, port: int) -> bool:
