@@ -15,7 +15,7 @@ from tests._helpers.database_work import DatabaseWork, Work
 from tests._helpers.model_stubs import model_free_release_stack
 from tests.server._growing_home import MODEL, SHOWN_AS, WORKSPACE, GrowingHome
 
-SMALL, LARGE = 50, 350
+SMALL, LARGE = 70, 370
 
 # What still reads more as the index grows, with the most steps it may take for each file and memory added. Lower or
 # remove an entry when that improves.
@@ -28,6 +28,7 @@ STILL_GROW = {
     'list the newest passages': 25,  # Both lists sort every item by its date.
     'list the newest files': 25,
     'check the index': 150,  # The service compares every passage with its entry for search every five minutes.
+    'let Doctor check the index': 2600,  # It reads every row, and looks up one stored text past what the service keeps.
 }
 WITHOUT_OPERATION = {'health': 'counts everything'}
 # These hold what was forgotten or undone, so no file and no memory adds to them.
@@ -165,6 +166,16 @@ def _check_the_index(home) -> None:
     assert found.present and not found.index_faults
 
 
+def _let_doctor_check_the_index(home) -> None:
+    from daecore.retrieval.assurance_provider.full_inspection import (
+        inspect_retrieval_generation_full,
+    )
+    from daecore.security.key_material import resolve_master
+
+    found = inspect_retrieval_generation_full(home.config, resolve_master().key)
+    assert found.present and not found.index_faults and not found.consistency_faults
+
+
 def _cost(work, operation) -> Work:
     """The cheaper of two runs, because the first may load what a service keeps. An answer it keeps until something
     changes needs a change in ``prepare``, or the second run measures nothing."""
@@ -183,7 +194,8 @@ def _costs(home, work, size: int) -> dict[str, Work]:
     _edited(home)
     home.grow(size)
     operations = {**_changes(home, cited), **_reads(home, guide),
-                  'check the index': Operation(lambda: _check_the_index(home))}
+                  'check the index': Operation(lambda: _check_the_index(home)),
+                  'let Doctor check the index': Operation(lambda: _let_doctor_check_the_index(home))}
     return {label: _cost(work, operation) for label, operation in operations.items()}
 
 

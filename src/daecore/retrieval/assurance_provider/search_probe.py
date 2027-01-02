@@ -25,14 +25,15 @@ class _Sample:
 def _sample_rows(connection: Any) -> tuple[str, list]:
     """The first population that holds rows, and up to 64 of its atoms with the workspace of their first row."""
     for population in (_CORPUS, _MEMORY):
+        # Take the texts in order and look up the passages of each. Left to choose, SQLite, which has no planner
+        # statistics, walks the live passages for every text.
+        passages = (f"FROM chunk_search_atoms r CROSS JOIN chunks c ON c.id=r.chunk_id "
+                    f"WHERE r.atom_id=a.atom_id AND {population}")
         rows = connection.execute(
             "SELECT a.atom_id, a.text_sha256, v.embedding_ref, "
-            "(SELECT c.workspace_id FROM chunk_search_atoms r "
-            f"JOIN chunks c ON c.id=r.chunk_id WHERE r.atom_id=a.atom_id AND {population} ORDER BY c.id LIMIT 1) "
-            "FROM search_atoms a JOIN vec_chunks v ON v.rowid=a.atom_id "
-            "WHERE EXISTS (SELECT 1 FROM chunk_search_atoms r "
-            f"JOIN chunks c ON c.id=r.chunk_id WHERE r.atom_id=a.atom_id AND {population}) "
-            "ORDER BY a.atom_id LIMIT 64"
+            f"(SELECT c.workspace_id {passages} ORDER BY c.id LIMIT 1) "
+            "FROM search_atoms a NOT INDEXED JOIN vec_chunks v ON v.rowid=a.atom_id "
+            f"WHERE EXISTS (SELECT 1 {passages}) ORDER BY a.atom_id LIMIT 64"
         ).fetchall()
         if rows:
             return population, rows
