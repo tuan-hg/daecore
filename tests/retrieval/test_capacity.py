@@ -6,10 +6,10 @@ from daecore.retrieval import capacity
 
 def test_unmeasured_and_retired_searchers_do_not_publish_zero_usage(monkeypatch):
     from daecore.retrieval.capacity import capacity_snapshot, observe_working_set
-    from daecore.retrieval.searcher import _DenseCacheOwner
+    from daecore.retrieval.search_cache import CacheOwner
 
     monkeypatch.setattr(capacity, 'VERIFIED_MAX_CHUNKS', 1_000_000)
-    owner = _DenseCacheOwner()
+    owner = CacheOwner()
     for source in (None, owner):
         result = capacity.assess_capacity(10, observation=capacity_snapshot(source))
         assert result.state == capacity.CAPACITY_UNVERIFIED

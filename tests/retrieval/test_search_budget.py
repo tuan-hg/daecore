@@ -87,11 +87,11 @@ def isolated_cache(monkeypatch):
 def test_shrink_evicts_single_rows_masks_and_the_reader_before_row_blocks_and_codes(isolated_cache):
     """A whole resident row block costs a block of vector reads to restore; single
     rows, masks and the reader are cheap to reload and go first."""
-    from daecore.retrieval.searcher import _DenseCacheOwner
+    from daecore.retrieval.search_cache import CacheOwner
     from daecore.retrieval.selection import ChunkSelection
 
     cache = isolated_cache
-    owner = _DenseCacheOwner()
+    owner = CacheOwner()
     entries = [
         ((owner, 'codes', 'corpus:x', 0, 0, 1), 'codes', 400),
         ((owner, 'row', 7, 0, 1), 'row', 100),
@@ -115,10 +115,10 @@ def test_shrink_evicts_single_rows_masks_and_the_reader_before_row_blocks_and_co
 
 
 def test_an_entry_of_unknown_kind_is_refused_loudly_when_the_cache_shrinks(isolated_cache):
-    from daecore.retrieval.searcher import _DenseCacheOwner
+    from daecore.retrieval.search_cache import CacheOwner
 
     cache = isolated_cache
-    cache.store([((_DenseCacheOwner(), 'someday', 0, 0, 1), 'value', 100)])
+    cache.store([((CacheOwner(), 'someday', 0, 0, 1), 'value', 100)])
     with pytest.raises(KeyError, match='someday'):
         cache.resize(50)
 
@@ -223,14 +223,14 @@ def test_a_pressure_shrink_never_changes_results(native_text_searcher, isolated_
 
 def test_activation_starts_the_pressure_sampler_over(isolated_cache):
     """Readings taken under the envelope an activation replaces say nothing about the new one."""
-    from daecore.retrieval.searcher import _DenseCacheOwner
+    from daecore.retrieval.search_cache import CacheOwner
 
     cache = isolated_cache
     reserve = 2 << 30
     for tick in (10.0, 11.0):
         assert not search_cache.observe_memory_pressure(now=tick, available_bytes=reserve - 1, reserve_bytes=reserve)
     assert cache.pressure_low_samples == 2
-    owner = _DenseCacheOwner()
+    owner = CacheOwner()
     cache.store([((owner, 'lexical-reader', 0, 1), 'reader', 100), ((owner, 'codes', 'memory', 0, 0, 1), 'codes', 100)])
     search_cache.configure_capacity(cache.configured, budget=cache.budget)
     assert cache.pressure_low_samples == 0 and cache.pressure_low_at == 0.0
@@ -242,10 +242,10 @@ def test_activation_starts_the_pressure_sampler_over(isolated_cache):
 def test_a_regrown_ceiling_drops_the_keyword_reader_so_it_returns_at_the_recovered_share(isolated_cache):
     """The reader sizes its page cache from the live ceiling when it is built; after
     a regrow it reloads once, at the larger share, while everything else stays."""
-    from daecore.retrieval.searcher import _DenseCacheOwner
+    from daecore.retrieval.search_cache import CacheOwner
 
     cache = isolated_cache
-    owner = _DenseCacheOwner()
+    owner = CacheOwner()
     reserve = 2 << 30
     for tick in (10.0, 11.0, 12.0):
         search_cache.observe_memory_pressure(now=tick, available_bytes=reserve - 1, reserve_bytes=reserve)
@@ -261,10 +261,10 @@ def test_a_regrown_ceiling_drops_the_keyword_reader_so_it_returns_at_the_recover
 def test_a_shrunk_ceiling_drops_the_keyword_reader_even_when_cheaper_entries_covered_the_cut(isolated_cache):
     """A shrink that single rows already satisfy would leave the reader holding the
     share of the ceiling it was built under; it reloads once, at the live share."""
-    from daecore.retrieval.searcher import _DenseCacheOwner
+    from daecore.retrieval.search_cache import CacheOwner
 
     cache = isolated_cache
-    owner = _DenseCacheOwner()
+    owner = CacheOwner()
     reserve = 2 << 30
     cache.store([((owner, 'row', 7, 0, 1), 'row', 100), ((owner, 'lexical-reader', 0, 1), 'reader', 100),
                  ((owner, 'codes', 'memory', 0, 0, 1), 'codes', 100)])

@@ -108,9 +108,6 @@
  "daecore.retrieval.prefix_selection": [
   "_registered_calibrations"
  ],
- "daecore.retrieval.searcher": [
-  "_DenseCacheOwner"
- ],
  "daecore.scripts.mcp_launcher": [
   "_RelayTelemetry",
   "_run_proxy_hard"

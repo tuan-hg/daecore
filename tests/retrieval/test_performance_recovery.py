@@ -8,14 +8,14 @@ from threading import Event
 import pytest
 
 from daecore.retrieval import search_cache, search_preload
-from daecore.retrieval.searcher import _DenseCacheOwner
+from daecore.retrieval.search_cache import CacheOwner
 from daecore.retrieval.selection import ChunkSelection
 from tests.retrieval.test_unique_text_ranking import _put
 
 
 @pytest.mark.parametrize('kind', ['lexical-reader', 'rows'])
 def test_a_load_crossing_a_shrink_cannot_restore_the_old_allocation(kind):
-    cache, owner = search_cache.ByteCache(100), _DenseCacheOwner()
+    cache, owner = search_cache.ByteCache(100), CacheOwner()
     key = (owner, kind, 0, 1)
     entered, release = Event(), Event()
 
@@ -74,7 +74,7 @@ def test_a_waiter_retry_cannot_republish_after_its_kind_is_dropped(monkeypatch):
             return super().result(timeout)
 
     monkeypatch.setattr(search_cache, 'Future', ObservedFuture)
-    cache, owner = search_cache.ByteCache(100), _DenseCacheOwner()
+    cache, owner = search_cache.ByteCache(100), CacheOwner()
     key = (owner, 'lexical-reader', 0, 1)
 
     def failed():

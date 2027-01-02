@@ -5,14 +5,14 @@ from daecore.retrieval import (
     capacity,
     search_cache,
 )
-from daecore.retrieval.searcher import _DenseCacheOwner
+from daecore.retrieval.search_cache import CacheOwner
 from daecore.retrieval.selection import ChunkSelection
 from daecore.storage import native
 from tests.retrieval.test_unique_text_ranking import _put
 
 
 def test_capacity_history_belongs_to_its_reader_owner(monkeypatch):
-    left, right = _DenseCacheOwner(), _DenseCacheOwner()
+    left, right = CacheOwner(), CacheOwner()
     monkeypatch.setattr(search_cache.DENSE_CACHE, 'capacity', 8)
     capacity.observe_working_set(left, 20, 1)
     capacity.observe_working_set(right, 4, 1)

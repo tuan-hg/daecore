@@ -5,7 +5,6 @@ import numpy as np
 
 from daecore.retrieval import index_vectors, search_cache
 from daecore.retrieval.index_vectors import damaged
-from daecore.retrieval.search_preload import rows_resident
 from daecore.storage.index.search_atoms import DENSE_BLOCK_ROWS
 from daecore.storage.index.vector_encoding import decode_rows, unpack_embeddings
 
@@ -25,16 +24,16 @@ class HeadVectors:
     def read(self, wanted: list[int]):
         """Decoded vectors and text hashes of the texts in ``wanted``, which is sorted, in its order.
 
-        Resident blocks serve the texts they hold; every other text takes the
-        per-row cache path, so a query never loads a whole block on its own.
-        Background preload fills the blocks when residency applies.
+        Held blocks serve their texts; every other text takes the per-row cache
+        path, so a query never loads a whole block on its own. The background
+        preload chooses and fills the blocks.
         """
         revisions = index_vectors.row_block_revisions(self._conn, sorted({atom // DENSE_BLOCK_ROWS for atom in wanted}))
         atoms = np.asarray(wanted, dtype=np.int64)
         matrix = np.empty((len(wanted), self._dimension), dtype='<f4')
         hashes = np.empty(len(wanted), dtype='S32')
         served = np.zeros(len(wanted), dtype=bool)
-        for block in self._resident_blocks(revisions):
+        for block in self._held_blocks(revisions):
             held = slice(*np.searchsorted(atoms, (block.start, block.start + DENSE_BLOCK_ROWS)))
             slots = block.slots[atoms[held] - block.start]
             if (slots < 0).any():
@@ -48,18 +47,11 @@ class HeadVectors:
             matrix[places], hashes[places] = self._read_rows([wanted[int(place)] for place in places], revisions)
         return matrix, hashes
 
-    def _resident_blocks(self, revisions):
-        # Row blocks exist only once a preload has decided residency for this
-        # owner; before that a block lookup could only miss. The block count is
-        # read again per query (one B-tree descent, under two microseconds)
-        # because a served generation grows in place, through delta updates
-        # and memory projection, and the fit must not outlive that growth.
-        if not getattr(self._owner, 'rows_resident', False) or not rows_resident(
-                index_vectors.row_blocks(self._conn), self._dimension, self._owner.resident_codes_bytes):
-            return ()
+    def _held_blocks(self, revisions):
+        held = getattr(self._owner, 'held_blocks', ())
         return search_cache.DENSE_CACHE.lookup([
             index_vectors.row_block_key(self._owner, block, self._epoch, revision)
-            for block, revision in revisions.items()]).values()
+            for block, revision in revisions.items() if block in held]).values()
 
     def _read_rows(self, atoms, revisions):
         rows = self._rows(atoms, revisions)

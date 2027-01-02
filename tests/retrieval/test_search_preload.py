@@ -1,4 +1,5 @@
 """What the preload holds in memory, and that held vectors rank like vectors read one by one."""
+import math
 
 import numpy as np
 import pytest
@@ -9,6 +10,7 @@ from daecore.retrieval import (
     search_preload,
 )
 from daecore.retrieval.selection import ChunkSelection
+from daecore.storage.index.search_atoms import DENSE_BLOCK_ROWS
 from tests.retrieval.test_unique_text_ranking import _put
 
 
@@ -21,7 +23,6 @@ def test_resident_row_blocks_score_exactly_like_freshly_read_rows(native_text_se
     queries = np.array([[1., 0., 0.], [.2, -.9, .3], [-.5, .4, .7]], dtype=np.float32)
     with searcher.read_snapshot():
         before = searcher._dense_retrieve_many(queries, 9)
-    assert search_preload.rows_resident(1, 3, search_preload.resident_codes_bytes(90, 1, 3))
     report = searcher.preload_search_state()
     # The query above already loaded the code blocks; the pass counts loads,
     # not visits, so only the row block is new work.
@@ -40,49 +41,114 @@ def test_resident_row_blocks_score_exactly_like_freshly_read_rows(native_text_se
     assert all(len(form) == 9 for form in after)
 
 
-def test_residency_is_declined_when_rows_would_not_fit(native_text_searcher, monkeypatch):
+def _spread(searcher, blocks: int, per_block: int = 3) -> None:
+    """Passages whose vectors lie in that many blocks, oldest block first."""
+    texts = searcher.conn.payloads.catalog._conn
+    for block in range(blocks):
+        if block:
+            texts.execute('UPDATE sqlite_sequence SET seq=? WHERE name=?', (block * DENSE_BLOCK_ROWS, 'text_atoms'))
+            texts.commit()
+        for n in range(per_block):
+            angle = block + n / 7
+            _put(searcher, f'{block}-{n}.md', f'passage {n} of block {block}', vector=(math.cos(angle), math.sin(angle), .1 * n))
+
+
+def _vector_reads(monkeypatch) -> list[int]:
+    """The texts whose vectors a search reads by itself, from here on."""
+    read, original = [], index_vectors.load_rows
+    monkeypatch.setattr(index_vectors, 'load_rows', lambda conn, atoms, dimension: read.extend(atoms) or original(conn, atoms, dimension))
+    return read
+
+
+def _room_for(searcher, monkeypatch, blocks: int) -> None:
+    """A cache whose held share ends right after the codes and ``blocks`` sparse vector blocks."""
+    searcher.preload_search_state()
+    held = [(key[1], size) for key, (_, size) in search_cache.DENSE_CACHE._entries.items() if key[0] is searcher._dense_cache_owner]
+    codes, [vectors] = sum(size for kind, size in held if kind == 'codes'), {size for kind, size in held if kind == 'rows'}
+    full = DENSE_BLOCK_ROWS * index_vectors.row_block_bytes(3) + 256
+    cache = search_cache.ByteCache(int((codes + (blocks - 1) * vectors + full) / search_preload.HELD_SHARE) + 1)
+    monkeypatch.setattr(search_cache, 'DENSE_CACHE', cache)
+
+
+QUERIES = np.array([[1., 0., 0.], [.2, -.9, .3], [-.5, .4, .7]], dtype=np.float32)
+
+
+@pytest.mark.parametrize('fitting', [1, 3, 5])
+def test_the_newest_vectors_that_fit_are_held_and_change_no_result(native_text_searcher, monkeypatch, fitting):
     searcher = native_text_searcher
-    for i in range(12):
-        _put(searcher, f'{i}.md', f'small passage {i}', vector=np.array([1., float(i) / 12, 0.], dtype=np.float32))
-    # Rows that would each need a terabyte cannot fit beside the codes.
-    monkeypatch.setattr(index_vectors, 'row_block_bytes', lambda dimension: 1 << 40)
-    assert not search_preload.rows_resident(1, 3, 0)
+    _spread(searcher, 5)
+    expected = searcher._dense_retrieve_many(QUERIES, 15)
+    _room_for(searcher, monkeypatch, fitting)
     report = searcher.preload_search_state()
-    assert report['codes_resident'] and report['code_blocks'] >= 1
-    assert report['row_blocks'] == 0 and not report['rows_resident']
-    with searcher.read_snapshot():
-        result = searcher._dense_retrieve_many(np.array([[1., 0., 0.]], dtype=np.float32), 5)[0]
-    assert len(result) == 5
-    assert not any(key[1] == 'rows' for key in search_cache.DENSE_CACHE._entries if key[0] is searcher._dense_cache_owner)
+    newest = set(range(5 - fitting, 5))
+    assert searcher._dense_cache_owner.held_blocks == newest
+    assert report['row_blocks'] == fitting and report['rows_resident'] is (fitting == 5) and not report['stopped']
+    read = _vector_reads(monkeypatch)
+    assert searcher._dense_retrieve_many(QUERIES, 15) == expected
+    assert {atom // DENSE_BLOCK_ROWS for atom in read} == set(range(5)) - newest
+    assert search_cache.DENSE_CACHE.bytes <= search_cache.DENSE_CACHE.capacity
 
 
-def test_row_residency_charges_codes_at_their_measured_size_not_one_per_atom():
-    """A text shared by several scopes holds one code per scope. The fit must
-    count them all, or the preload over-commits and the blocks evict each other."""
-    dimension, blocks = 768, 4
-    atoms = blocks * index_vectors.DENSE_BLOCK_ROWS
-    rows = blocks * (index_vectors.DENSE_BLOCK_ROWS * index_vectors.row_block_bytes(dimension) + 256)
-    one_per_atom = search_preload.resident_codes_bytes(atoms, 1, dimension)
-    capacity = int((rows + one_per_atom) / search_preload.RESIDENCY_FRACTION) + 1
-    assert search_preload.rows_resident(blocks, dimension, one_per_atom, capacity)
-    fanned_out = search_preload.resident_codes_bytes(3 * atoms, 1, dimension)
-    assert search_preload.codes_resident(3 * atoms, 1, dimension, capacity), 'the codes alone still fit'
-    assert not search_preload.rows_resident(blocks, dimension, fanned_out, capacity), 'the rows beside them do not'
+def test_deleted_passages_take_no_room_from_the_vectors_that_are_left(native_text_searcher, monkeypatch):
+    """Ten blocks with three vectors each cost what they hold, not ten full blocks."""
+    searcher = native_text_searcher
+    _spread(searcher, 10)
+    full = DENSE_BLOCK_ROWS * index_vectors.row_block_bytes(3) + 256
+    monkeypatch.setattr(search_cache, 'DENSE_CACHE', search_cache.ByteCache(4 * full))
+    assert searcher.preload_search_state()['rows_resident']
+    assert searcher._dense_cache_owner.held_blocks == set(range(10))
 
 
-def test_preload_stops_between_blocks_and_when_codes_would_not_fit(native_text_searcher):
+def test_an_edit_reads_one_block_again_and_the_held_ones_follow_the_growth(native_text_searcher, monkeypatch):
+    searcher = native_text_searcher
+    _spread(searcher, 4)
+    _room_for(searcher, monkeypatch, 2)
+    searcher.preload_search_state()
+    assert searcher._dense_cache_owner.held_blocks == {2, 3}
+    _put(searcher, 'added.md', 'a new passage in the newest block', vector=(0., 1., 0.))
+    before = searcher._dense_retrieve_many(QUERIES, 13)
+    assert searcher.preload_search_state()['row_blocks'] == 1, 'only the changed block is read again'
+    searcher.conn.payloads.catalog._conn.execute('UPDATE sqlite_sequence SET seq=? WHERE name=?', (4 * DENSE_BLOCK_ROWS, 'text_atoms'))
+    searcher.conn.payloads.catalog._conn.commit()
+    assert searcher._dense_retrieve_many(QUERIES, 13) == before
+    _put(searcher, 'later.md', 'the first passage of the next block', vector=(0., 0., 1.))
+    searcher.preload_search_state()
+    assert searcher._dense_cache_owner.held_blocks == {3, 4}
+
+
+def test_no_vector_block_is_held_beside_codes_that_fill_the_room(native_text_searcher, monkeypatch):
+    searcher = native_text_searcher
+    _spread(searcher, 2)
+    expected = searcher._dense_retrieve_many(QUERIES, 6)
+    full = DENSE_BLOCK_ROWS * index_vectors.row_block_bytes(3) + 256
+    monkeypatch.setattr(search_cache, 'DENSE_CACHE', search_cache.ByteCache(full))
+    report = searcher.preload_search_state()
+    assert report['codes_resident'] and report['row_blocks'] == 0 and not report['rows_resident']
+    assert searcher._dense_cache_owner.held_blocks == frozenset()
+    assert searcher._dense_retrieve_many(QUERIES, 6) == expected
+
+
+@pytest.mark.parametrize('fits', [True, False])
+def test_codes_are_counted_only_when_full_blocks_would_not_fit(native_text_searcher, monkeypatch, fits):
+    """One full block of codes takes more than this cache holds; what the index really holds decides."""
+    searcher = native_text_searcher
+    _spread(searcher, 1)
+    codes = 3 * index_vectors.code_row_bytes(3) + 256
+    monkeypatch.setattr(search_cache, 'DENSE_CACHE', search_cache.ByteCache(int(codes / search_preload.HELD_SHARE) + (1 if fits else -1)))
+    report = searcher.preload_search_state()
+    assert report['codes_resident'] is fits and report['code_blocks'] == int(fits)
+    assert not report['rows_resident'] and not report['stopped']
+
+
+def test_a_stopped_pass_says_so_and_a_later_one_warms_the_codes(native_text_searcher):
     searcher = native_text_searcher
     for i in range(6):
         _put(searcher, f'{i}.md', f'mask passage {i}', vector=np.array([0., 1., 0.], dtype=np.float32))
     stopped = searcher.preload_search_state(should_stop=lambda: True)
     assert stopped['stopped'] and stopped['code_blocks'] == 0
-    with pytest.MonkeyPatch.context() as declining:
-        declining.setattr(search_preload, 'codes_resident', lambda atoms, blocks, dimension, capacity=None: False)
-        declined = searcher.preload_search_state()
-        halted = searcher.preload_search_state(should_stop=lambda: True)
-    assert not declined['codes_resident'] and not declined['rows_resident']
-    assert declined['code_blocks'] == declined['row_blocks'] == 0 and not declined['stopped']
-    assert halted['stopped'], 'a stop before the first batch is reported even when nothing would load'
+    with pytest.MonkeyPatch.context() as full:
+        full.setattr(search_cache, 'DENSE_CACHE', search_cache.ByteCache(1))
+        assert searcher.preload_search_state(should_stop=lambda: True)['stopped'], 'even when nothing would load'
     hits = search_cache.DENSE_CACHE.snapshot()['hits']
     report = searcher.preload_search_state()
     assert report['codes_resident'] and report['code_blocks'] >= 1 and not report['stopped']

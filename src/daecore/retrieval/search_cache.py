@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from concurrent.futures import Future
+from dataclasses import dataclass, field
 from threading import Lock
 
 from daecore.request_deadline import wait_future
@@ -30,6 +31,17 @@ _LOAD_FAILED = object()
 # an eligibility mask, the keyword reader, a resident row block (a whole
 # block of vector reads) and last the sign codes every query scans.
 SHRINK_ORDER = {'row': 0, 'mask': 1, 'lexical-reader': 2, 'rows': 3, 'codes': 4}
+
+
+@dataclass(eq=False)
+class CacheOwner:
+    """One open index, which its cache entries belong to."""
+
+    retired: bool = False
+    # The vector blocks the preload holds. A search reads every other vector by
+    # itself instead of looking for blocks that cannot be there.
+    held_blocks: frozenset[int] = frozenset()
+    capacity: dict = field(default_factory=dict)
 
 
 class ByteCache:

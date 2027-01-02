@@ -8,7 +8,7 @@ import pytest
 from daecore.retrieval import (
     search_cache,
 )
-from daecore.retrieval.searcher import _DenseCacheOwner
+from daecore.retrieval.search_cache import CacheOwner
 
 
 def _cache_value():
@@ -18,7 +18,7 @@ def _cache_value():
 
 def test_failed_block_load_is_not_cached_and_does_not_strand_waiters():
     cache = search_cache.ByteCache(1 << 20)
-    key = (_DenseCacheOwner(), 'memory', 0, 0, 1)
+    key = (CacheOwner(), 'memory', 0, 0, 1)
 
     def fail():
         raise OSError('encrypted block unavailable')
@@ -33,7 +33,7 @@ def test_failed_block_load_is_not_cached_and_does_not_strand_waiters():
 def test_cache_byte_bound_and_owner_retirement():
     block = _cache_value()
     cache = search_cache.ByteCache(2 * block.nbytes)
-    owner = _DenseCacheOwner()
+    owner = CacheOwner()
     loaded = []
 
     def load():
@@ -57,7 +57,7 @@ def test_cache_byte_bound_and_owner_retirement():
 def test_a_new_hot_working_set_can_replace_old_resident_blocks():
     block = _cache_value()
     cache = search_cache.ByteCache(2 * block.nbytes)
-    owner = _DenseCacheOwner()
+    owner = CacheOwner()
     loads = []
     for batch in ((0, 1), (2, 3), (2, 3), (2, 3)):
         for block_id in batch:
@@ -71,7 +71,7 @@ def test_a_new_hot_working_set_can_replace_old_resident_blocks():
 
 def test_concurrent_cold_readers_share_one_block_load():
     cache = search_cache.ByteCache(1 << 20)
-    owner = _DenseCacheOwner()
+    owner = CacheOwner()
     start = Barrier(4)
     entered, finish = Event(), Event()
     loads = []
@@ -108,7 +108,7 @@ def test_a_waiter_retries_its_own_reader_after_a_shared_load_fails(monkeypatch, 
             return super().result(timeout)
 
     monkeypatch.setattr(search_cache, 'Future', ObservedFuture)
-    cache, owner = search_cache.ByteCache(1 << 20), _DenseCacheOwner()
+    cache, owner = search_cache.ByteCache(1 << 20), CacheOwner()
     key = (owner, 'memory', 0, 0, 1)
 
     def failing_reader():
@@ -137,7 +137,7 @@ def test_a_waiter_retries_its_own_reader_after_a_shared_load_fails(monkeypatch, 
 def test_old_inflight_load_cannot_displace_a_newer_block_or_repopulate_a_closed_owner():
     for close_owner in (False, True):
         cache = search_cache.ByteCache(1 << 20)
-        owner = _DenseCacheOwner()
+        owner = CacheOwner()
         entered, finish = Event(), Event()
         old, new = _cache_value(), _cache_value()
 
@@ -165,7 +165,7 @@ def test_old_inflight_load_cannot_displace_a_newer_block_or_repopulate_a_closed_
 
 def test_replaced_revision_retires_its_predecessor_at_once():
     cache = search_cache.ByteCache(1 << 20)
-    owner = _DenseCacheOwner()
+    owner = CacheOwner()
     cache.get((owner, 'memory', 0, 0, 1), _cache_value, lambda value: value.nbytes)
     cache.get((owner, 'memory', 0, 0, 2), _cache_value, lambda value: value.nbytes)
     assert cache.snapshot()['entries'] == 1
@@ -177,7 +177,7 @@ def test_a_shared_load_spends_only_its_waiters_deadline():
 
     from daecore.request_deadline import RequestDeadline, RequestDeadlineExceeded, bind_deadline
 
-    cache, owner = search_cache.ByteCache(1024), _DenseCacheOwner()
+    cache, owner = search_cache.ByteCache(1024), CacheOwner()
     entered, finish = Event(), Event()
     key = (owner, 'blocked', 0, 1)
 
@@ -206,7 +206,7 @@ def test_a_shared_load_outlasting_five_seconds_still_serves_its_waiter():
 
     from daecore.request_deadline import RequestDeadline, bind_deadline
 
-    cache, owner = search_cache.ByteCache(1024), _DenseCacheOwner()
+    cache, owner = search_cache.ByteCache(1024), CacheOwner()
     entered, finish = Event(), Event()
     key = (owner, 'slow', 0, 1)
 

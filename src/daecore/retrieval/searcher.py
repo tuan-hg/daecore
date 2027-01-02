@@ -20,7 +20,6 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager, nullcontext
-from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
 from typing import Any
@@ -71,18 +70,6 @@ class RetrievalStateChanged(RuntimeError):
 
 class RetrievalDataChanged(RetrievalStateChanged):
     """Withdrawn evidence invalidated a snapshot that can be read again."""
-
-
-@dataclass(eq=False)
-class _DenseCacheOwner:
-    retired: bool = False
-    # Set by the preload once it decides row residency; until then queries
-    # take the per-row path instead of probing blocks that cannot exist.
-    rows_resident: bool = False
-    # The resident sign-code bytes the preload measured, charged beside the
-    # rows whenever a query re-checks the fit against the grown block count.
-    resident_codes_bytes: int = 0
-    capacity: dict = field(default_factory=dict)
 
 
 def _profile_recall(stage: str, dt_ms: float | None = None) -> None:
@@ -285,8 +272,10 @@ class SemanticSearcher:
     @conn.setter
     def conn(self, connection):
         self._base_connection = connection
-        self._dense_cache_owner = _DenseCacheOwner()
+        from daecore.retrieval.search_cache import CacheOwner
         from daecore.storage.database import ReadPool
+
+        self._dense_cache_owner = CacheOwner()
 
         if connection is not None and self.__dict__.get('_query_readers') is None:
             self._query_readers = ReadPool(self._open_query_reader)

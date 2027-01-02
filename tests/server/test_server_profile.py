@@ -137,7 +137,7 @@ def test_a_searcher_reopened_after_warmup_is_preloaded_again(profile_path, tmp_p
         serving.warm()
         assert wait_for(1) == 1
         first = serving.searcher(allow_build=False)
-        assert first._dense_cache_owner.rows_resident is True
+        assert first._dense_cache_owner.held_blocks == {0}
         # The background rebuild swap closes the served searcher and lets the
         # next request reopen the generation.
         with serving._singleton_lock:
@@ -146,7 +146,7 @@ def test_a_searcher_reopened_after_warmup_is_preloaded_again(profile_path, tmp_p
         second = serving.searcher(allow_build=False)
         assert second is not first
         assert wait_for(2) == 2, 'the reopened searcher must be preloaded as well'
-        assert second._dense_cache_owner.rows_resident is True
+        assert second._dense_cache_owner.held_blocks == {0}
     output = profile_path.read_text(encoding='utf-8')
     assert output.count('search_preload_resident=True') == 2
 
