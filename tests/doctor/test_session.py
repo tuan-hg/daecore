@@ -199,6 +199,7 @@ def test_active_campaign_returns_typed_interrupted_result_without_waiting(
     assert result.scan.completeness.value == "interrupted"
     assert result.completed is False
     assert result.evidence_persisted is False
+    assert not (tmp_path / "daemon_events.jsonl").exists(), "a run that checked nothing has no times to log"
     assert result.blocker == {
         "reason_code": "doctor_scan_busy",
         "owner": "Doctor campaign",

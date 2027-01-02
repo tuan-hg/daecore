@@ -180,14 +180,15 @@ several parts share, so a change to that rule lands in one place:
 **Stage times.** A tool call records how long it waited for a worker, for
 permission to start, for the memory store, for a reader and for the model queue.
 It also records how long query embedding, search, reranking, the tool's other
-work and its reply took. A recall adds how many forms of the question it searched.
-The times go into the call's record in `mcp_events.jsonl` and into a rolling
-window that `health` reports, with no query text. The record also holds the
-processor time that the call and the whole service used, and how busy the
+work and its reply took. A recall adds how many forms of the question it
+searched. The times go into the call's record in `mcp_events.jsonl` and into a
+rolling window that `health` reports, with no query text. The record also holds
+the processor time that the call and the whole service used, and how busy the
 computer was meanwhile, because a slow call can come from other programs. A file
-update records its own stages, from opening the index to writing the file's
-passages. These logs describe where the time went. During a search, the reranker
-separately measures its processing speed to
+update records its own stages in `reindex_events.jsonl`, from opening the index
+to writing the file's passages. Each Doctor run records how long every check took
+in `daemon_events.jsonl`. These logs describe where the time went. During a
+search, the reranker separately measures its processing speed to
 [fit its work into the request](search.md#rerank-when-the-selected-profile-supports-it).
 
 **Dates.** Memory's origin rules choose its source-written or save time, and a

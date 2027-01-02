@@ -27,6 +27,7 @@ from daecore.doctor.contracts import (
     ScanTerminal,
 )
 from daecore.doctor.findings import action_for_reason
+from daecore.doctor.progress import CheckTimes
 from daecore.doctor.records import observed_record, unobserved_record
 from daecore.doctor.results import summarize_checks
 from daecore.time_utils import utc_now
@@ -44,16 +45,6 @@ class _IntentPlan:
 
 def _blocker(reason_code: str, owner: str) -> dict[str, str | None]:
     return {"reason_code": reason_code, "owner": owner, "action": action_for_reason(reason_code)}
-
-
-class _Unwatched:
-    """The progress of a run that nobody watches."""
-
-    def checks(self, _count: int):
-        return nullcontext()
-
-    def saving(self) -> None:
-        """Nothing shows it."""
 
 
 class CampaignRunner:
@@ -89,7 +80,7 @@ class CampaignRunner:
         self.workers = workers
 
     def run(self, *, progress: Any | None = None) -> DoctorResult:
-        progress = progress or _Unwatched()
+        progress = progress or CheckTimes()
         campaign = self._begin()
         try:
             for health in campaign.ordered:

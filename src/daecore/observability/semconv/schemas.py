@@ -216,6 +216,13 @@ _DAEMON_EVENTS = {
     # An interrupted check may still have evidence of missing or unexpected names.
     'code_references.round_unfinished': _schema({'reason': STR}, {
         'detail': STR, 'unchecked': DICT, 'missing': INT, 'unexpected': INT}),
+    # One Doctor run: how long each check took, by its id, and the work around them.
+    'doctor.finished': _schema({
+        'completeness': STR,
+        'duration_ms': INT,
+        'checks_ms': DICT,
+        'phases_ms': DICT,
+    }),
     'operation.started': _schema({
         'operation_type': STR,
         'operation_correlation_id': STR,

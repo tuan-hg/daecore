@@ -34,6 +34,7 @@ from daecore.doctor.contracts import (
 )
 from daecore.doctor.findings import action_for_reason
 from daecore.doctor.identity import SubjectIdentity
+from daecore.doctor.progress import CheckTimes, DoctorTimes
 from daecore.doctor.records import reported_check, unobserved_record
 from daecore.doctor.results import summarize_checks
 from daecore.doctor.runner import CampaignRunner
@@ -118,17 +119,42 @@ def run_doctor(
     *,
     home_dir: Path | str | None = None,
     config_override: Any | None = None,
-    progress: Any | None = None,
+    progress: CheckTimes | None = None,
     scratch_root: Path | str | None = None,
 ) -> DoctorResult:
-    """Run every available required proof under one pinned observation lease.
+    """Run every available required proof under one pinned observation lease, and log how long each took.
 
     ``progress`` shows the run as it goes, such as the CLI's
     :class:`~daecore.doctor.progress.CheckProgress`.
     """
+    home = resolve_assurance_home(home_dir, config_override)
+    if progress is None:
+        progress = CheckTimes()
+        progress.reading()
+    result = _run(home, config_override, progress, scratch_root)
+    progress.stop()
+    _log_times(home, result, progress.times())
+    return result
+
+
+def _log_times(home: Path, result: DoctorResult, times: DoctorTimes) -> None:
+    from daecore import file_probe
+    from daecore.observability.event_log import DAEMON_EVENTS_FILENAME, append_event
+
+    # The log would create a missing home, which Doctor must not do.
+    if not times.spans or not file_probe.path_is_dir(home):
+        return
+    append_event(
+        home / DAEMON_EVENTS_FILENAME, 'doctor.finished', 'info',
+        completeness=result.scan.completeness.value, duration_ms=result.duration_ms,
+        checks_ms={name: round((ended - began) * 1000) for name, (began, ended) in sorted(times.spans.items())},
+        phases_ms={name: round(seconds * 1000) for name, seconds in times.phases.items()},
+    )
+
+
+def _run(home: Path, config_override: Any | None, progress: CheckTimes, scratch_root: Path | str | None) -> DoctorResult:
     started_monotonic = time.monotonic()
     started_at = utc_now()
-    home = resolve_assurance_home(home_dir, config_override)
     catalog = build_builtin_catalog()
     runtime_context = load_assurance_runtime_context(config_override)
     config = runtime_context.config

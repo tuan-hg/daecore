@@ -66,3 +66,26 @@ def test_failure_reports_real_elapsed_time(monkeypatch, capsys) -> None:
 
     assert cmd_doctor(args) == exit_codes.FAILED
     assert '"duration_ms": 375' in capsys.readouterr().out
+
+
+def test_a_run_logs_how_long_each_check_took_even_without_a_screen(monkeypatch, capsys) -> None:
+    """The command holds its own lock on the installation, and its entry must still reach the log."""
+    import sys
+
+    from daecore.cli.entry import main
+    from daecore.observability.semconv import validate_event_record
+    from daecore.paths import home
+
+    monkeypatch.setattr(sys, 'argv', ['daecore', 'doctor', '--json'])
+    with pytest.raises(SystemExit):
+        sys.exit(main())
+    payload = json.loads(capsys.readouterr().out)
+    rows = [json.loads(line) for line in (home() / 'daemon_events.jsonl').read_text(encoding='utf-8').splitlines()]
+    (row,) = [row for row in rows if row['kind'] == 'doctor.finished']
+    assert validate_event_record('daemon_events', row) == []
+    assert row['completeness'] == payload['scan']['completeness']
+    # A check that the settings answer never runs, so it has no time.
+    assert {'observability.event-schema.health', 'index.retrieval.health'} <= set(row['checks_ms'])
+    assert set(row['checks_ms']) < {record['health_id'] for record in payload['scan']['providers']}
+    assert all(spent >= 0 for spent in row['checks_ms'].values())
+    assert list(row['phases_ms']) == ['reading', 'comparing', 'saving']
