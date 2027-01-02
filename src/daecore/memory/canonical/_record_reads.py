@@ -487,8 +487,11 @@ class RecordReads:
     def name_round_names(self, round_id, record_ids):
         return _name_history.round_names(self._connection(), round_id, record_ids)
 
-    def name_round_rows(self, round_id, record_ids, *, files: bool = False):
-        return _name_history.round_rows(self._connection(), round_id, record_ids, files=files)
+    def name_round_rows(self, round_id, record_ids):
+        return _name_history.round_rows(self._connection(), round_id, record_ids)
+
+    def name_round_file_checks(self, round_id, workspaces):
+        return _name_history.file_checks(self._connection(), round_id, workspaces)
 
     def name_round_evidence(self, round_id, targets, descriptions):
         return _name_history.round_evidence(self._connection(), round_id, targets, descriptions)
@@ -501,6 +504,9 @@ class RecordReads:
 
     def name_alias_pairs(self, alias_map):
         return _name_history.alias_pairs(self._connection(), alias_map)
+
+    def name_aliases_called(self, alias_map, file_name):
+        return _name_history.aliases_called(self._connection(), alias_map, file_name)
 
     def name_flag_candidates(self, round_id):
         return _name_history.flag_candidates(self._connection(), round_id)

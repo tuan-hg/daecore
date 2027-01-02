@@ -2,18 +2,22 @@
 from __future__ import annotations
 
 import hashlib
+from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime
 from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
 
-from daecore.config import load_config
+from daecore.config import load_authority, load_config, resolve_workspace_policy
 from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.retrieval.embedders import embed_passages
+from daecore.retrieval.name_history import reconcile_name_history
+from daecore.retrieval.name_scan import scan_workspace
 from daecore.retrieval.rebuild import rebuild_index
 from daecore.server.lifecycle import get_context
 from daecore.server.memory_projection import MemoryProjection
+from daecore.storage.index import connections
 from daecore.workspace.registry import load_registry
 from tests._helpers.records import commit_test_records, make_record
 from tests._helpers.replies import shown_packet
@@ -84,7 +88,17 @@ class GrowingHome:
             for item in queued:
                 self._store.database.complete_projection(item.seq)  # The build took these memories from the store.
         self._serving.warm()
+        self._check_file_names()
         self._size = size
+
+    def _check_file_names(self) -> None:
+        """List the files and look for those that memories name, as the hourly check does."""
+        capture = self._store.capture_name_targets()
+        policy = resolve_workspace_policy(load_authority('ordinary'), WORKSPACE)
+        with closing(connections.open_db(self.config.index_path)) as conn:
+            scan = scan_workspace(conn, root=self.root, workspace_id=WORKSPACE, policy_hash=policy.policy_hash, boot_id='test')
+        assert reconcile_name_history(self._store, self._serving.config(), [scan], registry=load_registry(), boot_id='test',
+                                      capture=capture).published
 
     def write(self, path: str, title: str) -> str:
         target = self.root / path

@@ -75,7 +75,7 @@ def histories(store, record_ids) -> dict:
 
 def matched_files(store, record_id) -> list[tuple[str, ...]]:
     """The physical files the published round's checks matched, for each of the memory's rows."""
-    found = store.database.name_round_rows(store.database.name_published_round(), (record_id,), files=True)
+    found = store.database.name_round_rows(store.database.name_published_round(), (record_id,))
     return [row.files for rows in found.values() for row in rows.values()]
 
 

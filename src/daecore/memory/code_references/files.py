@@ -95,9 +95,11 @@ class _Gathering:
     def __init__(self, view, as_of):
         self.view, self.reader, self.round_id = view, view.reader, view.round.round_id
         self.records, self.unchecked, self.as_of = {}, set(), as_of
+        self._checks = {}
 
     def run(self):
         view = self.view
+        self._checks = self.reader.name_round_file_checks(self.round_id, view.workspaces)
         for batch in self.reader.iter_record_batches(batch_size=128, consent=view.consent,
                                                      current_only=view.state == 'current'):
             check_read_budget()
@@ -115,8 +117,6 @@ class _Gathering:
         events = reader.subject_events_for_records(ids, event_types=ASSERTION_BASIS_EVENT_TYPES)
         undone = reader.undone_effects(ids)
         captured = reader.name_round_assertions(self.round_id, ids)
-        names = reader.name_round_names(self.round_id, ids)
-        rows = reader.name_round_rows(self.round_id, ids, files=True)
         for record in batch:
             check_read_budget()
             basis = assertion_basis(record, events[record.id], undone[record.id])
@@ -125,8 +125,8 @@ class _Gathering:
                 self._note_uncaptured(record, basis)
                 continue
             memory = _Memory(record.id, record.workspace_id, basis.release, {})
-            for target, result in names.get(assertion, ()):
-                self._add_name(memory, target, result, rows.get((*assertion, target.key), {}))
+            for check in self._checks.get(assertion, ()):
+                self._add_name(memory, check)
             self.records[record.id] = memory.files
 
     def _note_uncaptured(self, record, basis):
@@ -136,33 +136,27 @@ class _Gathering:
                for target in current_targets(record, basis)):
             self.unchecked.add(record.id)
 
-    def _add_name(self, memory, target, result, rows):
-        if result.state == 'set_aside':
-            return
-        if result.release != memory.release:
+    def _add_name(self, memory, check):
+        if check.result_release != memory.release:
             self.unchecked.add(memory.id)  # gathered under an earlier release: it awaits a check
-            return
-        by_path = 'path' in target.reference.kinds
-        # A bare file name is looked for only where the memory was written.
-        for workspace in self.view.workspaces:
-            if by_path or workspace == memory.workspace_id:
-                self._add_files(memory, by_path, workspace, rows.get(workspace))
+        elif check.by_path or check.workspace_id == memory.workspace_id:
+            # A bare file name is looked for only where the memory was written.
+            self._add_files(memory, check)
 
-    def _add_files(self, memory, by_path, workspace, row):
-        if row is None or row.release != memory.release or row.history.state == 'unknown':
+    def _add_files(self, memory, check):
+        if check.state in (None, 'unknown') or check.release != memory.release:
             self.unchecked.add(memory.id)
             return
-        checked = row.history.checked_finish
-        self.as_of = checked if self.as_of is None else min(self.as_of, checked)
-        if row.history.state != 'present':
+        self.as_of = check.checked_finish if self.as_of is None else min(self.as_of, check.checked_finish)
+        if check.state != 'present':
             return
-        if not row.files:
+        if not check.files:
             self.unchecked.add(memory.id)
         # A bare file name stays possible even when its own workspace holds one such
         # file: the memory may mean a same-named file somewhere else.
-        clear = by_path and len(row.files) == 1 and row.history.witness_path is not None
-        for path in row.files:
-            _keep_clearest(memory.files, (workspace, path), 'clear' if clear else 'possible')
+        clear = check.by_path and check.proven and len(check.files) == 1
+        for path in check.files:
+            _keep_clearest(memory.files, (check.workspace_id, path), 'clear' if clear else 'possible')
 
 
 class NameFileRead:
@@ -207,10 +201,11 @@ class NameFileRead:
     def _aliases(self, value, *, required):
         # Check availability before reading any rows. Close even an interrupted cursor
         # before the caller releases the snapshot.
+        file_name = fold_path(posixpath.basename(_path(value)))
         with ExitStack() as stack:
             listings = []
             for workspace in self.workspaces:
-                listing = self.round.listing(workspace)
+                listing = self.round.listing(workspace, file_name)
                 if listing is None:
                     if not required:
                         continue

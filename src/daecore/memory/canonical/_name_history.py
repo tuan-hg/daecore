@@ -39,6 +39,19 @@ _CHUNK = 400
 _DIRECT_LOOKUP_RECORDS = 20
 
 
+class FileCheck(NamedTuple):
+    """What a round says about the files of one captured name in one project; ``state`` is None without a row."""
+
+    by_path: bool  # the name is a path, not a bare file name
+    result_release: str | None  # the release behind the name's result; ``release`` is the one behind the row
+    workspace_id: str
+    state: str | None
+    release: str | None
+    checked_finish: float | None
+    proven: bool  # the check found the written path itself
+    files: tuple[str, ...]
+
+
 class StoredProject(NamedTuple):
     """One project of a stored round: the scan it checked there, or why it could not, with the date of the result
     it carried, the latest check finish on the project's rows, and its file listing: the alias map and the root
@@ -463,9 +476,9 @@ def _read_coverage(conn, digests, descriptions) -> None:
                 raise MemoryStoreIntegrityError('stored name coverage is malformed') from exc
 
 
-def _decode_rows(conn, rows, descriptions, files, result):
+def _decode_rows(conn, rows, descriptions, result):
     _read_coverage(conn, {row[5] for row in rows if row[5] is not None}, descriptions)
-    sets = match_set_paths(conn, {row[-1] for row in rows if row[-1] is not None}) if files else {}
+    sets = match_set_paths(conn, {row[-1] for row in rows if row[-1] is not None})
     width = len(_HISTORY_COLUMNS)
     for row in rows:
         history = NameHistory(*row[3:3 + width], coverage=descriptions.get(row[5]))
@@ -495,7 +508,7 @@ def round_evidence(conn, round_id, targets, descriptions):
     # releasing descriptions once the page no longer refers to them.
     for digest in descriptions.keys() - {row[5] for row in rows}:
         del descriptions[digest]
-    _decode_rows(conn, rows, descriptions, True, histories)
+    _decode_rows(conn, rows, descriptions, histories)
     results = {}
     for row in conn.execute(
             source + f"SELECT {','.join('t.' + col for col in _TARGET_COLUMNS.split(','))},"
@@ -516,9 +529,8 @@ def git_witnesses(conn, round_id, record_ids):
             f"WHERE t.record_id IN ({','.join('?' for _ in ids)}) AND r.git_witness IS NOT NULL", (round_id, *ids))
 
 
-def round_rows(conn, round_id: int | None, record_ids, *, files: bool = False):
-    """Every row the round keeps for these memories' names, by ``(record, assertion, name)`` then project;
-    ``files`` reads each row's matched files too."""
+def round_rows(conn, round_id: int | None, record_ids):
+    """Every row the round keeps for these memories' names, by ``(record, assertion, name)`` then project."""
     result = defaultdict(dict)
     if round_id is None:
         return {}
@@ -528,7 +540,28 @@ def round_rows(conn, round_id: int | None, record_ids, *, files: bool = False):
             f"SELECT t.record_id,t.assertion_id,t.name_key,{','.join('r.' + column for column in _ROW_COLUMNS)} "
             'FROM name_rows r JOIN name_targets t ON t.target_id=r.target_id WHERE r.round_id=? AND t.record_id IN '
             f"({','.join('?' for _ in batch)})", (round_id, *batch)).fetchall()
-        _decode_rows(conn, rows, descriptions, files, result)
+        _decode_rows(conn, rows, descriptions, result)
+    return dict(result)
+
+
+def file_checks(conn, round_id: int | None, workspaces) -> dict[tuple[str, str], list[FileCheck]]:
+    """What the round found in ``workspaces`` for every name that can match a file, by ``(record, assertion)``.
+
+    One read of the whole round, because a read for each batch of memories can walk the round again every time. It
+    leaves out names set aside, and what each check could see, which can hold a project's entire ignore list.
+    """
+    rows = conn.execute(
+        'SELECT t.record_id,t.assertion_id,t.kinds,n.evidence_release,w.value,r.state,r.evidence_release,'
+        'r.checked_finish,r.witness_path IS NOT NULL,r.match_set FROM name_results n '
+        'CROSS JOIN name_targets t ON t.target_id=n.target_id CROSS JOIN json_each(?) w '
+        'LEFT JOIN name_rows r ON r.round_id=n.round_id AND r.target_id=n.target_id AND r.workspace_id=w.value '
+        f"WHERE n.round_id=? AND n.state<>'set_aside' AND t.kinds IN ({FILE_KIND_SETS}) ORDER BY t.name_key,w.key",
+        (json.dumps(tuple(workspaces)), round_id)).fetchall()
+    sets = match_set_paths(conn, {row[-1] for row in rows if row[-1] is not None})
+    result = defaultdict(list)
+    for record_id, assertion_id, kinds, result_release, workspace_id, *found, proven, match_set in rows:
+        result[record_id, assertion_id].append(FileCheck(
+            'path' in kinds.split(','), result_release, workspace_id, *found, bool(proven), sets.get(match_set, ())))
     return dict(result)
 
 
@@ -547,6 +580,18 @@ def alias_pairs(conn, alias_map: str):
     """Stream the listing in digest order within the caller's read snapshot."""
     with closing(conn.execute('SELECT logical,physical FROM name_alias_maps WHERE alias_map=? ORDER BY logical',
                               (alias_map,))) as rows:
+        yield from rows
+
+
+def aliases_called(conn, alias_map: str, file_name: str):
+    """Stream the listed files that may be called ``file_name``, a folded name, in the order of the whole listing.
+
+    SQLite folds the case of ASCII letters alone, so a path with any other character always comes along.
+    """
+    with closing(conn.execute(
+            'SELECT logical,physical FROM name_alias_maps WHERE alias_map=? '
+            "AND (lower(substr(logical,-length(?)))=? OR logical GLOB '*[^ -~]*') ORDER BY logical",
+            (alias_map, file_name, file_name))) as rows:
         yield from rows
 
 

@@ -27,6 +27,7 @@ STILL_GROW = {
     'recall after an edit': 140,
     'list the newest passages': 25,  # Both lists sort every item by its date.
     'list the newest files': 25,
+    'find the memories that name a file': 215,  # It says how many memories no check has read yet, so it reads them all.
     'check the index': 150,  # The service compares every passage with its entry for search every five minutes.
     'let Doctor check the index': 2600,  # It reads every row, and looks up one stored text past what the service keeps.
 }
@@ -150,6 +151,7 @@ def _reads(home, path: str) -> dict[str, Operation]:
         'count the passages of a file': select('fetch_stats', id_prefix=['corp_'], **of_guide),
         'count one file': select('fetch_stats', id_prefix=['doc_'], **of_guide),
         'find a rare word': select('browse', include=['totals'], contains=Path(path).stem),
+        'find the memories that name a file': select('browse', named_file=path),
         'list the newest memories': select('browse', id_prefix=['mem_']),
         'list the newest passages': select('browse', id_prefix=['corp_']),
         'list the newest files': select('browse', id_prefix=['doc_']),

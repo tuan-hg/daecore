@@ -404,7 +404,7 @@ def test_inventory_paths_preserve_logical_matches_and_physical_witnesses(
         published = db.name_published_round()
         project = db.name_round_projects(published)[entry.workspace_id]
         assert dict(db.name_alias_pairs(project.alias_map))[relative] == physical.as_posix()
-        rows = db.name_round_rows(published, (record.id,), files=True)
+        rows = db.name_round_rows(published, (record.id,))
         row, = [group[entry.workspace_id] for group in rows.values() if group[entry.workspace_id].files]
         assert row.files == (physical.as_posix(),) and row.history.witness_path == actual
 
@@ -431,7 +431,7 @@ def test_scan_keeps_every_file_a_bare_name_matches(
         published = store.database.name_published_round()
 
         def files(record_id):
-            return [row.files for rows in store.database.name_round_rows(published, (record_id,), files=True).values()
+            return [row.files for rows in store.database.name_round_rows(published, (record_id,)).values()
                     for row in rows.values()]
 
         assert files(ambiguous.id) == [

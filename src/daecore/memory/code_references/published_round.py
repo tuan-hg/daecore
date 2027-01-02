@@ -39,14 +39,15 @@ class NameRound:
         project = self.projects.get(workspace_id)
         return None if project is None else project.root
 
-    def listing(self, workspace_id):
-        """The root and the logical and physical path of every file the check behind ``workspace_id``'s result
-        listed, carried with that result when the round could not check the project; None when no check listed
-        its files. A check that listed none leaves an empty listing, which stays apart from none."""
+    def listing(self, workspace_id, file_name: str):
+        """The root and the logical and physical path of each file that may be called ``file_name``, a folded name, of
+        those the check behind ``workspace_id``'s result listed, carried with that result when the round could not
+        check the project; None when no check listed its files. A check that listed none leaves an empty listing,
+        which stays apart from none."""
         project = self.projects.get(workspace_id)
         if project is None or project.alias_map is None:
             return None
-        return project.root, self.reader.name_alias_pairs(project.alias_map)
+        return project.root, self.reader.name_aliases_called(project.alias_map, file_name)
 
     def binding(self) -> dict:
         """What a paged read of the round's file matches binds."""

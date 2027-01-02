@@ -109,6 +109,56 @@ def test_a_bare_name_is_only_possible_even_when_its_workspace_holds_one_such_fil
         assert not view.select('server/config.py', 'clear').matching_ids()
 
 
+def test_one_file_the_check_did_not_prove_is_only_possible(store):
+    record = store.remember('Read `server/config.py`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW).record
+    path = '/workspace/server/config.py'
+    publish_round(store, NOW.timestamp() + 10, True, files=lambda *_: (path,), witness=lambda *_: None)
+    with store.database.query_snapshot() as reader:
+        assert _view(reader).files(record.id) == {path: 'possible'}
+
+
+def test_a_name_without_a_result_in_a_project_is_unchecked_there(store):
+    """The first check could not look in ``other``, so nothing is known of the file there."""
+    store.remember('Read `server/config.py`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW)
+    _scan(store, workspaces=('workspace', 'other'), unchecked={'other': 'scan_incomplete'})
+    with store.database.query_snapshot() as reader:
+        for workspace, waiting in (('workspace', 0), ('other', 1)):
+            view = NameFileRead(reader, workspaces=(workspace,), roots=ROOTS, enabled_roots=ROOTS.values(), consent={})
+            view.prepare()
+            assert view.metadata()['files_unchecked'] == waiting, workspace
+
+
+def test_a_bare_name_from_another_project_waits_for_a_check_after_an_undo(store):
+    """No row of this project speaks for the name, so only the release of its result shows that it is old."""
+    record = store.remember('Read `config.py`.', author=MemoryAuthor(workspace_id='other'), now=NOW).record
+    _scan(store)
+    at = NOW + timedelta(minutes=1)
+    correction = supersede_record(store, record.id, CorrectionRequest(
+        reason='Retire the instructions.', now=at, expected_revisions=reviewed_revisions(store, record.id),
+    ))
+    revert_correction(store, correction['correction_id'], now=at + timedelta(seconds=10))
+    with store.database.query_snapshot() as reader:
+        view = _view(reader)
+        assert view.files(record.id) == {} and view.metadata()['files_unchecked'] == 1
+
+
+def test_the_date_shown_is_that_of_the_oldest_evidence(store):
+    """A check that met the file while it was being written keeps the evidence of the one before it, and its date."""
+    from dataclasses import replace
+
+    from tests.memory.test_name_coverage import coverage
+
+    store.remember('Read `server/config.py`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW)
+    plain = coverage()
+    _scan(store, coverage=plain, coverage_hash=plain.digest)
+    writing = replace(plain, excluded=(('server/config.py', 'unstable'),))
+    publish_round(store, NOW.timestamp() + 3600, False, coverage=writing, coverage_hash=writing.digest)
+    with store.database.query_snapshot() as reader:
+        view = _view(reader)
+        view.prepare()
+        assert view.metadata()['files_checked_at'] == '2026-11-01T00:00:11Z'
+
+
 def test_a_bare_query_lists_its_candidate_paths_instead_of_choosing_one(store):
     store.remember('Read `config.py`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW)
     _scan(store)
@@ -127,14 +177,28 @@ def test_listing_streams_in_the_read_snapshot_and_a_late_exact_alias_beats_every
                ('C/link/name.py', server), ('D/link/Name.py', website)]
     assert _scan(store, aliases={'workspace': listing}).published
     with store.database.query_snapshot() as reader:
-        root, rows = NameRound(reader).listing('workspace')
+        root, rows = NameRound(reader).listing('workspace', 'name.py')
         assert root == '/workspace' and iter(rows) is rows
-        assert [tuple(row) for row in rows] == listing
+        assert [tuple(row) for row in rows] == [pair for pair in listing if not pair[0].startswith('B/')]
         view = _view(reader)
         assert view.select('link/name.py').files(record.id) == {server: 'possible'}
         with pytest.raises(NameFileError) as error:
             view.select('link/NamE.py')
         assert error.value.code == 'ambiguous_name'
+
+
+@pytest.mark.parametrize(('asked', 'listed'), [
+    ('ÄRGER.md', 'link/ärger.md'), ('link/Ärger.md', 'link/ärger.md'),
+    # The Kelvin sign is not an ASCII letter, and its lower case is one.
+    ('kelvin.md', 'link/\u212aelvin.md'), ('\u212aelvin.md', 'link/Kelvin.md'),
+])
+def test_a_listed_name_is_found_in_any_case_whatever_its_letters(store, asked, listed):
+    """The database chooses the listed files by name, and it folds the case of ASCII letters alone."""
+    record = store.remember('Read `config.py`.', author=MemoryAuthor(workspace_id='workspace'), now=NOW).record
+    server = '/workspace/server/config.py'
+    assert _scan(store, aliases={'workspace': [('a/other.md', '/workspace/other.md'), (listed, server)]}).published
+    with store.database.query_snapshot() as reader:
+        assert _view(reader).select(asked).files(record.id) == {server: 'possible'}
 
 
 def test_logical_aliases_keep_the_last_normalized_key_before_filtering_physical_files(store):
@@ -159,8 +223,8 @@ def test_deadline_during_a_listing_cannot_return_a_partial_match(store, monkeypa
         view.prepare()
         listing, streams = view.round.listing, []
 
-        def track_listing(workspace):
-            root, pairs = listing(workspace)
+        def track_listing(workspace, file_name):
+            root, pairs = listing(workspace, file_name)
             streams.append(pairs)
             return root, pairs
 

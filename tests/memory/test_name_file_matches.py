@@ -25,7 +25,7 @@ def _publish(store, paths, *, offset=10, present=True):
 
 def _files(store, record_id):
     """Each name's matched files in the published round, for the memory's rows."""
-    found = store.database.name_round_rows(store.database.name_published_round(), (record_id,), files=True)
+    found = store.database.name_round_rows(store.database.name_published_round(), (record_id,))
     return [row.files for rows in found.values() for row in rows.values()]
 
 
