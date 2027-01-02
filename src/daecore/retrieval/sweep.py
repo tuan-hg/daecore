@@ -12,10 +12,13 @@ one write transaction that gives way to another sweep. ``retrieval.due_files`` t
 from __future__ import annotations
 
 import json
+import time
+from collections import deque
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from functools import partial
 from itertools import batched
 
 from daecore.retrieval import file_ingest
@@ -41,6 +44,13 @@ SWEEP_INTERVAL = timedelta(minutes=15)
 # policy the workspace was applied with changed before it could write.
 OVERTAKEN = 'overtaken'
 RULES_CHANGED = 'rules-changed'
+# How long one transaction goes on withdrawing what new rules leave out. Its commit takes about as long again, and a
+# waiting edit goes next.
+_WITHDRAWAL_SECONDS = 0.25
+
+
+class RowsMoved(Exception):
+    """Another turn changed a row the comparison would change, so the survey must be compared again."""
 
 
 def next_sweep_after(last_duration: timedelta) -> timedelta:
@@ -204,7 +214,7 @@ def _write(conn, compared: Comparison, start: _Start, checkpoint, *, full_check:
                 file_ledger.write_workspace(conn, replace(
                     current or LedgerWorkspace(rules.workspace_id, None, '[]', survey.complete), policy_owed=rules.policy_sha256))
             return
-        _record(conn, compared, compared.marks, start, checkpoint)
+        _record(conn, compared, start, checkpoint)
         _settle_rechecks(conn, compared, checkpoint)
         file_ledger.write_workspace(conn, _swept(conn, current, compared, start, full_check=full_check))
         written.append(True)
@@ -229,14 +239,14 @@ def _batches(items, checkpoint):
         yield window
 
 
-def _record(conn, compared: Comparison, marks: Mapping[str, str | None], start: _Start, checkpoint) -> None:
+def _record(conn, compared: Comparison, start: _Start, checkpoint) -> None:
     """Write the changes in bounded batches within the membership transaction."""
     workspace_id = compared.rules.workspace_id
     for batch in _batches(compared.new, checkpoint):
         file_ledger.add_files(conn, batch)
     for batch in _batches(compared.owned.items(), checkpoint):
         file_ledger.move_files(conn, workspace_id, dict(batch))
-    for batch in _batches(marks.items(), checkpoint):
+    for batch in _batches(compared.marks.items(), checkpoint):
         file_ledger.mark(conn, workspace_id, dict(batch), start.at)
     for batch in _batches(compared.woken, checkpoint):
         file_ledger.wake(conn, workspace_id, batch, start.at)
@@ -267,24 +277,30 @@ def apply_policy(conn, rules: WorkspaceRules, survey_for: Callable[[], object], 
                  watch: SettleWatch = UNWATCHED) -> PolicyResult:
     """Apply a changed policy, ignore file, declaration or parser option: the first of two steps.
 
-    ``survey_for`` takes the survey under the new policy. One transaction records that policy with its
-    membership: it withdraws each row no longer eligible, gives a row whose owner changed to its new owner, and
+    ``survey_for`` takes the survey under the new policy. Each row no longer eligible is withdrawn first, some in
+    each transaction, so edits can go between and a pass that stops keeps what it finished. One last transaction
+    records the policy with the rest of its membership: it gives a row whose owner changed to its new owner, and
     adds a row for each newly eligible file. A moved or new file is marked due and keeps its last good passages
     until the ingestion step reads it, the second step. Each unlisted folder keeps its files and each guarded
     withdrawal stays held. Only a root the walk could not list leaves the entire policy unapplied. A complete pass
     answers the requests for a sweep made before it began, as a sweep does; one that another sweep, policy pass or the
-    workspace's removal overtook while it walked changes nothing and does not apply. ``release_held`` is an
+    workspace's removal overtakes writes nothing more and does not apply. ``release_held`` is an
     approval's leave to withdraw what a guard would hold, never what rests on a folder that could not be listed.
     """
     start = _started(conn, rules.workspace_id, now)
     with runtime_survey_storage():
         survey = survey_for()
     compared = compare(conn, rules, survey, now=now, release_held=release_held, predecessor=predecessor, watch=watch)
-    with (publish(compared) if publish else nullcontext(conn)) as writer:
-        # A root that is missing or could not be listed is recorded as '.'.
-        if '.' in survey.inaccessible:
+    staying = compared.of_staying_files()
+    publishing = partial(publish, staying) if publish else lambda **_part: nullcontext(conn)
+    # A root that is missing or could not be listed is recorded as '.'.
+    if '.' in survey.inaccessible:
+        with publishing() as writer:
             return _owe_policy(writer, compared, start)
-        return _apply_compared(writer, compared, start, checkpoint)
+    _withdraw(compared, start, publishing)
+    if not _record_policy(staying, start, checkpoint, publishing):
+        return PolicyResult(False, SweepResult({}, {}, {}, False, discarded=OVERTAKEN), ())
+    return PolicyResult(True, staying.result, tuple(sorted(compared.leaving)))
 
 
 def _owe_policy(conn, compared: Comparison, start: _Start) -> PolicyResult:
@@ -303,28 +319,40 @@ def _owe_policy(conn, compared: Comparison, start: _Start) -> PolicyResult:
     return PolicyResult(False, found, ())
 
 
-def _apply_compared(conn, compared: Comparison, start: _Start, checkpoint) -> PolicyResult:
-    """Withdraw what left, record the rest of the comparison and the policy in one transaction."""
-    found, workspace_id = compared.result, compared.rules.workspace_id
-    leaving = {key for key, reason in found.due.items() if reason in {'gone', 'ineligible'}}
-    due = {key: reason for key, reason in found.due.items() if key not in leaving}
-    marks = {key: pending for key, pending in compared.marks.items() if key not in leaving}
-    withdrawn = tuple(sorted(leaving))
-
-    def write(current: LedgerWorkspace | None) -> None:
-        for key in withdrawn:
-            if checkpoint is not None:
-                checkpoint()
-            file_ingest.withdraw_file(conn, workspace_id, key)
-        _record(conn, compared, marks, start, checkpoint)
-        file_ledger.write_workspace(conn, replace(
-            _swept(conn, current, compared, start, full_check=False), policy_sha256=compared.rules.policy_sha256,
-            ignore_files=ledger_rows.ignore_files_json(compared.survey.ignore_files), policy_owed=None))
-
-    if not _commit_unless_overtaken(conn, workspace_id, start.epoch, write):
-        return PolicyResult(False, SweepResult({}, {}, {}, False, discarded=OVERTAKEN), ())
-    return PolicyResult(True, replace(found, due=due), withdrawn)
+def _withdraw(compared: Comparison, start: _Start, publishing) -> None:
+    """Withdraw the files that leave, for a moment in each transaction, unless another pass overtakes this one."""
+    waiting = deque(sorted(compared.leaving))
+    while waiting:
+        with publishing(more=True) as conn:
+            if not _commit_unless_overtaken(conn, compared.rules.workspace_id, start.epoch,
+                                            lambda _current: _withdraw_some(conn, compared, waiting)):
+                return
 
 
-__all__ = ['OVERTAKEN', 'RULES_CHANGED', 'SWEEP_INTERVAL', 'PolicyResult', 'apply_policy', 'commit', 'next_sweep_after',
-           'owe_sweep', 'record_sweep_owed', 'sweep_workspace']
+def _withdraw_some(conn, compared: Comparison, waiting: deque[str]) -> None:
+    """Withdraw files for a moment, each only while its row stands as compared."""
+    workspace_id, until = compared.rules.workspace_id, time.monotonic() + _WITHDRAWAL_SECONDS
+    while waiting:
+        key = waiting.popleft()
+        if file_ledger.read_file(conn, workspace_id, key) != file_ledger.file_record(compared.leaving[key]):
+            raise RowsMoved
+        file_ingest.withdraw_file(conn, workspace_id, key)
+        if time.monotonic() >= until:
+            return
+
+
+def _record_policy(staying: Comparison, start: _Start, checkpoint, publishing) -> bool:
+    """Record the policy with what each file that stays is owed. Returns whether nothing overtook the pass."""
+    rules = staying.rules
+    with publishing() as conn:
+        def write(current: LedgerWorkspace | None) -> None:
+            _record(conn, staying, start, checkpoint)
+            file_ledger.write_workspace(conn, replace(
+                _swept(conn, current, staying, start, full_check=False), policy_sha256=rules.policy_sha256,
+                ignore_files=ledger_rows.ignore_files_json(staying.survey.ignore_files), policy_owed=None))
+
+        return _commit_unless_overtaken(conn, rules.workspace_id, start.epoch, write)
+
+
+__all__ = ['OVERTAKEN', 'RULES_CHANGED', 'SWEEP_INTERVAL', 'PolicyResult', 'RowsMoved', 'apply_policy', 'commit',
+           'next_sweep_after', 'owe_sweep', 'record_sweep_owed', 'sweep_workspace']

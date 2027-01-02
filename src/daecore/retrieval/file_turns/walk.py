@@ -38,10 +38,6 @@ class _Stopped(Exception):
         self.kind = kind
 
 
-class _RowsMoved(Exception):
-    """Another turn changed a row this comparison would change, so the listing is compared again."""
-
-
 @dataclass(frozen=True)
 class WalkOrder:
     """What a caller asks of a walk: what started it, a traversal of its own, whether the regular sweep is due, who
@@ -80,6 +76,10 @@ class _Snapshot:
         self.conn.execute('BEGIN')
         self.workspace = file_ledger.read_workspace(self.conn, self._scope)
 
+    @property
+    def standing(self) -> bool:
+        return self.conn.in_transaction
+
     def rows(self, keys) -> dict:
         return {key: file_ledger.read_file(self.conn, self._scope, key) for key in keys}
 
@@ -105,6 +105,7 @@ class WorkspaceWalk:
         self._config, self._order, self._turn, self._clock = config, order, turn, clock
         self._scope, self._root = config.workspace_id, Path(config.repo_root)
         self._watch = order.watch or SettleWatch()
+        self._expected: dict = {}  # The rows the present comparison would change, as it saw them.
 
     def run(self) -> WalkResult:
         # Close the snapshot before the last writable descriptor so SQLite can checkpoint the WAL.
@@ -171,7 +172,7 @@ class WorkspaceWalk:
         for _ in range(_COMPARISONS):
             try:
                 return self._compare()
-            except _RowsMoved:
+            except sweep.RowsMoved:
                 self._snapshot.take()
         raise _Stopped(Walked.ROWS_CHANGED)
 
@@ -203,24 +204,37 @@ class WorkspaceWalk:
         return Walked.ROOT_UNLISTED if '.' in self._survey.inaccessible else Walked.FOLDERS_UNLISTED
 
     @contextmanager
-    def _publishing(self, compared):
-        """Give the comparison the writer once nothing it rests on has changed.
+    def _publishing(self, compared, *, more: bool = False):
+        """Give the comparison the writer once nothing it rests on has changed. With ``more`` it writes a part that
+        ``compared`` leaves out, and asks again for the rest.
 
         Name observation commits on this same database during a shared walk, and edits to other workspaces can commit
         too. Only the rows this comparison would change are looked at again, as its own snapshot showed them."""
-        snapshot, expected = self._snapshot, self._snapshot.rows(compared.affected_keys())
-        if snapshot.release() and self._moved(snapshot.conn, expected):
-            raise _RowsMoved
+        if self._snapshot.standing:
+            self._leave_snapshot(compared)
         ignore_files_changed = any(ignore_file_digest(Path(path), in_tree=in_tree) != digest
                                    for path, in_tree, digest in self._survey.ignore_files)
         with self._turns.turn(self._config, foreground=False, take_lease=self._order.take_lease) as index:
             self._check_basis(index, ignore_files_changed=ignore_files_changed)
-            if expected and snapshot.committed_since() and self._moved(index.conn, expected, each=self._turns.give_way):
-                raise _RowsMoved
+            if more:
+                yield index.conn
+                return
+            self._check_rows(index.conn)
             yield index.conn
             # A sync may make a second comparison after applying policy. Take its snapshot here, before
             # releasing the writer that applied the first.
-            snapshot.take()
+            self._snapshot.take()
+
+    def _leave_snapshot(self, compared) -> None:
+        """Keep the rows the comparison would change as its snapshot shows them, and let the snapshot go."""
+        self._expected = self._snapshot.rows(compared.affected_keys())
+        if self._snapshot.release() and self._moved(self._snapshot.conn, self._expected):
+            raise sweep.RowsMoved
+
+    def _check_rows(self, conn) -> None:
+        if self._expected and self._snapshot.committed_since() and self._moved(
+                conn, self._expected, each=self._turns.give_way):
+            raise sweep.RowsMoved
 
     def _check_basis(self, index, *, ignore_files_changed: bool) -> None:
         """Stop unless the index and the rules the workspace was listed under still serve."""

@@ -158,12 +158,12 @@ def test_a_listing_is_compared_again_after_a_row_changes_but_not_without_end(tmp
 
     def raced(real):
         def compare(*args, publish, **options):
-            def change_first(compared):
+            def change_first(compared, **part):
                 assert len(noted) < 20, 'the walk never gave up'
                 if changes is None or len(noted) < changes:
                     noted.append(f'note {len(noted)}')
                     _annotate(workspace, 'docs/b.md', noted[-1])
-                return publish(compared)
+                return publish(compared, **part)
             return real(*args, publish=change_first, **options)
         return compare
 

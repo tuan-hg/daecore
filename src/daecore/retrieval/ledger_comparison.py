@@ -80,7 +80,8 @@ class Comparison:
     """What ``survey``, taken under ``rules``, shows against the ledger, and the writes that record it.
 
     ``marks`` is what each file is owed now, None for nothing; ``woken`` the failed reads whose files changed, due
-    at once; ``owned`` the rows whose owner, or the path their owner's walk reached them by, changed.
+    at once; ``owned`` the rows whose owner, or the path their owner's walk reached them by, changed; ``leaving`` the
+    rows, as compared, of the files whose loss is proven and no guard holds.
     """
 
     rules: WorkspaceRules
@@ -91,6 +92,13 @@ class Comparison:
     woken: list[str]
     settled: list[tuple[str, str | None]]
     owned: dict[str, tuple[str, str | None, str | None, str]]
+    leaving: Mapping[str, LedgerFile]
+
+    def of_staying_files(self) -> Comparison:
+        """What is left to record once the files that leave are withdrawn."""
+        due = {key: reason for key, reason in self.result.due.items() if key not in self.leaving}
+        marks = {key: pending for key, pending in self.marks.items() if key not in self.leaving}
+        return replace(self, result=replace(self.result, due=due), marks=marks, leaving={})
 
     def affected_keys(self):
         """Rows whose newer evidence must win over this comparison at publication."""
@@ -154,17 +162,25 @@ class _Comparing:
         previous = self._previous(key, row)
         decision = self._survey.choose(key, facts, names, previous)
         if decision.undecided:
-            if previous is not None and facts and self._survey.choose(key, facts, names).file is not None:
+            if previous is not None and self._seen_eligible(key, facts, names):
                 self._examined += 1
             self._wait(key, row, decision.undecided)
         elif decision.file is not None:
             self._selected(key, names, row, decision.file)
         elif row is not None:
-            proven, loss = _loss(self._root, key, decision)
-            if proven:
-                self._leaving[key], self._gone[key] = row, loss
-            else:
-                self._wait(key, row, loss)
+            self._missing(key, row, decision)
+
+    def _seen_eligible(self, key: str, facts, names) -> bool:
+        """Whether this look alone, without an earlier index, selects the file."""
+        return bool(facts) and self._survey.choose(key, facts, names).file is not None
+
+    def _missing(self, key: str, row, decision) -> None:
+        """Keep a proven loss for the guards to judge. One this look cannot prove waits."""
+        proven, loss = _loss(self._root, key, decision)
+        if proven:
+            self._leaving[key], self._gone[key] = row, loss
+        else:
+            self._wait(key, row, loss)
 
     def _previous(self, key: str, row) -> RecordedMembership | None:
         """What an earlier index, or after an incomplete look this one, recorded of the file's membership."""
@@ -239,7 +255,8 @@ class _Comparing:
             self._confirm_unexamined(key, self._leaving[key])
         result = SweepResult(self._due, held, self._unexamined, survey.complete and not self._unexamined, self._waiting,
                              self._examined)
-        return Comparison(self._rules, survey, result, self._new, self._marks, self._woken, self._settled, self._owned)
+        return Comparison(self._rules, survey, result, self._new, self._marks, self._woken, self._settled, self._owned,
+                          leaving={key: row for key, row in self._leaving.items() if key not in held})
 
 
 def _paired(entries, rows):
