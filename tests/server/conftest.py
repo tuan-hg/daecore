@@ -19,10 +19,10 @@ def manual_memory_projection(monkeypatch):
 def _isolated_search_cache(monkeypatch):
     """Warm-up binds a budget to the process-global dense cache and starts a
     preload; each server test gets its own cache so neither leaks onward."""
-    from daecore.retrieval import dense
+    from daecore.retrieval import search_cache
     from daecore.retrieval.resource_budget import DENSE_CACHE_BYTES
 
-    monkeypatch.setattr(dense, 'DENSE_CACHE', dense.ByteCache(DENSE_CACHE_BYTES))
+    monkeypatch.setattr(search_cache, 'DENSE_CACHE', search_cache.ByteCache(DENSE_CACHE_BYTES))
 
 
 @pytest.fixture(autouse=True)

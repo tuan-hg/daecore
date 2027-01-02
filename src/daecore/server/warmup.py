@@ -116,7 +116,7 @@ class Warmup:
         # One envelope per process, from the operator override or the host's
         # memory: it sizes the dense cache and what the preload may keep resident.
         t = time.perf_counter()
-        from daecore.retrieval.dense import activate_search_budget
+        from daecore.retrieval.search_cache import activate_search_budget
 
         budget = activate_search_budget()
         boot_profile.stage('search_budget', (time.perf_counter() - t) * 1000)

@@ -6,7 +6,7 @@ import re
 
 import numpy as np
 
-from daecore.retrieval import dense
+from daecore.retrieval import allowed_passages, search_cache
 from daecore.retrieval.channel_fusion import LANE_DEPTH
 from daecore.storage import native
 from daecore.storage.index import lexical as storage
@@ -48,13 +48,13 @@ def _reader(connection, owner):
 
     def load():
         bound = storage.PAGE_CACHE_BYTES if owner is None else min(
-            storage.native_bytes(conn), max(storage.PAGE_CACHE_BYTES, dense.DENSE_CACHE.capacity // READER_PAGE_SHARE))
+            storage.native_bytes(conn), max(storage.PAGE_CACHE_BYTES, search_cache.DENSE_CACHE.capacity // READER_PAGE_SHARE))
         try:
             return native.load().Reader(storage.Directory(connection), count, bound)
         except native.load().LexicalIndexError as exc:
             raise storage.SchemaMismatchError('Index keyword components are unreadable; run `daecore refresh --all`.') from exc
 
-    reader = load() if owner is None else dense.DENSE_CACHE.get(
+    reader = load() if owner is None else search_cache.DENSE_CACHE.get(
         (owner, 'lexical-reader', 0, revision), load,
         lambda value: value.resident_bytes + value.cache_capacity + 8192)
     return reader, count, length
@@ -71,7 +71,7 @@ def retrieve(connection, owner, queries, selection, *, canonical_revision=None, 
     forms = [[(term, frequencies.get(term, 0)) for term in form] for form in terms]
     masks = []
     mask_bytes = 0
-    eligibility = dense.Eligibility(conn, owner, selection, canonical_revision)
+    eligibility = allowed_passages.Eligibility(conn, owner, selection, canonical_revision)
     for (block,) in conn.execute('SELECT block FROM lexical_blocks ORDER BY block'):
         mask = eligibility.mask(block)
         mask_bytes += mask.nbytes + 256

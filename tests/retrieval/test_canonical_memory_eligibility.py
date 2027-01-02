@@ -52,7 +52,7 @@ def _project(native_text_searcher, record, vector=(1.0, 0.0, 0.0)):
 
 
 def test_query_cache_budget_includes_both_canonical_read_handles(native_text_searcher, database):
-    from daecore.retrieval.dense import search_cache_budget
+    from daecore.retrieval.search_cache import search_cache_budget
 
     commit_test_records(database, [make_record('initialize the canonical store')])
     with native_text_searcher.read_snapshot(), database.query_snapshot() as reader:
@@ -70,14 +70,14 @@ def test_query_cache_budget_includes_both_canonical_read_handles(native_text_sea
 def test_unknown_memory_revision_recomputes_both_lanes(native_text_searcher, database, monkeypatch):
     from contextlib import contextmanager
 
-    from daecore.retrieval import dense
+    from daecore.retrieval import allowed_passages
 
     record = make_record('anchor current memory')
     commit_test_records(database, [record])
     _project(native_text_searcher, record)
     _put(native_text_searcher, 'a.md', 'anchor corpus')
     original_snapshot = database.query_snapshot
-    original_mask = dense.eligibility_mask
+    original_mask = allowed_passages.eligibility_mask
     reads = []
 
     @contextmanager
@@ -91,7 +91,7 @@ def test_unknown_memory_revision_recomputes_both_lanes(native_text_searcher, dat
         return original_mask(*args)
 
     monkeypatch.setattr(database, 'query_snapshot', unknown_revision)
-    monkeypatch.setattr(dense, 'eligibility_mask', counted)
+    monkeypatch.setattr(allowed_passages, 'eligibility_mask', counted)
     first = native_text_searcher.hybrid_search('anchor', [1., 0., 0.], memory_database=database, rerank=False)
     first_reads = len(reads)
     assert first_reads >= 2 and {row['text'] for row in first} == {record.content, 'anchor corpus'}
@@ -107,7 +107,7 @@ def test_unknown_memory_revision_recomputes_both_lanes(native_text_searcher, dat
 def test_a_memory_change_keeps_what_is_known_of_the_files_and_every_selection_exact(native_text_searcher, database, monkeypatch):
     """Files and memories are judged apart, so a saved or retired memory is read alone, also one that shares its text
     with a file, and each selection still returns what a fresh read of everything returns."""
-    from daecore.retrieval import dense
+    from daecore.retrieval import allowed_passages
 
     searcher = native_text_searcher
     files = ChunkSelection.corpus() & ChunkSelection.workspaces(('a',))
@@ -119,8 +119,8 @@ def test_a_memory_change_keeps_what_is_known_of_the_files_and_every_selection_ex
         _put(searcher, path, text, workspace=workspace)
     for record in (shared, kept, retired):
         _project(searcher, record)
-    judged, original = [], dense.eligibility_mask
-    monkeypatch.setattr(dense, 'eligibility_mask', lambda *args: judged.append(1) or original(*args))
+    judged, original = [], allowed_passages.eligibility_mask
+    monkeypatch.setattr(allowed_passages, 'eligibility_mask', lambda *args: judged.append(1) or original(*args))
 
     def found():
         return {name: {row['text'] for row in searcher.hybrid_search(

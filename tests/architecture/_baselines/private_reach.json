@@ -103,8 +103,6 @@
   "_project_memories"
  ],
  "daecore.retrieval.dense": [
-  "_directory",
-  "_load_code_block",
   "_nearest"
  ],
  "daecore.retrieval.prefix_selection": [

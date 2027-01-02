@@ -7,7 +7,7 @@ from threading import Event
 
 import pytest
 
-from daecore.retrieval import dense
+from daecore.retrieval import search_cache, search_preload
 from daecore.retrieval.searcher import _DenseCacheOwner
 from daecore.retrieval.selection import ChunkSelection
 from tests.retrieval.test_dense_codes import _put
@@ -15,7 +15,7 @@ from tests.retrieval.test_dense_codes import _put
 
 @pytest.mark.parametrize('kind', ['lexical-reader', 'rows'])
 def test_a_load_crossing_a_shrink_cannot_restore_the_old_allocation(kind):
-    cache, owner = dense.ByteCache(100), _DenseCacheOwner()
+    cache, owner = search_cache.ByteCache(100), _DenseCacheOwner()
     key = (owner, kind, 0, 1)
     entered, release = Event(), Event()
 
@@ -41,8 +41,8 @@ def test_a_load_crossing_a_shrink_cannot_restore_the_old_allocation(kind):
 
 def test_preload_yields_when_pressure_arrives_between_batches(native_text_searcher, monkeypatch):
     searcher = native_text_searcher
-    cache = dense.ByteCache(8 << 20)
-    monkeypatch.setattr(dense, 'DENSE_CACHE', cache)
+    cache = search_cache.ByteCache(8 << 20)
+    monkeypatch.setattr(search_cache, 'DENSE_CACHE', cache)
     _put(searcher, 'warm.md', 'yield to pressure')
     with searcher.read_snapshot():
         expected = searcher._dense_retrieve([1., 0., 0.], 1)
@@ -55,7 +55,7 @@ def test_preload_yields_when_pressure_arrives_between_batches(native_text_search
         with searcher.read_snapshot():
             yield searcher.conn
 
-    report = dense.preload(snapshot, searcher._dense_cache_owner, 3,
+    report = search_preload.preload(snapshot, searcher._dense_cache_owner, 3,
                            on_batch=lambda: cache.resize(1024))
     assert report['stopped'] and report['row_blocks'] == 0
     assert not any(key[1] == 'rows' for key in cache._entries)
@@ -73,8 +73,8 @@ def test_a_waiter_retry_cannot_republish_after_its_kind_is_dropped(monkeypatch):
             waiting.set()
             return super().result(timeout)
 
-    monkeypatch.setattr(dense, 'Future', ObservedFuture)
-    cache, owner = dense.ByteCache(100), _DenseCacheOwner()
+    monkeypatch.setattr(search_cache, 'Future', ObservedFuture)
+    cache, owner = search_cache.ByteCache(100), _DenseCacheOwner()
     key = (owner, 'lexical-reader', 0, 1)
 
     def failed():

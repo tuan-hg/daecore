@@ -483,7 +483,7 @@ class SemanticSearcher:
 
     def capacity(self):
         """Report the memory allowance and use owned by this reader."""
-        from daecore.retrieval.dense import capacity_snapshot
+        from daecore.retrieval.capacity import capacity_snapshot
 
         return capacity_snapshot(self._dense_cache_owner)
 
@@ -501,7 +501,7 @@ class SemanticSearcher:
         import time
         from contextlib import contextmanager
 
-        from daecore.retrieval import dense, lexical
+        from daecore.retrieval import lexical, search_preload
 
         should_stop = should_stop or (lambda: False)
 
@@ -521,7 +521,7 @@ class SemanticSearcher:
             dimension = int(metadata.get_meta(self.conn, 'embedder_dim') or 0)
             if dimension <= 0:
                 return None
-        return dense.preload(snapshot, owner, dimension, should_stop=should_stop, on_batch=pace)
+        return search_preload.preload(snapshot, owner, dimension, should_stop=should_stop, on_batch=pace)
 
 
     # ------------------------------------------------------------------
@@ -593,7 +593,7 @@ class SemanticSearcher:
         owner = self._dense_cache_owner
         owner.retired = True
         from daecore.retrieval.candidate_cache import ACTIVITY_BODIES, FIRST_STAGE
-        from daecore.retrieval.dense import DENSE_CACHE
+        from daecore.retrieval.search_cache import DENSE_CACHE
 
         DENSE_CACHE.discard(owner)
         FIRST_STAGE.discard(owner)
@@ -951,7 +951,7 @@ class SemanticSearcher:
         # The native reader competes for the same cache as vector codes and
         # rows. Count shared masks once and record one combined observation.
         if 'codes_epoch' in dense_stats:
-            from daecore.retrieval.dense import observe_working_set
+            from daecore.retrieval.capacity import observe_working_set
 
             working = (dense_stats['working_set_bytes'] - dense_stats['mask_bytes']
                        + max(dense_stats['mask_bytes'], lexical_stats.get('mask_bytes', 0))

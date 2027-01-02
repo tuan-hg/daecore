@@ -11,8 +11,14 @@ inability to fit vector codes, the keyword reader, eligibility masks and the acc
 from __future__ import annotations
 
 from dataclasses import dataclass
+from threading import Lock
 
-from daecore.retrieval.dense import STRATEGY_ID
+from daecore.retrieval import search_cache
+
+# The minimum-host envelope is 1.5 GiB and grows with available host memory.
+# Codes for ten million 768-dimensional occurrences need about 0.97 GiB
+# including identities; ranking remains independent of the cache ceiling.
+STRATEGY_ID = 'sign-code-coarse-rescore'
 
 # Largest complete physical gate passed and largest implemented capacity backed
 # by component tests and projection. ``None`` until the respective gate passes;
@@ -22,6 +28,38 @@ DESIGN_MAX_CHUNKS: int | None = None
 CAPACITY_HEALTHY = 'healthy'
 CAPACITY_UNVERIFIED = 'capacity_unverified'
 CAPACITY_BLOCKED = 'capacity_blocked'
+
+_observations = Lock()
+
+
+def capacity_snapshot(owner=None) -> dict:
+    """The latest scanned working set against the live budget; blocked is observed, not inferred."""
+    with _observations:
+        observed = None if getattr(owner, 'retired', False) else getattr(owner, 'capacity', None)
+        return {'blocked': None, 'working_set_bytes': None, 'peak_working_set_bytes': None, 'budget_misses': None,
+                **(observed if isinstance(observed, dict) else {}), 'capacity_bytes': search_cache.DENSE_CACHE.capacity}
+
+
+def observe_working_set(owner, touched_bytes: int, codes_epoch: int) -> None:
+    """Record one query's scanned working set.
+
+    ``blocked`` follows the latest scan: one oversized scan (every partition
+    for one request) must not report every later query as reloading. The peak
+    and the miss count within the code epoch keep that history; a full
+    replacement resets them.
+    """
+    with _observations:
+        seen = owner.capacity
+        if owner.retired or seen.get('codes_epoch', -1) > codes_epoch:
+            return
+        if seen.get('codes_epoch') != codes_epoch:
+            seen.update(codes_epoch=codes_epoch, working_set_bytes=0, peak_working_set_bytes=0,
+                        budget_misses=0, blocked=False)
+        blocked = touched_bytes > search_cache.DENSE_CACHE.capacity
+        seen['working_set_bytes'] = touched_bytes
+        seen['peak_working_set_bytes'] = max(seen['peak_working_set_bytes'], touched_bytes)
+        seen['budget_misses'] += int(blocked)
+        seen['blocked'] = blocked
 
 
 @dataclass(frozen=True)
@@ -38,23 +76,19 @@ class CapacityAssessment:
     budget_misses: int | None = None
 
     def as_dict(self) -> dict:
-        from daecore.retrieval.dense import search_cache_budget
-
         return {
             'state': self.state, 'strategy': self.strategy, 'chunk_count': self.chunk_count,
             'verified_max_chunks': self.verified_max_chunks, 'design_max_chunks': self.design_max_chunks,
             'working_set_bytes': self.working_set_bytes, 'capacity_bytes': self.capacity_bytes,
             'notice': self.notice,
             'peak_working_set_bytes': self.peak_working_set_bytes, 'budget_misses': self.budget_misses,
-            'search_cache_budget': search_cache_budget(),
+            'search_cache_budget': search_cache.search_cache_budget(),
         }
 
 
 def assess_capacity(chunk_count: int, *, observation: dict | None = None) -> CapacityAssessment:
     """Report the served population against the passed gates and the live code budget."""
     if observation is None:
-        from daecore.retrieval.dense import capacity_snapshot
-
         observation = capacity_snapshot()
     working = observation.get('working_set_bytes')
     budget = int(observation.get('capacity_bytes', 0))
@@ -87,4 +121,5 @@ def assess_capacity(chunk_count: int, *, observation: dict | None = None) -> Cap
 __all__ = [
     'CAPACITY_BLOCKED', 'CAPACITY_HEALTHY', 'CAPACITY_UNVERIFIED',
     'DESIGN_MAX_CHUNKS', 'STRATEGY_ID', 'VERIFIED_MAX_CHUNKS', 'CapacityAssessment', 'assess_capacity',
+    'capacity_snapshot', 'observe_working_set',
 ]

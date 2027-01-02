@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.retrieval import dense
+from daecore.retrieval import search_cache
 from daecore.retrieval.channel_fusion import RerankChannel
 from daecore.retrieval.selection import ChunkSelection
 from daecore.server import search_upkeep
@@ -198,7 +198,7 @@ def test_a_search_after_a_save_or_a_removal_finds_everything_loaded(world, monke
         for thread in threading.enumerate():
             if thread.name.startswith('daecore-search-upkeep'):
                 thread.join(20)
-        return dense.DENSE_CACHE.misses
+        return search_cache.DENSE_CACHE.misses
 
     def recall(question):
         _corpus, memories, _facts = search_channels(question, [(question, [1., 0., 0.])], workspace_selector=['test'])
@@ -210,9 +210,9 @@ def test_a_search_after_a_save_or_a_removal_finds_everything_loaded(world, monke
     projection.project(freeze)
     before = loaded()
     assert freeze.content in recall('When does the deploy freeze start?')
-    assert dense.DENSE_CACHE.misses == before, 'the search had to load something itself'
+    assert search_cache.DENSE_CACHE.misses == before, 'the search had to load something itself'
 
     projection.remove(freeze.id)
     before = loaded()
     assert freeze.content not in recall('When does the freeze start again?')
-    assert dense.DENSE_CACHE.misses == before
+    assert search_cache.DENSE_CACHE.misses == before

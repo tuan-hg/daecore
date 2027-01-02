@@ -199,7 +199,7 @@ class ServingContext:
         )
 
     def search_capacity(self):
-        from daecore.retrieval.dense import capacity_snapshot
+        from daecore.retrieval.capacity import capacity_snapshot
 
         searcher = self._searcher
         return searcher.capacity() if searcher is not None else capacity_snapshot(None)

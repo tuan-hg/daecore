@@ -8,7 +8,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from daecore.retrieval import dense, resource_budget
+from daecore.retrieval import capacity, resource_budget, search_cache
 from daecore.retrieval.resource_budget import (
     DENSE_CACHE_BYTES,
     HEADROOM_FRACTION,
@@ -52,10 +52,10 @@ def test_startup_memory_bounds_the_initial_allocation_without_lowering_the_host_
 
 def test_a_busy_startup_can_recover_to_the_host_ceiling(isolated_cache):
     budget = plan_search_budget(32 * GIB, 0, ram_reserve_bytes=RESERVE)
-    dense.activate_search_budget(budget)
+    search_cache.activate_search_budget(budget)
     assert isolated_cache.capacity == DENSE_CACHE_BYTES < isolated_cache.configured == budget.dense_bytes
     for tick in range(1000, 2000):
-        dense.observe_memory_pressure(now=float(tick), available_bytes=24 * GIB, reserve_bytes=RESERVE)
+        search_cache.observe_memory_pressure(now=float(tick), available_bytes=24 * GIB, reserve_bytes=RESERVE)
         if isolated_cache.capacity == isolated_cache.configured:
             break
     assert isolated_cache.capacity == budget.dense_bytes
@@ -78,9 +78,9 @@ def test_derived_budget_reads_the_registry_override(monkeypatch):
 @pytest.fixture
 def isolated_cache(monkeypatch):
     """A fresh cache serving a floor envelope, so pressure sampling is live and isolated."""
-    cache = dense.ByteCache(DENSE_CACHE_BYTES)
+    cache = search_cache.ByteCache(DENSE_CACHE_BYTES)
     cache.budget = plan_search_budget(None, None, ram_reserve_bytes=RESERVE)
-    monkeypatch.setattr(dense, 'DENSE_CACHE', cache)
+    monkeypatch.setattr(search_cache, 'DENSE_CACHE', cache)
     return cache
 
 
@@ -128,39 +128,39 @@ def test_pressure_needs_three_low_samples_a_second_apart_and_shrinks_by_a_quarte
     start = cache.capacity
     reserve = 2 << 30
     low, fine = reserve - 1, reserve + 1
-    assert not dense.observe_memory_pressure(now=10.0, available_bytes=low, reserve_bytes=reserve)
-    assert not dense.observe_memory_pressure(now=10.5, available_bytes=low, reserve_bytes=reserve), 'memoized inside one second'
-    assert not dense.observe_memory_pressure(now=11.0, available_bytes=low, reserve_bytes=reserve)
-    assert not dense.observe_memory_pressure(now=12.0, available_bytes=fine, reserve_bytes=reserve), 'a healthy reading resets'
+    assert not search_cache.observe_memory_pressure(now=10.0, available_bytes=low, reserve_bytes=reserve)
+    assert not search_cache.observe_memory_pressure(now=10.5, available_bytes=low, reserve_bytes=reserve), 'memoized inside one second'
+    assert not search_cache.observe_memory_pressure(now=11.0, available_bytes=low, reserve_bytes=reserve)
+    assert not search_cache.observe_memory_pressure(now=12.0, available_bytes=fine, reserve_bytes=reserve), 'a healthy reading resets'
     for tick in (13.0, 14.0):
-        assert not dense.observe_memory_pressure(now=tick, available_bytes=low, reserve_bytes=reserve)
-    assert dense.observe_memory_pressure(now=15.0, available_bytes=low, reserve_bytes=reserve)
-    assert cache.capacity == int(start * (1 - dense.PRESSURE_STEP))
+        assert not search_cache.observe_memory_pressure(now=tick, available_bytes=low, reserve_bytes=reserve)
+    assert search_cache.observe_memory_pressure(now=15.0, available_bytes=low, reserve_bytes=reserve)
+    assert cache.capacity == int(start * (1 - search_cache.PRESSURE_STEP))
     assert cache.pressure_events == 1 and cache.configured == start
-    cache.resize(dense.PRESSURE_FLOOR_BYTES)
+    cache.resize(search_cache.PRESSURE_FLOOR_BYTES)
     for tick in (16.0, 17.0, 18.0):
-        dense.observe_memory_pressure(now=tick, available_bytes=low, reserve_bytes=reserve)
-    assert cache.capacity == dense.PRESSURE_FLOOR_BYTES, 'never below the floor'
+        search_cache.observe_memory_pressure(now=tick, available_bytes=low, reserve_bytes=reserve)
+    assert cache.capacity == search_cache.PRESSURE_FLOOR_BYTES, 'never below the floor'
 
 
 def test_sustained_room_restores_the_ceiling_one_step_at_a_time_and_never_above_the_plan(isolated_cache):
     cache = isolated_cache
     reserve = 2 << 30
-    shrunk = int(cache.configured * (1 - dense.PRESSURE_STEP))
+    shrunk = int(cache.configured * (1 - search_cache.PRESSURE_STEP))
     cache.resize(shrunk)
     cache.pressure_low_at = 99.0
     step = cache.configured - shrunk
     tight = reserve + step - 1
-    for tick in range(100, 100 + 2 * dense.RECOVERY_SAMPLES):
-        assert not dense.observe_memory_pressure(now=float(tick), available_bytes=tight, reserve_bytes=reserve)
+    for tick in range(100, 100 + 2 * search_cache.RECOVERY_SAMPLES):
+        assert not search_cache.observe_memory_pressure(now=float(tick), available_bytes=tight, reserve_bytes=reserve)
     assert cache.capacity == shrunk, 'room below one step never restores'
     roomy = reserve + step
-    for tick in range(200, 200 + dense.RECOVERY_SAMPLES - 1):
-        assert not dense.observe_memory_pressure(now=float(tick), available_bytes=roomy, reserve_bytes=reserve)
-    assert dense.observe_memory_pressure(now=230.0, available_bytes=roomy, reserve_bytes=reserve)
+    for tick in range(200, 200 + search_cache.RECOVERY_SAMPLES - 1):
+        assert not search_cache.observe_memory_pressure(now=float(tick), available_bytes=roomy, reserve_bytes=reserve)
+    assert search_cache.observe_memory_pressure(now=230.0, available_bytes=roomy, reserve_bytes=reserve)
     assert cache.capacity == cache.configured
-    for tick in range(300, 300 + dense.RECOVERY_SAMPLES + 1):
-        assert not dense.observe_memory_pressure(now=float(tick), available_bytes=roomy << 4, reserve_bytes=reserve)
+    for tick in range(300, 300 + search_cache.RECOVERY_SAMPLES + 1):
+        assert not search_cache.observe_memory_pressure(now=float(tick), available_bytes=roomy << 4, reserve_bytes=reserve)
     assert cache.capacity == cache.configured, 'never above the configured ceiling'
 
 
@@ -168,13 +168,13 @@ def test_a_quiet_stretch_restores_one_step_without_thirty_samples(isolated_cache
     cache = isolated_cache
     reserve = 2 << 30
     for tick in (10.0, 11.0, 12.0):
-        dense.observe_memory_pressure(now=tick, available_bytes=reserve - 1, reserve_bytes=reserve)
+        search_cache.observe_memory_pressure(now=tick, available_bytes=reserve - 1, reserve_bytes=reserve)
     shrunk = cache.capacity
     assert shrunk < cache.configured and cache.pressure_low_at == 12.0
     roomy = reserve + (cache.configured - shrunk)
-    quiet = 12.0 + dense.RECOVERY_SECONDS
-    assert not dense.observe_memory_pressure(now=quiet - 1, available_bytes=roomy, reserve_bytes=reserve)
-    assert dense.observe_memory_pressure(now=quiet, available_bytes=roomy, reserve_bytes=reserve)
+    quiet = 12.0 + search_cache.RECOVERY_SECONDS
+    assert not search_cache.observe_memory_pressure(now=quiet - 1, available_bytes=roomy, reserve_bytes=reserve)
+    assert search_cache.observe_memory_pressure(now=quiet, available_bytes=roomy, reserve_bytes=reserve)
     assert cache.capacity == cache.configured
 
 
@@ -182,21 +182,19 @@ def test_a_process_without_an_activated_envelope_never_samples_pressure(isolated
     isolated_cache.budget = None
     reserve = 2 << 30
     for tick in (10.0, 11.0, 12.0, 13.0):
-        assert not dense.observe_memory_pressure(now=tick, available_bytes=0, reserve_bytes=reserve)
+        assert not search_cache.observe_memory_pressure(now=tick, available_bytes=0, reserve_bytes=reserve)
     assert isolated_cache.capacity == isolated_cache.configured and isolated_cache.pressure_low_samples == 0
 
 
 def test_activation_sizes_the_dense_cache_and_health_reports_the_live_envelope(isolated_cache, monkeypatch):
-    from daecore.retrieval import capacity
-
     isolated_cache.budget = None
     floor = capacity.assess_capacity(0).as_dict()['search_cache_budget']
     assert (floor['limit_bytes'], floor['source'], floor['ram_total_bytes']) == (SEARCH_CACHE_LIMIT_BYTES, 'floor', None)
     monkeypatch.setenv('DAECORE_SEARCH_CACHE_MB', '4096')
-    budget = dense.activate_search_budget()
-    assert dense.DENSE_CACHE.budget is budget and budget.source == 'override'
+    budget = search_cache.activate_search_budget()
+    assert search_cache.DENSE_CACHE.budget is budget and budget.source == 'override'
     assert isolated_cache.configured == isolated_cache.capacity == budget.dense_bytes
-    assert dense.capacity_snapshot(None)['capacity_bytes'] == budget.dense_bytes
+    assert capacity.capacity_snapshot(None)['capacity_bytes'] == budget.dense_bytes
     live = capacity.assess_capacity(0).as_dict()['search_cache_budget']
     assert (live['limit_bytes'], live['source'], live['components']['dense']) == (4096 << 20, 'override', budget.dense_bytes)
     assert live['ram_total_bytes'] == budget.ram_total_bytes
@@ -215,8 +213,8 @@ def test_a_pressure_shrink_never_changes_results(native_text_searcher, isolated_
     queries = np.array([[.9, .1, .2], [-.3, .8, .1]], dtype=np.float32)
     with searcher.read_snapshot():
         before = searcher._dense_retrieve_many(queries, 8)
-    isolated_cache.pressure_low_samples = dense.PRESSURE_SAMPLES - 1
-    shrunk = dense.observe_memory_pressure(now=1e6, available_bytes=0, reserve_bytes=1 << 30)
+    isolated_cache.pressure_low_samples = search_cache.PRESSURE_SAMPLES - 1
+    shrunk = search_cache.observe_memory_pressure(now=1e6, available_bytes=0, reserve_bytes=1 << 30)
     assert shrunk and isolated_cache.capacity < isolated_cache.configured
     with searcher.read_snapshot():
         after = searcher._dense_retrieve_many(queries, 8)
@@ -230,14 +228,14 @@ def test_activation_starts_the_pressure_sampler_over(isolated_cache):
     cache = isolated_cache
     reserve = 2 << 30
     for tick in (10.0, 11.0):
-        assert not dense.observe_memory_pressure(now=tick, available_bytes=reserve - 1, reserve_bytes=reserve)
+        assert not search_cache.observe_memory_pressure(now=tick, available_bytes=reserve - 1, reserve_bytes=reserve)
     assert cache.pressure_low_samples == 2
     owner = _DenseCacheOwner()
     cache.store([((owner, 'lexical-reader', 0, 1), 'reader', 100), ((owner, 'codes', 'memory', 0, 0, 1), 'codes', 100)])
-    dense.configure_capacity(cache.configured, budget=cache.budget)
+    search_cache.configure_capacity(cache.configured, budget=cache.budget)
     assert cache.pressure_low_samples == 0 and cache.pressure_low_at == 0.0
     assert {key[1] for key in cache._entries} == {'codes'}, 'a reader built before activation reloads at its share'
-    assert not dense.observe_memory_pressure(now=12.0, available_bytes=reserve - 1, reserve_bytes=reserve)
+    assert not search_cache.observe_memory_pressure(now=12.0, available_bytes=reserve - 1, reserve_bytes=reserve)
     assert cache.capacity == cache.configured, 'one low reading under the new envelope never shrinks it'
 
 
@@ -250,12 +248,12 @@ def test_a_regrown_ceiling_drops_the_keyword_reader_so_it_returns_at_the_recover
     owner = _DenseCacheOwner()
     reserve = 2 << 30
     for tick in (10.0, 11.0, 12.0):
-        dense.observe_memory_pressure(now=tick, available_bytes=reserve - 1, reserve_bytes=reserve)
+        search_cache.observe_memory_pressure(now=tick, available_bytes=reserve - 1, reserve_bytes=reserve)
     shrunk = cache.capacity
     assert shrunk < cache.configured
     cache.store([((owner, 'lexical-reader', 0, 1), 'reader', 100), ((owner, 'codes', 'memory', 0, 0, 1), 'codes', 100)])
     roomy = reserve + (cache.configured - shrunk)
-    assert dense.observe_memory_pressure(now=12.0 + dense.RECOVERY_SECONDS, available_bytes=roomy, reserve_bytes=reserve)
+    assert search_cache.observe_memory_pressure(now=12.0 + search_cache.RECOVERY_SECONDS, available_bytes=roomy, reserve_bytes=reserve)
     assert cache.capacity == cache.configured
     assert {key[1] for key in cache._entries} == {'codes'}, 'the reader reloads at the recovered share; the codes stay'
 
@@ -271,7 +269,7 @@ def test_a_shrunk_ceiling_drops_the_keyword_reader_even_when_cheaper_entries_cov
     cache.store([((owner, 'row', 7, 0, 1), 'row', 100), ((owner, 'lexical-reader', 0, 1), 'reader', 100),
                  ((owner, 'codes', 'memory', 0, 0, 1), 'codes', 100)])
     for tick in (10.0, 11.0):
-        assert not dense.observe_memory_pressure(now=tick, available_bytes=reserve - 1, reserve_bytes=reserve)
-    assert dense.observe_memory_pressure(now=12.0, available_bytes=reserve - 1, reserve_bytes=reserve)
+        assert not search_cache.observe_memory_pressure(now=tick, available_bytes=reserve - 1, reserve_bytes=reserve)
+    assert search_cache.observe_memory_pressure(now=12.0, available_bytes=reserve - 1, reserve_bytes=reserve)
     assert cache.capacity < cache.configured and cache.bytes <= cache.capacity
     assert {key[1] for key in cache._entries} == {'row', 'codes'}, 'only the reader moves; it reloads at the live share'

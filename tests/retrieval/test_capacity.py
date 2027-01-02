@@ -5,7 +5,7 @@ from daecore.retrieval import capacity
 
 
 def test_unmeasured_and_retired_searchers_do_not_publish_zero_usage(monkeypatch):
-    from daecore.retrieval.dense import capacity_snapshot, observe_working_set
+    from daecore.retrieval.capacity import capacity_snapshot, observe_working_set
     from daecore.retrieval.searcher import _DenseCacheOwner
 
     monkeypatch.setattr(capacity, 'VERIFIED_MAX_CHUNKS', 1_000_000)
@@ -52,11 +52,11 @@ def test_an_observed_budget_miss_is_blocked_regardless_of_size(monkeypatch):
 
 
 def test_reported_cache_budget_covers_live_caches_and_leaves_working_room():
-    from daecore.retrieval import candidate_cache, dense
+    from daecore.retrieval import candidate_cache, search_cache
 
     budget = capacity.assess_capacity(0).as_dict()['search_cache_budget']
     components = budget['components']
-    assert components['dense'] == dense.DENSE_CACHE.capacity
+    assert components['dense'] == search_cache.DENSE_CACHE.capacity
     assert components['first_stage'] == candidate_cache.FIRST_STAGE.capacity
     assert components['rerank'] == candidate_cache.RERANK_SCORES.capacity
     assert components['activity'] == candidate_cache.ACTIVITY_BODIES.capacity
