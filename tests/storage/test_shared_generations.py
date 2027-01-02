@@ -6,14 +6,15 @@ import subprocess
 import sys
 import time
 from contextlib import closing
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
 
-from daecore.storage.index import chunk_projection, connections
+from daecore.storage.index import chunk_projection, connections, index_copy
 from daecore.storage.index import key as index_key
 from daecore.storage.index.errors import SchemaMismatchError
-from daecore.storage.index.payloads import reference_batches, verify_payloads
+from daecore.storage.index.payloads import verify_payloads
 from daecore.storage.index.shared_cleanup import (
     RootCollection,
     collect_roots,
@@ -21,6 +22,7 @@ from daecore.storage.index.shared_cleanup import (
 )
 from daecore.storage.index.shared_collection import collect, remove_cursor
 from daecore.storage.index.shared_objects import SharedObjects
+from tests._helpers.payload_references import payload_references
 from tests.storage.test_search_atoms import _put
 
 KEY = b'g' * 32
@@ -62,10 +64,6 @@ def _drain(catalog):
         collect_roots(catalog, KEY)
 
 
-def _expected(conn):
-    return {reference for batch in reference_batches(conn) for reference in batch}
-
-
 @pytest.mark.parametrize(('damage', 'said'), [
     ('UPDATE chunks SET content_length=content_length+1', 'passage text differs'),
     ('UPDATE vec_codes SET code=zeroblob(length(code))', 'discovery codes differ'),
@@ -78,27 +76,6 @@ def test_the_payload_check_refuses_each_kind_of_damage(generation, damage, said)
         conn.execute(damage)
         with pytest.raises(SchemaMismatchError, match=said):
             verify_payloads(conn)
-
-
-def test_a_copy_reads_its_references_in_the_order_the_catalog_keeps_them(generation):
-    """Any other order rewrites the same catalog pages again and again, which took most of a copy's time. The order
-    must come from an index: a sort would hold every reference of a large index at once."""
-    path, _, _ = generation
-    with closing(connections.open_db(path, encryption_key=KEY)) as conn:
-        for number in range(40):
-            _put(conn, f'docs/more-{number}.md', f'evidence {number}', vector=(1., float(number), 0.))
-        conn.commit()
-        queries = []
-        conn.set_trace_callback(queries.append)
-        batches = list(reference_batches(conn))
-        conn.set_trace_callback(None)
-        texts, vectors = batches[:2]
-        assert len(texts) == len(vectors) == 42
-        assert all(batch == sorted(batch) for batch in batches)
-        plans = [row[3] for query in queries if ' ORDER BY ' in query
-                 for row in conn.execute('EXPLAIN QUERY PLAN ' + query)]
-        assert len(plans) == 6
-        assert not [plan for plan in plans if 'TEMP B-TREE' in plan]
 
 
 def test_byte_bounded_withdrawal_acknowledges_only_the_settled_keys(generation):
@@ -135,7 +112,7 @@ def test_rebound_descriptor_validation_keeps_the_collection_deadline(generation,
     new_path = path.with_name(path.name + '.objects-' + 'f' * 32 + '.enc')
     with SharedObjects(old_path, KEY) as old, SharedObjects(new_path, KEY, create=True) as new:
         with closing(connections.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as conn:
-            refs = sorted(_expected(conn))
+            refs = sorted(payload_references(conn))
             bodies = conn.payloads.root.read(refs)
         with new.create_root(path) as root:
             replacement = root.identity
@@ -225,34 +202,103 @@ def test_a_full_deferred_prefix_cannot_hide_later_work_after_reopening(generatio
         verify_payloads(metadata)
 
 
-@pytest.mark.usefixtures('artifact_prune_authority')
-def test_maintenance_returns_the_writer_slot_after_one_payload_batch(generation):
+@pytest.fixture
+def one_batch_a_pass(monkeypatch):
+    """The pass rests for the remaining time after its first batch."""
+    from daecore.storage.index import shared_cleanup
+
+    monkeypatch.setattr(shared_cleanup, '_TURN_SECONDS', .001)
+    monkeypatch.setattr(shared_cleanup, '_WRITERS_TURN_SECONDS', 60)
+
+
+@pytest.mark.usefixtures('artifact_prune_authority', 'one_batch_a_pass')
+def test_a_pass_adds_nothing_to_a_write_log_that_a_reader_holds(generation):
     from daecore.storage.database import open_encrypted_db
     from daecore.storage.index.shared_cleanup import collect_shared_storage
 
     base, path, serving = generation
     with SharedObjects(path, KEY) as catalog, catalog.root(serving):
-        with catalog.create_root() as root:
-            identity = root.identity
-            root.put([bytes([index]) * (1 << 20) for index in range(16)])
-        with catalog.root(identity, exclusive=True) as root:
-            root.retire()
-        results = list(collect_shared_storage(base))
+        identity = _retired_root(catalog)
+        results = list(collect_shared_storage(base, seconds=.5))
         assert sum(item.entries_removed for item in results) == 8
         assert not any(item.status == 'failed' for item in results)
         with closing(open_encrypted_db(path, KEY, mode='recovery-ro')) as reader:
             reader.execute('BEGIN')
             reader.execute('SELECT count(*) FROM root_objects').fetchone()
-            blocked = list(collect_shared_storage(base))
+            blocked = list(collect_shared_storage(base, seconds=.5))
             assert sum(item.entries_removed for item in blocked) == 0
             assert any(item.status == 'deferred' and 'write log' in item.reason for item in blocked)
             reader.rollback()
-        results = list(collect_shared_storage(base))
+        results = list(collect_shared_storage(base, seconds=.5))
         assert sum(item.entries_removed for item in results) == 8
         assert not any(item.status == 'failed' for item in results)
         assert catalog.root_retired(identity) is None
     with closing(connections.open_db_readonly(base, encryption_key=KEY, allow_wal=True)) as conn:
         verify_payloads(conn)
+
+
+@pytest.mark.usefixtures('artifact_prune_authority')
+def test_a_pass_goes_on_while_there_is_time_and_lets_writers_in(generation):
+    """One batch in five minutes needed days for the 2.7 million entries that a copy of a large index leaves."""
+    import threading
+
+    from daecore.storage.database import open_encrypted_db
+    from daecore.storage.index.shared_cleanup import collect_shared_storage
+
+    base, path, serving = generation
+    waits, stop = [], threading.Event()
+
+    def save():
+        with closing(open_encrypted_db(path, KEY)) as writer:
+            writer.execute('PRAGMA busy_timeout=5000')  # As long as a save waits.
+            while not stop.wait(.05):
+                began = time.monotonic()
+                writer.execute('BEGIN IMMEDIATE')
+                writer.rollback()
+                waits.append(time.monotonic() - began)
+
+    with SharedObjects(path, KEY) as catalog, catalog.root(serving):
+        with catalog.create_root() as root:
+            for start in range(0, 8192, 512):
+                root.put([number.to_bytes(4, 'big') for number in range(start, start + 512)])
+            identity = root.identity
+        with catalog.root(identity, exclusive=True) as root:
+            root.retire()
+        saving = threading.Thread(target=save)
+        saving.start()
+        try:
+            results = list(collect_shared_storage(base, seconds=2.0))
+        finally:
+            stop.set()
+            saving.join()
+        assert sum(item.entries_removed for item in results) > 4 * 512
+    assert len(waits) >= 2 and max(waits) < 2.5, waits
+
+
+@pytest.mark.usefixtures('artifact_prune_authority')
+def test_the_writer_slot_stays_free_between_two_turns(generation, monkeypatch):
+    """SQLite asks for a busy slot again after up to 100 ms, so a shorter gap could pass unnoticed by a waiting save."""
+    from daecore.storage.index import shared_cleanup
+
+    base, path, serving = generation
+    release, turns = shared_cleanup.collect, []
+
+    def observed(*arguments, **options):
+        began = time.monotonic()
+        step = release(*arguments, **{**options, 'limit': 1})
+        turns.append((began, time.monotonic()))
+        return step
+
+    monkeypatch.setattr(shared_cleanup, 'collect', observed)
+    monkeypatch.setattr(shared_cleanup, '_TURN_SECONDS', .0001)
+    with SharedObjects(path, KEY) as catalog, catalog.root(serving):
+        with catalog.create_root() as root:
+            root.put([b'one', b'two', b'three', b'four'])
+        with catalog.root(root.identity, exclusive=True) as root:
+            root.retire()
+        list(shared_cleanup.collect_shared_storage(base, seconds=30.0))  # It ends as soon as the root is empty.
+    gaps = [after[0] - before[1] for before, after in pairwise(turns)]
+    assert len(gaps) >= 2 and min(gaps) > .1, gaps
 
 
 def _retired_root(catalog):
@@ -265,7 +311,7 @@ def _retired_root(catalog):
     return identity
 
 
-@pytest.mark.usefixtures('artifact_prune_authority')
+@pytest.mark.usefixtures('artifact_prune_authority', 'one_batch_a_pass')
 def test_a_pass_collects_after_its_closing_checkpoint_is_cut_short(generation, monkeypatch):
     from daecore import sqlite_space
     from daecore.storage.index.shared_cleanup import collect_shared_storage
@@ -285,7 +331,7 @@ def test_a_pass_collects_after_its_closing_checkpoint_is_cut_short(generation, m
         monkeypatch.setattr(sqlite_space, 'reclaim_pages', cut_short)
         results = list(collect_shared_storage(base))
     # The checkpoint gets the catalog's share of the pass, not a fixed slice.
-    assert budgets and min(budgets) > .5
+    assert budgets and budgets[0] > .5
     assert sum(item.entries_removed for item in results) == 8
 
 
@@ -384,9 +430,9 @@ def test_numeric_retirement_preserves_actual_readers_and_snapshot_roots(generati
     base, _catalog, _root = generation
     old, previous, current = [generation_path(base, number) for number in (1, 2, 3)]
     for target in (old, previous, current):
-        connections.snapshot_index_copy(base, target)
+        index_copy.copy_index(base, target)
     snapshot = base.parent / 'retained-snapshot.db'
-    connections.snapshot_index_copy(old, snapshot)
+    index_copy.copy_index(old, snapshot)
     commit_generation(base, current, encryption_key=KEY)
     with closing(connections.open_db_readonly(old, encryption_key=KEY, allow_wal=True)) as reader:
         prune_generations(base)
@@ -403,61 +449,15 @@ def test_numeric_retirement_preserves_actual_readers_and_snapshot_roots(generati
         verify_payloads(retained)
 
 
-def test_snapshot_payload_membership_uses_the_copied_database_view(generation, monkeypatch):
-    from daecore.storage import database
-
-    path, catalog_path, _ = generation
-    snapshot = path.with_name('concurrent-copy.db')
-    with closing(connections.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as source:
-        expected = _expected(source)
-    open_database = database.open_encrypted_db
-    committed = []
-
-    class ConcurrentCopy:
-        def __init__(self, connection):
-            self.connection = connection
-
-        def __getattr__(self, name):
-            return getattr(self.connection, name)
-
-        def backup(self, destination):
-            self.connection.backup(destination)
-            with closing(connections.open_db(path, encryption_key=KEY)) as writer:
-                writer.execute('DELETE FROM chunks')
-                writer.commit()
-            committed.append(True)
-
-    def open_with_concurrent_edit(database, key, **kwargs):
-        connection = open_database(database, key, **kwargs)
-        if database == path and kwargs.get('mode') == 'recovery-ro':
-            return ConcurrentCopy(connection)
-        return connection
-
-    monkeypatch.setattr(database, 'open_encrypted_db', open_with_concurrent_edit)
-    connections.snapshot_index_copy(path, snapshot)
-    assert committed == [True]
-    with closing(connections.open_db_readonly(snapshot, encryption_key=KEY, allow_wal=True)) as copied:
-        assert _expected(copied) == expected
-        retained = {row[0] for row in copied.payloads.catalog._conn.execute(
-            'SELECT digest FROM root_objects WHERE root=?', (copied.payloads.root.identity,),
-        )}
-        assert retained == expected
-    with SharedObjects(catalog_path, KEY) as catalog:
-        _drain(catalog)
-    with closing(connections.open_db_readonly(snapshot, encryption_key=KEY, allow_wal=True)) as copied:
-        assert copied.execute('SELECT count(*) FROM chunks').fetchone()[0] == 2
-        verify_payloads(copied)
-
-
 def test_withdrawal_releases_only_the_changed_generation(generation, tmp_path):
     path, catalog_path, root = generation
     snapshot = tmp_path / 'rollback.db'
-    connections.snapshot_index_copy(path, snapshot)
+    index_copy.copy_index(path, snapshot)
     withdrawn = hashlib.sha256(b'withdrawn evidence').digest()
     with closing(connections.open_db(path, encryption_key=KEY)) as conn:
         conn.execute("DELETE FROM chunks WHERE source_path='docs/remove.md'")
         conn.commit()
-        retained = _expected(conn)
+        retained = payload_references(conn)
     with SharedObjects(catalog_path, KEY) as catalog:
         _drain(catalog)
         actual = {row[0] for row in catalog._conn.execute('SELECT digest FROM root_objects WHERE root=?', (root,))}
@@ -482,7 +482,7 @@ def test_interrupted_staging_and_rolled_back_withdrawal_are_reconciled(generatio
         conn.payloads.flush()
         conn.execute('DELETE FROM chunks')
         conn.rollback()
-        expected = _expected(conn)
+        expected = payload_references(conn)
     with SharedObjects(catalog_path, KEY) as catalog:
         _drain(catalog)
         assert catalog._conn.execute('SELECT 1 FROM objects WHERE digest=?', (abandoned,)).fetchone() is None
@@ -678,7 +678,7 @@ def test_relocated_home_preserves_generation_and_rollback_bindings(generation, t
 
     path, catalog_path, _ = generation
     snapshot = path.parent / 'work' / 'rollback.db'
-    connections.snapshot_index_copy(path, snapshot)
+    index_copy.copy_index(path, snapshot)
     moved = tmp_path.with_name(tmp_path.name + '-relocated')
     shutil.move(str(tmp_path), str(moved))
     try:
@@ -694,7 +694,11 @@ def test_relocated_home_preserves_generation_and_rollback_bindings(generation, t
 
 
 def test_sealed_update_snapshot_keeps_its_payloads_after_source_retirement(generation):
-    from daecore.storage.index.snapshots import protect_snapshot_move, snapshot_family
+    from daecore.storage.index.snapshots import (
+        protect_snapshot_move,
+        restore_families,
+        snapshot_family,
+    )
 
     path, catalog_path, _ = generation
     staging = path.parent / 'recovery' / '.preimage-stage'
@@ -706,14 +710,15 @@ def test_sealed_update_snapshot_keeps_its_payloads_after_source_retirement(gener
     with SharedObjects(catalog_path, KEY) as catalog:
         _drain(catalog)
         assert catalog._conn.execute('SELECT count(*) FROM roots').fetchone()[0] == 1
-    with closing(connections.open_db_readonly(final / 'index' / path.name, encryption_key=KEY, allow_wal=True)) as conn:
+    restore_families(items, final / 'index')
+    with closing(connections.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as conn:
         verify_payloads(conn)
 
 
 def test_damaged_descriptor_does_not_pin_unrelated_roots(generation):
     path, catalog_path, _ = generation
     obsolete = path.with_name('obsolete.db')
-    connections.snapshot_index_copy(path, obsolete)
+    index_copy.copy_index(path, obsolete)
     obsolete.unlink()
     path.write_bytes(b'damaged descriptor')
     with SharedObjects(catalog_path, KEY) as catalog:
@@ -725,14 +730,14 @@ def test_damaged_descriptor_does_not_pin_unrelated_roots(generation):
         assert catalog._conn.execute('SELECT count(*) FROM objects').fetchone()[0] > 0
 
 
-@pytest.mark.parametrize('failure', ['corrupt_first', 'missing_key', 'second_export'])
+@pytest.mark.parametrize('failure', ['corrupt_first', 'missing_key', 'second_copy'])
 def test_rollback_preparation_failure_keeps_every_live_generation(generation, monkeypatch, failure):
     from daecore.storage.database import EncryptedDbUnavailable
     from daecore.storage.index import snapshots as index_snapshots
 
     first, _, _ = generation
     second = first.with_name('second.db')
-    connections.snapshot_index_copy(first, second)
+    index_copy.copy_index(first, second)
     directory = first.parent / 'rollback'
     items = index_snapshots.snapshot_family(first, directory) + index_snapshots.snapshot_family(second, directory)
     before = {path: path.read_bytes() for path in (first, second)}
@@ -744,15 +749,15 @@ def test_rollback_preparation_failure_keeps_every_live_generation(generation, mo
 
         monkeypatch.setattr(index_key, 'key_for_open', unavailable)
     else:
-        copy = index_snapshots.snapshot_index_copy
+        copy = index_snapshots.copy_exactly
 
-        def fail_second(source, target, *, source_snapshot):
+        def fail_second(source, target):
             if source.name == second.name:
-                raise OSError('second export failed')
-            return copy(source, target, source_snapshot=source_snapshot)
+                raise OSError('second copy failed')
+            copy(source, target)
 
-        monkeypatch.setattr(index_snapshots, 'snapshot_index_copy', fail_second)
-    expected = {'corrupt_first': EncryptedDbUnavailable, 'missing_key': index_key.IndexKeyUnavailable, 'second_export': OSError}[failure]
+        monkeypatch.setattr(index_snapshots, 'copy_exactly', fail_second)
+    expected = {'corrupt_first': EncryptedDbUnavailable, 'missing_key': index_key.IndexKeyUnavailable, 'second_copy': OSError}[failure]
     with pytest.raises(expected):
         index_snapshots.restore_families(items, directory)
     assert all(path.read_bytes() == content for path, content in before.items())

@@ -9,7 +9,7 @@ import pytest
 
 from daecore.retrieval import file_turns, sweep
 from daecore.server.lifecycle import ServingContext
-from daecore.storage.index import connections, file_ledger, pointer
+from daecore.storage.index import connections, file_ledger, index_copy, pointer
 from daecore.storage.index.generations import candidates, lease, publication
 from daecore.storage.index.pointer import resolve_index_path
 from daecore.workspace.registry import load_registry
@@ -154,7 +154,7 @@ def _publish_next_generation(work):
     serving = resolve_index_path(base)
     with lease.generation_lease(base):
         target = candidates.begin_generation(base)
-        connections.snapshot_index_copy(serving, target)
+        index_copy.copy_index(serving, target)
         publication.commit_generation(base, target)
     return serving
 

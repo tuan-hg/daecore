@@ -21,6 +21,7 @@ from daecore.storage.index import (
     chunk_projection,
     connections,
     file_ledger,
+    index_copy,
     metadata,
     vector_encoding,
 )
@@ -96,7 +97,7 @@ def _generation() -> int:
 
 @pytest.fixture
 def no_copy(monkeypatch) -> None:
-    monkeypatch.setattr(connections, 'snapshot_index_copy', lambda *_a, **_k: pytest.fail('the index was copied'))
+    monkeypatch.setattr(index_copy, 'copy_index', lambda *_a, **_k: pytest.fail('the index was copied'))
     monkeypatch.setattr(publication, 'commit_generation', lambda *_a, **_k: pytest.fail('another index was switched to'))
 
 

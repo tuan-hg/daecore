@@ -16,6 +16,8 @@ from daecore.storage.index.shared_layout import BATCH_ROWS, bounded_window, root
 
 _BATCH_BYTES = 8 << 20
 _MAX_OBJECT_BYTES = 32 << 20
+# One transaction over this many entries of a retired root takes well under a second on a cold disk.
+RETIRED_BATCH_ROWS = 4096
 
 
 @dataclass(frozen=True)
@@ -53,9 +55,9 @@ def _affordable(connection, root, keys, *, retained=()):
     return selected
 
 
-def _require_limit(limit: int, message: str) -> None:
-    if type(limit) is not int or not 1 <= limit <= BATCH_ROWS:
-        raise ValueError(message)
+def _require_limit(limit: int, most: int) -> None:
+    if type(limit) is not int or not 1 <= limit <= most:
+        raise ValueError(f'collection limit must be between 1 and {most}')
 
 
 def _owned_witness(catalog, root: str) -> Path:
@@ -73,7 +75,7 @@ def collect(catalog, root: str, *, limit: int = BATCH_ROWS) -> CollectionStep | 
     checks remaining owners; no full-catalog mark scan runs per batch. A failed
     ownership-file deletion keeps the retired row as a retry anchor.
     """
-    _require_limit(limit, f'collection limit must be between 1 and {BATCH_ROWS}')
+    _require_limit(limit, RETIRED_BATCH_ROWS)
     with catalog._transaction() as conn:
         if conn.execute('SELECT 1 FROM roots WHERE id=? AND retired=1', (root_id(root),)).fetchone() is None:
             return None
@@ -225,7 +227,7 @@ def collection_candidates(catalog, *, limit: int = 8) -> list[str]:
     The cursor commits before any root is inspected, so a busy or damaged
     root cannot starve later ones. Inspection belongs to the caller.
     """
-    _require_limit(limit, 'invalid root inspection limit')
+    _require_limit(limit, BATCH_ROWS)
     with catalog._transaction() as conn:
         after = conn.execute('SELECT collection_cursor FROM catalog_identity WHERE id=1').fetchone()[0]
         roots = {row[0] for row in conn.execute('SELECT id FROM roots WHERE id>? ORDER BY id LIMIT ?', (after, limit))}

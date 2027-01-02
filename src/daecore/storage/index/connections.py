@@ -1,13 +1,13 @@
 """Connection lifecycle for the encrypted index database.
 
-Writer and evidence-only read openers, database-error classification across
-the SQLCipher driver boundary, and verified whole-index snapshot copies.
+Writer and evidence-only read openers, and database-error classification across
+the SQLCipher driver boundary.
 Generational resolution happens at this boundary: a logical index base
 resolves through the active pointer before any file is opened.
 """
 import sqlite3
 import time
-from contextlib import ExitStack, closing, nullcontext
+from contextlib import nullcontext
 from pathlib import Path
 
 from daecore import file_probe
@@ -183,87 +183,3 @@ def is_database_error(exc: BaseException) -> bool:
     from daecore.storage.database import DB_DATABASE_ERRORS
 
     return isinstance(exc, DB_DATABASE_ERRORS)
-
-
-def snapshot_index_copy(
-    source_path: str | Path,
-    target_path: str | Path,
-    *,
-    source_snapshot: bool = False,
-) -> Path:
-    """Copy encrypted metadata and independently protect its payloads.
-
-    ``source_snapshot`` is for a frozen rollback descriptor held by its owner.
-    Live sources retain WAL-aware snapshot reads.
-    """
-    from daecore.storage.index.key import (
-        is_plaintext_sqlite,
-        key_for_open,
-    )
-
-    source = Path(source_path).resolve(strict=True)
-    target = Path(target_path).resolve(strict=False)
-    if source == target:
-        raise ValueError('index snapshot source and target must differ')
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if any(file_probe.path_exists(p) for p in (target, Path(str(target) + '-wal'), Path(str(target) + '-shm'))):
-        raise FileExistsError(f'index snapshot target already exists: {target}')
-
-    key = key_for_open(logical_base=source, resolved_path=source)
-    from daecore.storage.database import open_encrypted_db, verify_page_integrity
-
-    # A saved rollback descriptor is immutable evidence. Even changing its
-    # journal mode would invalidate the recovery plan's snapshot digest.
-    conn = open_encrypted_db(source, key, mode='snapshot-ro' if source_snapshot else 'recovery-ro')
-    ownership = ExitStack()
-    try:
-        # The first SELECT pins one read view for the binding, backup and
-        # retained references. BEGIN alone does not pin SQLite's snapshot.
-        conn.execute('BEGIN')
-        owner = None
-        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='shared_payloads'").fetchone():
-            from daecore.storage.index.payloads import IndexPayloads
-
-            owner = ownership.enter_context(IndexPayloads(conn, source, key))
-        with closing(open_encrypted_db(target, key, durability='full')) as destination:
-            conn.backup(destination)
-            if owner is not None:
-                from daecore.storage.index.payloads import reference_batches
-                from daecore.storage.index.shared_layout import path_locator
-
-                catalog = owner.catalog
-                protection = ownership.enter_context(catalog.create_root(target))
-                protection.link_batches(reference_batches(conn))
-                destination.execute('UPDATE shared_payloads SET catalog=?,root=? WHERE id=1',
-                                    (path_locator(catalog.path, target.parent), protection.identity))
-            destination.commit()
-            # Publish one settled metadata file, as sqlcipher_export did.
-            # Ordinary later inspection must not create mutable WAL sidecars
-            # inside the retained snapshot tree.
-            if destination.execute('PRAGMA journal_mode=DELETE').fetchone()[0] != 'delete':
-                raise RuntimeError('encrypted index snapshot did not settle its journal')
-    finally:
-        try:
-            if conn.in_transaction:
-                conn.rollback()
-        finally:
-            try:
-                ownership.close()
-            finally:
-                conn.close()
-    if is_plaintext_sqlite(target):
-        target.unlink(missing_ok=True)
-        raise RuntimeError('encrypted index snapshot unexpectedly has a plaintext header')
-    verify = open_db_readonly(target, encryption_key=key, allow_wal=True)
-    try:
-        if not verify_page_integrity(verify):
-            raise RuntimeError('encrypted index snapshot failed cipher integrity')
-        row = verify.execute('PRAGMA quick_check').fetchone()
-        if not row or str(row[0]) != 'ok':
-            raise RuntimeError(
-                'encrypted index snapshot failed quick_check: '
-                f'{row[0] if row else "no result"}'
-            )
-    finally:
-        verify.close()
-    return target

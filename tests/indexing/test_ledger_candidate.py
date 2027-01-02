@@ -26,6 +26,7 @@ from daecore.storage.index import (
     chunk_projection,
     connections,
     file_ledger,
+    index_copy,
     lexical,
     metadata,
     vector_encoding,
@@ -144,7 +145,7 @@ class _Workspaces:
                 embedder=memory_embedder, now=_NOW, adopted=adopted, documents_sealed=documents_sealed)
         self.built += 1
         kept = self.tmp_path / f'candidate-{self.built}-{self.target.name}'
-        connections.snapshot_index_copy(self.target, kept)
+        index_copy.copy_index(self.target, kept)
         return kept, result
 
     def add(self, workspace_id: str, files: dict[str, bytes]) -> None:

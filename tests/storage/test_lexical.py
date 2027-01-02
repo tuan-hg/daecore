@@ -658,7 +658,7 @@ def test_generation_copy_shares_pages_with_independent_rollback_protection(catal
     from contextlib import closing
 
     from daecore.storage.index import key as index_key
-    from daecore.storage.index.connections import snapshot_index_copy
+    from daecore.storage.index.index_copy import copy_index
 
     conn, path, key = catalog
     from daecore.storage.index.document_schema import init_document_schema
@@ -675,7 +675,7 @@ def test_generation_copy_shares_pages_with_independent_rollback_protection(catal
     ).fetchone())
     target = path.parent / 'next.enc'
     monkeypatch.setattr(index_key, 'key_for_open', lambda **_: key)
-    snapshot_index_copy(path, target)
+    copy_index(path, target)
     with closing(open_db_readonly(target, encryption_key=key, allow_wal=True)) as copied:
         assert copied.payloads.root.identity != conn.payloads.root.identity
         assert copied.payloads.catalog.identity == conn.payloads.catalog.identity

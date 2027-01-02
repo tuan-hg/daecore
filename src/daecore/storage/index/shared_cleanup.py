@@ -14,6 +14,7 @@ from daecore.storage import database
 from daecore.storage.index import pointer
 from daecore.storage.index.errors import SchemaMismatchError
 from daecore.storage.index.shared_collection import (
+    RETIRED_BATCH_ROWS,
     CollectionDeferred,
     collect,
     collection_candidates,
@@ -24,6 +25,10 @@ from daecore.storage.index.shared_objects import SharedObjects
 from daecore.storage.index.shared_ownership import OwnershipFolder
 
 _ROOT_WINDOW = 8
+# A save or an edit that waits for the writer slot gets it between two turns: the slot then stays free for longer
+# than SQLite's longest retry step (100 ms).
+_TURN_SECONDS = 0.25
+_WRITERS_TURN_SECONDS = 0.15
 _CATALOG_TABLES = ('roots', 'objects', 'root_files')
 
 
@@ -373,8 +378,8 @@ def rotation_start(count: int) -> int:
 def collect_shared_storage(base: Path, *, seconds: float = 2.0) -> Iterator:
     """Use the existing maintenance scheduler; never create another worker.
 
-    Each step examines a few descriptor roots or releases at most 512 object
-    references. Interrupted deletion resumes from the catalog's retained state.
+    A pass empties retired roots until its time is used. Interrupted deletion
+    resumes from the catalog's retained state.
     Report observed file-family reduction separately from deleted payload
     lengths. Physical allocation is measured by resource observations.
     """
@@ -461,24 +466,56 @@ class _CatalogPass:
         return 'changed' if self._removed or released else 'retained', reason
 
     def _collect(self, key: bytes):
-        """Settle the free pages of earlier passes, then release one batch."""
+        """Visit the roots for one batch, then empty retired roots in turns until the time is used.
+
+        Each turn starts on a settled write log, so clean-up never leaves more than one turn of it unsettled. While
+        others use the log, the pass waits instead of adding to it.
+        """
         with (closing(database.open_encrypted_db(self._path, key, mode='recovery-ro', deadline=self._share)),
               SharedObjects(self._path, key, deadline=self._share) as catalog):
-            # Add a batch only after the previous pass's write log is
-            # settled; otherwise the status is 'deferred'. The next pass
-            # settles this pass's leftover work before adding more, so
-            # maintenance never leaves more than one pass of it unsettled.
-            reclamation = catalog.reclaim_space(deadline=self._share)
-            # A pass releases one payload batch, then returns the
-            # writer slot. Reacquiring it for the entire time budget
-            # can starve foreground writers despite zero busy waiting.
-            for _ in range(_ROOT_WINDOW):
-                if reclamation.status == 'deferred' or time.monotonic() >= self._share:
+            space = catalog.reclaim_space(deadline=self._share)
+            if space.status == 'deferred':
+                return space
+            self._visit_roots(catalog, key)
+            while self._let_writers_in():
+                latest = catalog.reclaim_space(deadline=self._share)
+                if latest.status == 'deferred':
+                    continue
+                space = latest
+                if not self._empty_retired_root(catalog):
                     break
-                found = collect_roots(catalog, key, limit=1, deadline=self._share)
-                self._failures.update(found.failures)
-                self._deferrals.update(found.deferred)
-                self._removed += found.references_removed
-                if found.progressed:
-                    break
-        return reclamation
+            return space
+
+    def _visit_roots(self, catalog: SharedObjects, key: bytes) -> None:
+        """A root in use releases one batch a pass, because each batch keeps searches out for a moment."""
+        for _ in range(_ROOT_WINDOW):
+            if time.monotonic() >= self._share:
+                return
+            found = collect_roots(catalog, key, limit=1, deadline=self._share)
+            self._failures.update(found.failures)
+            self._deferrals.update(found.deferred)
+            self._removed += found.references_removed
+            if found.progressed:
+                return
+
+    def _let_writers_in(self) -> bool:
+        """Leave the writer slot to others for a moment. Returns whether the pass has time left."""
+        time.sleep(max(0.0, min(_WRITERS_TURN_SECONDS, self._share - time.monotonic())))
+        return time.monotonic() < self._share
+
+    def _empty_retired_root(self, catalog: SharedObjects) -> bool:
+        """Release batches of one retired root for a turn. Returns whether it released any."""
+        identity = catalog.next_retired_root()
+        if identity is None:
+            return False
+        ends, released = min(self._share, time.monotonic() + _TURN_SECONDS), False
+        try:
+            while time.monotonic() < ends and (step := collect(catalog, identity, limit=RETIRED_BATCH_ROWS)) is not None:
+                released = True
+                self._removed += step.references_removed
+                if step.error is not None:
+                    raise step.error
+        except Exception as exc:  # noqa: BLE001 - the pass reports it beside what it released, and a later one retries
+            (self._deferrals if _collection_deferred(exc) else self._failures)[catalog.root_path(identity)] = str(exc)
+            return False
+        return released

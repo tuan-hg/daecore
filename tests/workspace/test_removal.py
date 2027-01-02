@@ -8,7 +8,7 @@ from daecore.config import load_authority_document
 from daecore.memory.index_projection import project_record
 from daecore.retrieval.workspace_withdrawal import finish_removal, plan_removal
 from daecore.security.key_material import bootstrap_master
-from daecore.storage.index import chunk_projection, connections, file_ledger, metadata
+from daecore.storage.index import chunk_projection, connections, file_ledger, index_copy, metadata
 from daecore.storage.index.payloads import verify_payloads
 from daecore.workspace import config_transaction
 from daecore.workspace.availability import RemovalDeferred, request_removal
@@ -65,7 +65,7 @@ def test_unregister_preserves_memory_other_workspace_shared_payload_and_source(i
             assert scan_workspace(conn, root=Path(entry.root_path), workspace_id=entry.workspace_id,
                                   policy_hash='policy', boot_id='test').complete
     before = base.parent / 'retained.db'
-    connections.snapshot_index_copy(base, before)
+    index_copy.copy_index(base, before)
     pending = request_removal(first)
     assert [entry.workspace_id for entry in load_registry().serving_workspaces()] == [second.workspace_id]
     result = finish_removal(pending)

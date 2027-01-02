@@ -285,6 +285,11 @@ class SharedObjects:
             row = self._conn.execute('SELECT retired FROM roots WHERE id=?', (root_id(root),)).fetchone()
         return None if row is None else bool(row[0])
 
+    def next_retired_root(self) -> str | None:
+        with self._lock:
+            row = self._conn.execute('SELECT id FROM roots WHERE retired=1 ORDER BY id LIMIT 1').fetchone()
+        return None if row is None else row[0]
+
     def roots_protecting(self, path: Path) -> list[str]:
         """The roots that registered this descriptor path, whatever it now holds."""
         with self._lock:

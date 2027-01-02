@@ -158,7 +158,14 @@ retained objects but never a published dangling reference.
 Live readers hold leases on the roots they use. Collection requires retiring
 those roots and proving references are no longer needed; age alone is never
 enough. Cleanup runs in bounded batches and defers remaining work rather than
-blocking publication. See [recovery boundaries](../limitations.md#recovery-and-transfer).
+blocking publication. Between two batches it leaves time for a waiting save.
+See [recovery boundaries](../limitations.md#recovery-and-transfer).
+
+An update's rollback copy is the index file byte for byte. It shares the root
+of its original, and nothing that the root protects is released while the copy
+exists. A copy that becomes a new index gets a root of its own, so either index
+can be removed without the other. If another process keeps the write log in
+use, Daecore copies the index page by page instead, which takes longer.
 
 ## Runtime and update recovery artifacts
 

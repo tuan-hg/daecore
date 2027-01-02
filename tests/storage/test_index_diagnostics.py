@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from daecore import _atomic_file
-from daecore.storage.index import chunk_projection, connections, diagnostics, pointer
+from daecore.storage.index import chunk_projection, connections, diagnostics, index_copy, pointer
 from daecore.storage.index import key as index_key
 from daecore.storage.index.generations import artifacts, candidates, lease, publication, retention
 from daecore.storage.janitor import plan_prune
@@ -385,7 +385,7 @@ def test_diagnostic_expiry_waits_for_actual_reader_and_preserves_snapshot(tmp_pa
         conn.commit()
         conn.execute('PRAGMA journal_mode=DELETE')
     snapshot = tmp_path / 'independent-snapshot.db'
-    connections.snapshot_index_copy(candidate, snapshot)
+    index_copy.copy_index(candidate, snapshot)
     with lease.generation_lease(base):
         diagnostics.quarantine(base, candidate, reason='rejected')
     [record] = list(diagnostics.records(base))

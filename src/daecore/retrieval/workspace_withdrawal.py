@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
-from daecore.storage.index import connections, file_ledger, metadata, pointer
+from daecore.storage.index import connections, file_ledger, index_copy, metadata, pointer
 from daecore.storage.index.document_writers import replace_workspace_documents
 from daecore.storage.index.generations import candidates, lease, publication, retention
 from daecore.storage.index.name_inventory import remove_workspace_inventory
@@ -105,7 +105,7 @@ def prepare_workspace_withdrawal(config, workspace_id: str, *, expected_config_h
         prepared = PreparedWithdrawal(base, target)
         referenced = False
         try:
-            connections.snapshot_index_copy(serving, target)
+            index_copy.copy_index(serving, target)
             with closing(connections.open_db(str(target))) as conn:
                 held = _inventory(conn, workspace_id)
                 _require_approved(held, expected_inventory)

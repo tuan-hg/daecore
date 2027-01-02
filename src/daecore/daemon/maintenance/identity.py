@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import stat
 from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -235,24 +234,16 @@ def _read_index_meta(conn: Any, key: str) -> str | None:
     return None if row is None else str(row[0])
 
 
-def _is_plain_file(info: os.stat_result) -> bool:
-    return stat.S_ISREG(info.st_mode) and not getattr(info, 'st_file_attributes', 0) & 0x400
-
-
-def _journal_may_hold_pages(path: Path) -> bool:
-    beside = (file_probe.path_stat(Path(str(path) + suffix), follow_symlinks=False) for suffix in ('-wal', '-journal'))
-    return any(info is not None and (info.st_size or not _is_plain_file(info)) for info in beside)
-
-
 def _standalone_stamp(path: Path) -> tuple[int, int, int, int] | None:
     """Reject uncertain files and any database whose latest pages may be in a journal."""
     from daecore.file_read import regular_file_stamp
+    from daecore.storage.index.exact_copy import is_plain_file, journal_may_hold_pages
 
     try:
-        if _journal_may_hold_pages(path):
+        if journal_may_hold_pages(path):
             return None
         info = path.lstat()
-        if _is_plain_file(info) and info.st_size and info.st_ino:
+        if is_plain_file(info) and info.st_size and info.st_ino:
             return regular_file_stamp(info)
     except OSError:
         pass  # Only the extra evidence is unavailable. The ordinary SQL read still decides.

@@ -137,7 +137,7 @@ def test_creation_lease_protects_an_unpublished_descriptor(catalog, tmp_path):
 
 
 def test_descriptor_copy_acquires_its_text_and_vector_references_in_one_commit(tmp_path, monkeypatch):
-    from daecore.storage.index import chunk_projection, connections
+    from daecore.storage.index import chunk_projection, connections, index_copy
     from daecore.storage.index.payloads import verify_payloads
     from tests._helpers.chunks import projected_chunk
 
@@ -148,7 +148,7 @@ def test_descriptor_copy_acquires_its_text_and_vector_references_in_one_commit(t
                                       embedding=[1., 0., 0.], now_epoch=1)
         writer.commit()
     statements = _catalog_statements(monkeypatch)
-    copied = connections.snapshot_index_copy(base, base.with_name('copied.db'))
+    copied = index_copy.copy_index(base, base.with_name('copied.db'))
     transactions = []
     inserts = 0
     for sql in statements:
@@ -162,7 +162,7 @@ def test_descriptor_copy_acquires_its_text_and_vector_references_in_one_commit(t
         verify_payloads(conn)
 
 
-def test_windows_within_one_hold_link_in_one_commit_or_none(catalog):
+def test_references_are_linked_all_together_or_not_at_all(catalog):
     with catalog.create_root() as source, catalog.create_root() as target:
         first, second = source.put([b'first payload', b'second payload'])
         statements = []
@@ -171,71 +171,87 @@ def test_windows_within_one_hold_link_in_one_commit_or_none(catalog):
             target.link([])
             assert not statements
             with pytest.raises(SchemaMismatchError, match='missing'):
-                target.link_batches(([first], [bytes(32)]))
+                target.link([first, bytes(32)])
             with pytest.raises(SchemaMismatchError, match='missing'):
                 target.read([first])
             statements.clear()
-            target.link_batches(([first], [second, first]))
+            target.link([first, second, first])
             assert statements.count('COMMIT') == 1
             assert target.read([second, first]) == [b'second payload', b'first payload']
         finally:
             catalog._conn.set_trace_callback(None)
 
 
-def test_other_writers_never_wait_for_the_references_to_be_read(catalog, monkeypatch):
+def _entries(catalog, root) -> list[tuple]:
+    return [tuple(row) for row in catalog._conn.execute(
+        'SELECT digest,pending FROM root_objects WHERE root=? ORDER BY digest', (root.identity,))]
+
+
+@pytest.mark.parametrize('rows', [1, 3, 4096])
+def test_a_root_takes_over_every_entry_of_another_as_it_stands(catalog, monkeypatch, rows):
     from daecore.storage.index import shared_root
 
-    monkeypatch.setattr(shared_root, '_LINK_TURN_WINDOWS', 2)
+    monkeypatch.setattr(shared_root, '_SHARE_ROWS', rows)
+    with catalog.create_root() as source, catalog.create_root() as other, catalog.create_root() as target:
+        references = source.put([b'payload %d' % number for number in range(10)])
+        other.put([b'payload %d' % number for number in range(5, 15)])
+        target.put([b'payload 3'])
+        catalog._conn.execute('UPDATE root_objects SET pending=0 WHERE root=? AND digest>?', (source.identity, sorted(references)[4]))
+        catalog._conn.commit()
+        target.share_protection(source.identity)
+        assert [key for key, _ in _entries(catalog, target)] == sorted(references)
+        mine = hashlib.sha256(b'payload 3').digest()
+        assert [row for row in _entries(catalog, target) if row[0] != mine] == [row for row in _entries(catalog, source) if row[0] != mine]
+        assert len(_entries(catalog, other)) == 10
+        assert catalog._conn.execute('PRAGMA foreign_keys').fetchone()[0] == 1
+
+
+def test_a_long_takeover_frees_the_catalog_between_holds(catalog, monkeypatch):
+    """Other catalog writers wait at most 5 s, so a long copy commits in turns and pauses between them."""
+    from daecore.storage.index import shared_root
+
     with catalog.create_root() as source, catalog.create_root() as target:
-        payloads = [b'payload %d' % number for number in range(5)]
-        references, waiting = source.put(payloads), []
-
-        def slowly_read():
-            for reference in references:
-                waiting.append(catalog._conn.in_transaction)
-                yield [reference]
-            waiting.append(catalog._conn.in_transaction)
-
-        target.link_batches(slowly_read())
-        assert waiting == [False] * 6
-        assert target.read(references) == payloads
-
-
-def test_a_long_link_frees_the_catalog_between_holds(catalog, monkeypatch):
-    """Other catalog writers wait at most 5 s, so a long copy commits in turns and pauses between them; a missing
-    reference undoes only its own turn, and earlier turns stay with the root until it is collected."""
-    from daecore.storage.index import shared_root
-
-    with catalog.create_root() as source, catalog.create_root() as target, catalog.create_root() as damaged:
-        first, second = source.put([b'first payload', b'second payload'])
+        source.put([b'payload %d' % number for number in range(5)])
         events = []
 
         class Clock:
-            """Every window outlasts a hold."""
+            """Every batch outlasts a hold."""
 
             @staticmethod
             def monotonic():
                 events.append('read')
-                return events.count('read') * shared_root._LINK_HOLD_SECONDS
+                return events.count('read') * shared_root._SHARE_HOLD_SECONDS
 
             @staticmethod
             def sleep(seconds):
                 events.append(seconds)
+                with closing(open_encrypted_db(catalog.path, KEY)) as writer:
+                    writer.execute('PRAGMA busy_timeout=0')
+                    writer.execute('BEGIN IMMEDIATE')
 
         statements = []
         catalog._conn.set_trace_callback(statements.append)
         try:
             with monkeypatch.context() as patched:
                 patched.setattr(shared_root, 'time', Clock)
-                target.link_batches(([first], [second]))
-                assert statements.count('COMMIT') == 2
-                assert events.count(shared_root._LINK_YIELD_SECONDS) == 1
-                with pytest.raises(SchemaMismatchError, match='missing'):
-                    damaged.link_batches(([first], [bytes(32)]))
+                patched.setattr(shared_root, '_SHARE_ROWS', 2)
+                target.share_protection(source.identity)
         finally:
             catalog._conn.set_trace_callback(None)
-        assert target.read([second, first]) == [b'second payload', b'first payload']
-        assert damaged.read([first]) == [b'first payload']
+        assert statements.count('COMMIT') == 3 and events.count(shared_root._SHARE_YIELD_SECONDS) == 2
+        assert _entries(catalog, target) == _entries(catalog, source)
+
+
+def test_a_takeover_reads_only_the_index_that_it_changes(catalog):
+    """In an index of a million passages, each other page cost a read from the disk."""
+    from daecore.storage.index import shared_root
+
+    for statement, values in ((shared_root._SHARE_EDGE, (b'', 'a' * 32, 5)),
+                              (shared_root._SHARE_ENTRIES, ('b' * 32, 'a' * 32, b'', b'x', 'a' * 32))):
+        plan = [row[3] for row in catalog._conn.execute('EXPLAIN QUERY PLAN ' + statement, values)]
+        assert all('USING COVERING INDEX' in step for step in plan if step.startswith(('SEARCH', 'SCAN'))), plan
+        assert not [step for step in plan if 'TEMP B-TREE' in step]
+    catalog._conn.rollback()
 
 
 def test_process_death_during_root_allocation_leaves_collectible_ownership(catalog):

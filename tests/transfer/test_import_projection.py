@@ -200,11 +200,11 @@ def test_verifier_refuses_another_generation_with_identical_memory_rows(homes):
     homes.prepare_destination()
     proof = publish_checked(homes)
     with homes.receiving() as config, offline_store_operation(PUBLICATION_OPERATION_TYPE):
-        from daecore.storage.index.connections import snapshot_index_copy
+        from daecore.storage.index.index_copy import copy_index
 
         with lease.generation_lease(config.index_path):
             other = candidates.begin_generation(config.index_path)
-            snapshot_index_copy(resolve_index_path(config.index_path), other)
+            copy_index(resolve_index_path(config.index_path), other)
             publication.commit_generation(config.index_path, other)
         with pytest.raises(TransferError, match='different index generation'):
             verify_in_fresh_process(homes.destination, expected=proof, payload_bytes=1)

@@ -5,9 +5,14 @@ from contextlib import closing
 import pytest
 
 from daecore.storage.database import open_encrypted_db
-from daecore.storage.index import connections, errors, shared_cleanup
+from daecore.storage.index import connections, errors, index_copy, shared_cleanup
 from daecore.storage.index import key as index_key
-from daecore.storage.index.payloads import IndexPayloads, reference_batches, unreferenced_payloads
+from daecore.storage.index.payloads import (
+    IndexPayloads,
+    require_current_references,
+    unreferenced_payloads,
+)
+from tests._helpers.payload_references import payload_references
 
 KEY = b'r' * 32
 
@@ -16,7 +21,7 @@ def test_recovery_refuses_ambiguous_digest_storage():
     with closing(sqlite3.connect(':memory:')) as conn:
         conn.execute('CREATE TABLE search_atoms (text_sha256 TEXT, text_sha256_bytes BLOB)')
         with pytest.raises(errors.SchemaMismatchError, match='unambiguous'):
-            list(reference_batches(conn))
+            require_current_references(conn)
         with pytest.raises(errors.SchemaMismatchError, match='unambiguous'):
             unreferenced_payloads(conn, [b'x' * 32])
 
@@ -50,11 +55,7 @@ def test_snapshot_and_reclamation_preserve_every_current_reference(tmp_path, mon
             conn.execute('INSERT INTO documents VALUES(NULL, ?)', (record_units,))
             conn.execute('CREATE TABLE payload_withdrawals (reference TEXT PRIMARY KEY)')
             conn.commit()
-            assert {key for batch in reference_batches(conn) for key in batch} == set(keys)
-            conn.execute('INSERT INTO search_atoms (text_sha256_bytes) VALUES (NULL)')
-            with pytest.raises(errors.SchemaMismatchError, match='invalid shared-payload reference'):
-                list(reference_batches(conn))
-            conn.rollback()
+            assert payload_references(conn) == set(keys)
             statements = []
             conn.set_trace_callback(statements.append)
             assert unreferenced_payloads(conn, [*keys, orphan]) == {orphan}
@@ -63,15 +64,17 @@ def test_snapshot_and_reclamation_preserve_every_current_reference(tmp_path, mon
             plan = [row[3] for row in conn.execute('EXPLAIN QUERY PLAN ' + query)]
             assert any('SEARCH search_atoms USING' in step for step in plan), plan
 
-    connections.snapshot_index_copy(source, snapshot)
+    index_copy.copy_index(source, snapshot)
     source.unlink()
     results = list(shared_cleanup.collect_shared_storage(source, seconds=60.0))
     assert [result.status for result in results] == ['changed'], results
-    with closing(open_encrypted_db(catalog_path, KEY, mode='recovery-ro')) as catalog:
-        assert catalog.execute('SELECT 1 FROM objects WHERE digest=?', (orphan,)).fetchone() is None
     with closing(connections.open_db_readonly(snapshot, encryption_key=KEY, allow_wal=True)) as copied:
-        assert {key for batch in reference_batches(copied) for key in batch} == set(keys)
+        assert payload_references(copied) == set(keys)
         assert copied.payloads.read(keys) == bodies
+    snapshot.unlink()
+    for _ in range(3):
+        list(shared_cleanup.collect_shared_storage(source, seconds=60.0))
+    assert not catalog_path.exists(), 'nothing outlives the last file that used it, not even what no file referred to'
 
 
 @pytest.mark.parametrize('layout', ['hex', 'missing_documents'])
@@ -80,7 +83,7 @@ def test_recovery_refuses_retired_descriptor_layouts(layout):
         stored = 'text_sha256 TEXT' if layout == 'hex' else 'text_sha256_bytes BLOB'
         conn.execute(f'CREATE TABLE search_atoms ({stored})')
         with pytest.raises(errors.SchemaMismatchError, match='current'):
-            list(reference_batches(conn))
+            require_current_references(conn)
         with pytest.raises(errors.SchemaMismatchError, match='current'):
             unreferenced_payloads(conn, [b'x' * 32])
 

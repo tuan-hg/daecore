@@ -13,7 +13,7 @@ from daecore.memory.records.contracts import memory_id
 from daecore.memory.records.schema import MemoryRecord
 from daecore.retrieval.build import memory as build_memory
 from daecore.retrieval.build import pipeline
-from daecore.storage.index import chunk_projection, connections, errors, metadata
+from daecore.storage.index import chunk_projection, connections, errors, index_copy, metadata
 from daecore.workspace.project_links import ProjectView
 
 
@@ -74,7 +74,7 @@ def test_seed_snapshot_failure_releases_the_serving_root(tmp_path, monkeypatch, 
         raise OSError('snapshot disk full')
 
     monkeypatch.setattr(connections, 'open_db_readonly', observe)
-    monkeypatch.setattr(connections, 'snapshot_index_copy', failed_copy)
+    monkeypatch.setattr(index_copy, 'copy_index', failed_copy)
     with pytest.raises(OSError, match='snapshot disk full'):
         build_ledger_candidate(workspace.config, CandidateRequest((workspace.workspace('ws-a'),), serving),
                                candidate_path=candidate, embed=workspace.embed, embedder=_Embedder(), now=_NOW)
@@ -93,7 +93,7 @@ def test_a_serving_index_under_another_key_never_seeds_the_candidate(tmp_path, m
     workspace = seed_workspace
     candidate = tmp_path / 'candidate.db'
     new_key = b'k' * 32
-    monkeypatch.setattr(connections, 'snapshot_index_copy', lambda *a, **kw: pytest.fail('copied a different key'))
+    monkeypatch.setattr(index_copy, 'copy_index', lambda *a, **kw: pytest.fail('copied a different key'))
     request = CandidateRequest((workspace.workspace('ws-a'),), workspace.served_path(), target_encryption_key=new_key)
     result = build_ledger_candidate(workspace.config, request, candidate_path=candidate, embed=workspace.embed,
                                     embedder=_Embedder(), now=_NOW)

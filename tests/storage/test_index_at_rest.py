@@ -365,8 +365,8 @@ def test_plain_generation_commit_is_refused(tmp_path, monkeypatch) -> None:
     assert not pointer.pointer_path(base).exists()
 
 
-def test_snapshot_index_copy_refuses_plaintext_source(tmp_path, monkeypatch) -> None:
-    from daecore.storage.index import connections
+def test_copy_index_refuses_plaintext_source(tmp_path, monkeypatch) -> None:
+    from daecore.storage.index import index_copy
     from daecore.storage.index.key import PlaintextIndexAfterEncryptionError
 
     home = tmp_path / 'home'
@@ -380,15 +380,15 @@ def test_snapshot_index_copy_refuses_plaintext_source(tmp_path, monkeypatch) -> 
     conn.close()
 
     with pytest.raises(PlaintextIndexAfterEncryptionError):
-        connections.snapshot_index_copy(source, target)
+        index_copy.copy_index(source, target)
 
     assert not target.exists()
 
 
-def test_snapshot_index_copy_preserves_committed_wal_and_ciphertext(
+def test_copy_index_preserves_committed_wal_and_ciphertext(
     tmp_path, monkeypatch,
 ) -> None:
-    from daecore.storage.index import connections
+    from daecore.storage.index import connections, index_copy
 
     home = tmp_path / 'home'
     _install_key(monkeypatch, home, b's' * 32)
@@ -402,7 +402,7 @@ def test_snapshot_index_copy_preserves_committed_wal_and_ciphertext(
         conn.execute('INSERT INTO proof VALUES ("cipher-snapshot")')
         conn.commit()
         conn.execute('INSERT INTO proof VALUES ("uncommitted")')
-        connections.snapshot_index_copy(source, target)
+        index_copy.copy_index(source, target)
     finally:
         conn.rollback()
         conn.close()
@@ -415,8 +415,8 @@ def test_snapshot_index_copy_preserves_committed_wal_and_ciphertext(
         copied.close()
 
 
-def test_snapshot_index_copy_preserves_shared_text_eligibility(tmp_path, monkeypatch):
-    from daecore.storage.index import chunk_projection, connections
+def test_copy_index_preserves_shared_text_eligibility(tmp_path, monkeypatch):
+    from daecore.storage.index import chunk_projection, connections, index_copy
     from daecore.storage.index.search_atoms import search_integrity_faults, search_schema_faults
     from tests.storage.test_search_atoms import _put
 
@@ -436,7 +436,7 @@ def test_snapshot_index_copy_preserves_shared_text_eligibility(tmp_path, monkeyp
         vectors = list(zip([row[0] for row in references], conn.payloads.read(row[1] for row in references), strict=True))
     finally:
         conn.close()
-    connections.snapshot_index_copy(source, target)
+    index_copy.copy_index(source, target)
     copied = connections.open_db(target)
     try:
         copied.execute('VACUUM')

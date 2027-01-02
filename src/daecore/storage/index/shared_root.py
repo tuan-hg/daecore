@@ -5,7 +5,6 @@ import hashlib
 import time
 from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager
-from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -23,12 +22,21 @@ from daecore.storage.index.shared_layout import (
 if TYPE_CHECKING:
     from daecore.storage.index.shared_objects import SharedObjects
 
-# Linking a large index's references takes minutes, while other catalog writers wait at most 5 s for the write lock.
-# Windows therefore share one commit for at most the hold, then the lock stays free for longer than SQLite's
-# longest busy-retry step (100 ms), so a waiting writer gets its turn. One turn reads about 4 MB of references ahead.
-_LINK_TURN_WINDOWS = 256
-_LINK_HOLD_SECONDS = 1.0
-_LINK_YIELD_SECONDS = 0.15
+# Protecting a large index's payloads takes a minute or more, while other catalog writers wait at most 5 s for the write
+# lock. Entries therefore share one commit for at most the hold, then the lock stays free for longer than SQLite's
+# longest busy-retry step (100 ms), so a waiting writer gets its turn.
+_SHARE_HOLD_SECONDS = 1.0
+_SHARE_YIELD_SECONDS = 0.15
+_SHARE_ROWS = 4096
+_PAST_EVERY_REFERENCE = b'\xff' * 33
+# Both read the index over payloads: a new entry changes its pages anyway, so no other page is read from the disk.
+_SHARE_EDGE = ('SELECT digest FROM root_objects INDEXED BY object_roots WHERE digest>? AND root=? '
+               'ORDER BY digest LIMIT 1 OFFSET ?')
+_SHARE_ENTRIES = (
+    'INSERT OR IGNORE INTO root_objects(root,digest,pending) SELECT ?,r.digest,EXISTS('
+    'SELECT 1 FROM root_objects p INDEXED BY pending_root_objects WHERE p.root=? AND p.digest=r.digest AND p.pending=1) '
+    'FROM root_objects r INDEXED BY object_roots WHERE r.digest>? AND r.digest<=? AND r.root=?'
+)
 MOST_PLACES = 2 * BATCH_ROWS
 
 
@@ -163,39 +171,50 @@ class Root:
 
     def link(self, references: Iterable[bytes]) -> None:
         """Reuse existing bytes without reading or copying their payloads."""
-        self.link_batches((references,))
+        self._check()
+        keys = reference_window(references)
+        if not keys:
+            return
+        with self._catalog._transaction() as conn:
+            count = conn.execute(f'SELECT count(*) FROM objects WHERE digest IN ({_marks(keys)})', keys).fetchone()[0]
+            if count != len(set(keys)):
+                raise SchemaMismatchError('Shared retrieval payload is missing; rebuild the search index.')
+            conn.execute('INSERT OR IGNORE INTO root_objects(root,digest) '
+                         f'SELECT ?,digest FROM objects WHERE digest IN ({_marks(keys)})', (self.identity, *keys))
 
-    def link_batches(self, batches: Iterable[Iterable[bytes]]) -> None:
-        """Protect a descriptor's references, a bounded number of windows at a time.
+    def share_protection(self, source: str) -> None:
+        """Protect every payload that another leased root protects, in turns that let other writers in.
 
-        The windows are read while others can write, because a read can be slow. A turn then links them in one
-        transaction of up to ``_LINK_HOLD_SECONDS``. A missing reference rolls back its own transaction's links; links
-        committed before it stay with the root until the root is collected, as with any interrupted root.
+        An interrupted copy leaves its entries with this root until the root is collected.
         """
         self._check()
-        windows = (keys for keys in map(reference_window, batches) if keys)
-        turn = list(islice(windows, _LINK_TURN_WINDOWS))
-        while turn:
-            linked = self._link_turn(turn)
-            turn = turn[linked:] or list(islice(windows, _LINK_TURN_WINDOWS))
-            if turn:
-                time.sleep(_LINK_YIELD_SECONDS)
+        # Each payload already passed this check for the other root, whose lease keeps the payload. Repeating it
+        # would read one more page of the lookup table for most entries.
+        self._check_references(False)
+        try:
+            after: bytes | None = b''
+            while (after := self._share_turn(source, after)) is not None:
+                time.sleep(_SHARE_YIELD_SECONDS)
+        finally:
+            self._check_references(True)
 
-    def _link_turn(self, turn: list[list[bytes]]) -> int:
-        """Link windows in one transaction until its time is up, and return how many were linked."""
+    def _check_references(self, wanted: bool) -> None:
+        with self._catalog._lock:
+            self._catalog._conn.execute(f'PRAGMA foreign_keys={"ON" if wanted else "OFF"}')
+
+    def _share_turn(self, source: str, after: bytes) -> bytes | None:
+        """Copy entries for one hold of the write lock. Returns the last payload copied, or None at the end."""
         with self._catalog._transaction() as conn:
-            release, linked = time.monotonic() + _LINK_HOLD_SECONDS, 0
-            for keys in turn:
-                placeholders = _marks(keys)
-                count = conn.execute(f'SELECT count(*) FROM objects WHERE digest IN ({placeholders})', keys).fetchone()[0]
-                if count != len(set(keys)):
-                    raise SchemaMismatchError('Shared retrieval payload is missing; rebuild the search index.')
-                conn.execute('INSERT OR IGNORE INTO root_objects(root,digest) '
-                             f'SELECT ?,digest FROM objects WHERE digest IN ({placeholders})', (self.identity, *keys))
-                linked += 1
+            release = time.monotonic() + _SHARE_HOLD_SECONDS
+            while True:
+                edge = conn.execute(_SHARE_EDGE, (after, source, _SHARE_ROWS - 1)).fetchone()
+                last = _PAST_EVERY_REFERENCE if edge is None else edge[0]
+                conn.execute(_SHARE_ENTRIES, (self.identity, source, after, last, source))
+                if edge is None:
+                    return None
+                after = last
                 if time.monotonic() >= release:
-                    break
-        return linked
+                    return after
 
     def read(self, references: Iterable[bytes]) -> list[bytes]:
         """Read a bounded batch in request order, refusing missing or corrupt bytes."""

@@ -11,7 +11,7 @@ from daecore import exit_codes
 from daecore.cli.commands.add import cmd_add
 from daecore.retrieval import embedders
 from daecore.retrieval.build import state
-from daecore.storage.index import connections
+from daecore.storage.index import index_copy
 from daecore.storage.index.generations import publication
 from tests._helpers.model_stubs import model_free_release_stack
 from tests._helpers.watching import wait_for
@@ -39,7 +39,7 @@ def _add(root: Path, **options) -> int:
 
 
 # Each long step of a build, and what the terminal says while it runs.
-_STEPS = ((connections, 'snapshot_index_copy', 'Copying the index...'), (embedders, 'embed_passages', 'Indexing files...'),
+_STEPS = ((index_copy, 'copy_index', 'Copying the index...'), (embedders, 'embed_passages', 'Indexing files...'),
           (state, 'complete_stage', 'Saving the index...'), (publication, 'commit_generation', 'Checking the index...'))
 
 

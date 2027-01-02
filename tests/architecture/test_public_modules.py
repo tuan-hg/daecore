@@ -351,6 +351,7 @@ PUBLIC_MODULES = {
         'daecore.storage.index.document_writers',
         'daecore.storage.index.coverage_checks',
         'daecore.storage.index.errors',
+        'daecore.storage.index.exact_copy',
         'daecore.storage.index.file_ledger',
         'daecore.storage.index.generations',
         'daecore.storage.index.generations.artifacts',
@@ -360,6 +361,7 @@ PUBLIC_MODULES = {
         'daecore.storage.index.generations.publication',
         'daecore.storage.index.generations.retention',
         'daecore.storage.index.hygiene_review',
+        'daecore.storage.index.index_copy',
         'daecore.storage.index.key',
         'daecore.storage.index.held_workspaces',
         'daecore.storage.index.lexical',
@@ -541,9 +543,11 @@ FAULT_TEST_INTERNALS = {
             'damaged catalog rows and allocations before any descriptor exists',
         'tests/storage/test_shared_generations.py':
             'catalog handles held while descriptors are damaged or gone',
+        'tests/storage/test_index_copy.py': 'which payloads are left after a copy is deleted',
     },
     'daecore.storage.index.shared_root': {
-        'tests/storage/test_shared_objects.py': 'the turns and pauses while many references are linked',
+        'tests/storage/test_shared_objects.py': 'the turns and pauses while one root takes over the entries of another',
+        'tests/storage/test_index_copy.py': 'a copy that stops before the new index names its own protection',
     },
 }
 PLUGIN_MODULES = frozenset({'assurance', 'assurance_provider'})

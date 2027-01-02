@@ -58,6 +58,7 @@ BUILT_SCRIPTS = {
     'src/daecore/inference/accelerator.py': 'lists the ONNX execution providers in a child',
     'src/daecore/inference/hardware.py': 'probes the graphics device in a child',
     'src/daecore/inference/probe.py': 'runs one hardware probe in a child for the execution profile',
+    'src/daecore/storage/index/exact_copy.py': 'copies one index file for its parent, which holds the operation',
 }
 
 # Files that start a multiprocessing spawn: what the child runs.

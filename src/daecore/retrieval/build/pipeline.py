@@ -29,10 +29,7 @@ from daecore.retrieval.build.metrics import (
 )
 from daecore.retrieval.build.workspace_progress import report_memory_search
 from daecore.storage.index import connections as _connections
-from daecore.storage.index import (
-    errors,
-    metadata,
-)
+from daecore.storage.index import errors, index_copy, metadata
 
 
 def _open_serving_cache(path: Path, *, metadata_only: bool = False):
@@ -344,7 +341,7 @@ def open_candidate(
     )
     if seeded:
         with term.loading('Copying the index', stream=sys.stderr):
-            _connections.snapshot_index_copy(serving_path, candidate_path)
+            index_copy.copy_index(serving_path, candidate_path)
     return connections.enter_context(
         closing(_connections.open_db(candidate_path, encryption_key=target_encryption_key)),
     ), seeded

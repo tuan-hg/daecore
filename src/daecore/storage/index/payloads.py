@@ -453,38 +453,6 @@ def hydrate_text_rows(conn, rows) -> list[dict]:
     return result
 
 
-def reference_batches(conn):
-    """Walk the descriptor's actual references, including unpublished text deletes.
-
-    The caller holds a metadata snapshot. Each column is read in the order of its own index, which is the order the
-    catalog stores memberships in: linking a copy in any other order rewrites the same pages again and again.
-    Repeated references are intentional, because removing them would take a corpus-sized Python set.
-    """
-    require_current_references(conn)
-    tables = (
-        ('search_atoms', 'text_sha256_bytes', False),
-        ('lexical_pending', 'text_sha256', True),
-        ('vec_chunks', 'embedding_ref', False),
-        ('lexical_pages', 'reference', False),
-        ('documents', 'text_sha256_bytes', False),
-        ('documents', 'record_units_ref_bytes', False),
-    )
-    for table, column, hexadecimal in tables:
-        # Only record documents have an optional text reference. A missing
-        # reference elsewhere is damaged metadata, not an empty membership.
-        optional = f' WHERE {column} IS NOT NULL' if table == 'documents' else ''
-        cursor = conn.execute(f'SELECT {column} FROM {table}{optional} ORDER BY {column}')
-        while rows := cursor.fetchmany(BATCH_ROWS):
-            yield _reference_keys(rows, hexadecimal=hexadecimal)
-
-
-def _reference_keys(rows, *, hexadecimal: bool) -> list[bytes]:
-    try:
-        return [bytes.fromhex(row[0]) if hexadecimal else bytes(row[0]) for row in rows]
-    except (TypeError, ValueError) as exc:
-        raise SchemaMismatchError('Index contains an invalid shared-payload reference.') from exc
-
-
 def _within_budget(cursor):
     """Rows whose second column is a stored length, in batches of at most ``BATCH_ROWS`` rows and ``READ_BYTES`` of
     length, or of one row longer than that by itself, so a batch's size does not grow with the texts."""

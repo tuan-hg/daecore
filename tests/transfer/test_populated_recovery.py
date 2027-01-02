@@ -16,9 +16,10 @@ from daecore.retrieval.rebuild import rebuild_index
 from daecore.security.key_material import derive_index_key, derive_project_key
 from daecore.storage.database import open_encrypted_db
 from daecore.storage.index import diagnostics
-from daecore.storage.index.connections import open_db_readonly, snapshot_index_copy
+from daecore.storage.index.connections import open_db_readonly
 from daecore.storage.index.generations import candidates, lease, publication, retention
-from daecore.storage.index.payloads import read_text_payloads, reference_batches, verify_payloads
+from daecore.storage.index.index_copy import copy_index
+from daecore.storage.index.payloads import read_text_payloads, verify_payloads
 from daecore.storage.index.pointer import generation_activation_marker, pointer_path
 from daecore.storage.index.shared_cleanup import collect_shared_storage
 from daecore.testing.crashpoints import CRASH_EXIT_CODE
@@ -26,6 +27,7 @@ from daecore.transfer.completion import result_path
 from daecore.transfer.contracts import PUBLICATION_OPERATION_TYPE
 from daecore.workspace.registry import load_registry
 from tests._helpers.operation_authority import offline_store_operation
+from tests._helpers.payload_references import payload_references
 from tests.transfer._harness import DESTINATION_USER, ROOT, SOURCE_USER
 
 BEFORE_RETENTION = ('import-rollback-manifest-sealed', 'import-initial-projection-image-sealed')
@@ -188,7 +190,7 @@ def test_populated_publication_recovery(homes, boundary, topology, request):
                 old, = [path for _, path in retention.numeric_generations(base)]
                 with lease.generation_lease(base):
                     current = candidates.begin_generation(base)
-                    snapshot_index_copy(old, current)
+                    copy_index(old, current)
                     publication.commit_generation(base, current)
             drain_and_read(base, key)
             with closing(open_db_readonly(current, allow_wal=True)) as serving:
@@ -196,8 +198,8 @@ def test_populated_publication_recovery(homes, boundary, topology, request):
             reader = holds.enter_context(closing(open_db_readonly(old, allow_wal=True)))
             verify_payloads(reader)
             with closing(open_db_readonly(current, allow_wal=True)) as serving:
-                old_refs = {ref for batch in reference_batches(reader) for ref in batch}
-                shared = {ref for batch in reference_batches(serving) for ref in batch}
+                old_refs = payload_references(reader)
+                shared = payload_references(serving)
                 ref, = serving.execute('SELECT content_ref_bytes FROM chunks WHERE memory_id IS NULL LIMIT 1').fetchone()
                 assert ref in old_refs & shared
                 reused_text, = read_text_payloads(serving, [ref])

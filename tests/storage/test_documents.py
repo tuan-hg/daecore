@@ -20,7 +20,7 @@ from daecore.storage.index import (
     profiles,
 )
 from daecore.storage.index import document_reads as documents
-from daecore.storage.index.payloads import reference_batches, unreferenced_payloads, verify_payloads
+from daecore.storage.index.payloads import unreferenced_payloads, verify_payloads
 from tests._helpers.chunks import make_chunk, project_chunks
 from tests._helpers.earlier_words import earlier_word_rule
 
@@ -384,14 +384,6 @@ def test_a_file_edited_undone_and_edited_again_before_reclamation_is_indexed(con
     assert _write(conn, _document('# Guide\n\nThird words.\n'))
     withdrawn = [row[0] for row in conn.execute('SELECT reference FROM payload_withdrawals')]
     assert withdrawn.count(hashlib.sha256(first.encode('utf-8')).hexdigest()) == 1
-
-
-def test_root_membership_walks_every_document_text(conn) -> None:
-    _write(conn, _document())
-    _write(conn, _document(None, path='data/rows.csv'))
-    references = {key for batch in reference_batches(conn) for key in batch}
-
-    assert hashlib.sha256(MARKDOWN.encode('utf-8')).digest() in references
 
 
 def test_publication_verification_reads_document_texts_within_a_byte_budget(conn, monkeypatch) -> None:
