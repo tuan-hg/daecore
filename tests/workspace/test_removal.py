@@ -244,30 +244,65 @@ def test_declined_removal_leaves_registration_and_corpus_intact(installation):
         assert conn.execute('SELECT count(*) FROM chunks').fetchone()[0] == 3
 
 
-@pytest.mark.parametrize('change', ['chunk', 'document', 'cancel'])
-def test_approved_removal_refuses_a_changed_inventory_or_cancelled_intent(installation, change):
+@pytest.mark.parametrize(('change', 'passages'), [('new passage', 2), ('new file', 1), ('edited file', 1)])
+def test_approved_removal_refuses_an_index_that_changed(installation, change, passages):
     first, _second, base, _memory = installation
     pending = request_removal(first)
     plan = plan_removal(pending)
-    assert plan.inventory.chunk_count == 1 and len(plan.inventory.documents) == 1
-    if change == 'cancel':
-        from daecore.workspace.availability import cancel_removal
-
-        assert cancel_removal(pending)
-    else:
-        with closing(connections.open_db(base)) as conn:
-            if change == 'chunk':
-                chunk = projected_chunk('newly indexed passage', workspace_id=first.workspace_id)
-                chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=2)
-            else:
-                write_source_document(conn, workspace_id=first.workspace_id, source_path='new.md', text='new indexed file')
-            conn.commit()
-    with pytest.raises((ValueError, RemovalDeferred), match='changed after removal approval'):
+    path, = plan.inventory.documents
+    assert plan.inventory.chunk_count == 1
+    with closing(connections.open_db(base)) as conn:
+        if change == 'new passage':
+            chunk = projected_chunk('newly indexed passage', workspace_id=first.workspace_id)
+            chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=2)
+        else:
+            write_source_document(conn, workspace_id=first.workspace_id, text='new indexed file',
+                                  source_path=path if change == 'edited file' else 'new.md')
+        conn.commit()
+    with pytest.raises(ValueError, match='indexed files changed after removal approval'):
         finish_removal(pending, plan=plan)
     assert load_registry().get(first.workspace_id) is not None
     with closing(connections.open_db_readonly(base, allow_wal=True)) as conn:
         assert conn.execute('SELECT count(*) FROM chunks WHERE workspace_id=? AND memory_id IS NULL',
-                            (first.workspace_id,)).fetchone()[0] == (2 if change == 'chunk' else 1)
+                            (first.workspace_id,)).fetchone()[0] == passages
+
+
+def test_approved_removal_refuses_a_cancelled_intent(installation):
+    from daecore.workspace.availability import cancel_removal
+
+    first, _second, _base, _memory = installation
+    pending = request_removal(first)
+    plan = plan_removal(pending)
+    assert cancel_removal(pending)
+    with pytest.raises(RemovalDeferred, match='configuration changed after removal approval'):
+        finish_removal(pending, plan=plan)
+    assert load_registry().get(first.workspace_id) is not None
+
+
+def test_a_removal_preview_opens_no_row_of_a_file_or_passage(installation, monkeypatch):
+    """With a million passages the preview once needed more time than its limit, so no removal could start."""
+    from daecore.retrieval import workspace_withdrawal
+
+    first, _second, base, _memory = installation
+    reads, opened = [], connections.open_db_readonly
+
+    def traced(*args, **options):
+        conn = opened(*args, **options)
+        conn.set_trace_callback(reads.append)
+        return conn
+
+    monkeypatch.setattr(workspace_withdrawal.connections, 'open_db_readonly', traced)
+    inventory = plan_removal(first).inventory
+    assert (inventory.chunk_count, len(inventory.documents)) == (1, 1)
+    with closing(opened(base, allow_wal=True)) as conn:
+        steps = [row[3] for sql in reads if ' FROM chunks ' in sql or ' FROM documents ' in sql
+                 for row in conn.execute('EXPLAIN QUERY PLAN ' + sql)]
+    assert len(steps) == 2 and all('COVERING INDEX' in step for step in steps), steps
+
+
+def _installed(folder) -> dict:
+    return {path.relative_to(folder): path.read_bytes() for path in folder.rglob('*')
+            if path.is_file() and not path.name.endswith('-shm')}
 
 
 @pytest.mark.parametrize('pending,cancel', [(False, False), (True, False), (True, True)])
@@ -282,7 +317,7 @@ def test_removal_preview_is_read_only_and_reports_pending_state(installation, mo
     first, _second, base, _memory = installation
     if pending:
         first = request_removal(first)
-    before = {p.relative_to(base.parent): p.read_bytes() for p in base.parent.rglob('*') if p.is_file() and not p.name.endswith('-shm')}
+    before = _installed(base.parent)
     with operation_scope('daecore.cli.unregister.preview', initiator=Initiator.CLI, trace_routine_lifecycle=False):
         assert cmd_remove(SimpleNamespace(workspace=first.workspace_id, dry_run=True, yes=False, json=True, cancel=cancel)) == 0
     payload = json.loads(capsys.readouterr().out)
@@ -292,7 +327,7 @@ def test_removal_preview_is_read_only_and_reports_pending_state(installation, mo
     else:
         assert payload['document_count'] == 1 and payload['chunk_count'] == 1 and len(payload['documents']) == 1
     assert load_registry().get(first.workspace_id) == first
-    after = {p.relative_to(base.parent): p.read_bytes() for p in base.parent.rglob('*') if p.is_file() and not p.name.endswith('-shm')}
+    after = _installed(base.parent)
     # SQLite's live read-only WAL mode may create empty coordination sidecars.
     # It may not change existing bytes or create any other installation artifact.
     created = {path: data for path, data in after.items() if path not in before}

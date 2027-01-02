@@ -15,29 +15,31 @@ from daecore.storage.index.document_writers import replace_workspace_documents
 from daecore.storage.index.generations import candidates, lease, publication, retention
 from daecore.storage.index.name_inventory import remove_workspace_inventory
 
+# One read of every file and passage entry of a workspace, on a slow disk. A locked index is refused at once.
+_INVENTORY_SECONDS = 60.0
+
 
 @dataclass(frozen=True)
 class RemovalInventory:
+    """What a workspace holds. ``digest`` changes with the path or the content of any of its files."""
+
     chunk_count: int
     documents: tuple[str, ...]
     digest: str
 
 
 def _inventory(connection, workspace_id: str) -> RemovalInventory:
-    """One scan of selected chunk identities and one of document identities/bytes."""
-    digest = hashlib.sha256()
-    count = 0
-    for row in connection.execute('SELECT id FROM chunks WHERE workspace_id=? AND memory_id IS NULL ORDER BY id',
-                                  (workspace_id,)):
-        digest.update(str(row[0]).encode('utf-8') + b'\0')
-        count += 1
-    documents = []
-    for row in connection.execute('SELECT id,source_path,hex(input_sha256_bytes),corpus_state FROM documents '
-                                  'WHERE workspace_id=? ORDER BY id', (workspace_id,)):
-        for value in row:
-            digest.update(str(value).encode('utf-8') + b'\0')
-        documents.append(str(row[1]))
-    return RemovalInventory(count, tuple(sorted(documents)), digest.hexdigest())
+    """Read from two indexes alone: with a million passages, opening each row would take longer than a person waits."""
+    chunk_count, = connection.execute(
+        'SELECT COUNT(*) FROM chunks INDEXED BY idx_chunks_workspace_source WHERE workspace_id=? AND memory_id IS NULL',
+        (workspace_id,)).fetchone()
+    digest, documents = hashlib.sha256(), []
+    for content, path in connection.execute(
+            'SELECT input_sha256_bytes, source_path FROM documents INDEXED BY document_input_digest '
+            'WHERE workspace_id=? ORDER BY input_sha256_bytes, source_path', (workspace_id,)):
+        digest.update(content + path.encode('utf-8') + b'\0')
+        documents.append(path)
+    return RemovalInventory(chunk_count, tuple(sorted(documents)), digest.hexdigest())
 
 
 def removal_inventory(config, workspace_id: str) -> RemovalInventory:
@@ -45,7 +47,7 @@ def removal_inventory(config, workspace_id: str) -> RemovalInventory:
 
     if not pointer.index_exists(config.index_path):
         return RemovalInventory(0, (), hashlib.sha256().hexdigest())
-    deadline = time.monotonic() + 5.0
+    deadline = time.monotonic() + _INVENTORY_SECONDS
     with closing(connections.open_db_readonly(config.index_path, allow_wal=True, require_current_schema=True, metadata_only=True, deadline=deadline)) as connection:
         with read_snapshot(connection):
             return _inventory(connection, workspace_id)
@@ -63,6 +65,9 @@ class RemovalPlan:
     expected_config_hash: str
     inventory: RemovalInventory
 
+    def still_applies(self, entry, registry) -> bool:
+        return entry == self.entry and registry == self.registry and self.config_path.read_bytes() == self.preimage
+
 
 @dataclass
 class PreparedWithdrawal:
@@ -77,18 +82,21 @@ class PreparedWithdrawal:
         self.published = True
 
 
+def _require_approved(found: RemovalInventory, approved: RemovalInventory | None) -> None:
+    if approved is not None and found != approved:
+        raise ValueError('indexed files changed after removal approval; review a new plan')
+
+
 @contextmanager
 def prepare_workspace_withdrawal(config, workspace_id: str, *, expected_config_hash: str,
                                  expected_inventory: RemovalInventory | None = None):
     """Keep a copied generation unserved until membership preimages are rechecked."""
-    from daecore.memory.projection_outbox import enqueue_query_result_withdrawals
     from daecore.retrieval.build.global_build import discard_generation
 
     base = Path(config.index_path)
     with lease.generation_lease(base):
         if not pointer.index_exists(base):
-            if expected_inventory is not None and expected_inventory != removal_inventory(config, workspace_id):
-                raise ValueError('indexed files changed after removal approval; review a new plan')
+            _require_approved(removal_inventory(config, workspace_id), expected_inventory)
             yield PreparedWithdrawal(base, None)
             return
         serving = pointer.resolve_index_path(base)
@@ -98,33 +106,11 @@ def prepare_workspace_withdrawal(config, workspace_id: str, *, expected_config_h
         referenced = False
         try:
             connections.snapshot_index_copy(serving, target)
-            conn = connections.open_db(str(target))
-            try:
-                if expected_inventory is not None and _inventory(conn, workspace_id) != expected_inventory:
-                    raise ValueError('indexed files changed after removal approval; review a new plan')
-                prepared.removed_chunks = conn.execute(
-                    'SELECT COUNT(*) FROM chunks WHERE workspace_id = ? AND memory_id IS NULL', (workspace_id,),
-                ).fetchone()[0]
-                enqueue_query_result_withdrawals(conn, (str(row[0]) for row in conn.execute(
-                    'SELECT id FROM chunks WHERE workspace_id = ? AND memory_id IS NULL ORDER BY id', (workspace_id,),
-                )))
-                conn.execute('DELETE FROM chunks WHERE workspace_id = ? AND memory_id IS NULL', (workspace_id,))
-                replace_workspace_documents(conn, workspace_id, ())
-                remove_workspace_inventory(conn, workspace_id)
-                file_ledger.clear_workspace(conn, workspace_id)
-                # Only membership changed in this copy. A pending policy edit
-                # on another workspace must remain pending after withdrawal.
-                if metadata.get_meta(conn, 'config_hash') == expected_config_hash:
-                    metadata.set_meta(conn, 'config_hash', config.registry_signature or '')
-                metadata.IndexWatermark.now().stamp(conn)
-                # IndexConnection.commit owns native lexical synchronization
-                # and catalog payload durability; never bypass it with SQL COMMIT.
-                conn.commit()
-            except BaseException:
-                conn.rollback()
-                raise
-            finally:
-                conn.close()
+            with closing(connections.open_db(str(target))) as conn:
+                held = _inventory(conn, workspace_id)
+                _require_approved(held, expected_inventory)
+                prepared.removed_chunks = held.chunk_count
+                _withdraw(conn, config, workspace_id, expected_config_hash)
             yield prepared
         except BaseException as exc:
             referenced = publication.generation_may_be_referenced(exc)
@@ -134,6 +120,31 @@ def prepare_workspace_withdrawal(config, workspace_id: str, *, expected_config_h
                 discard_generation(target)
         if prepared.published:
             retention.prune_generations(base)
+
+
+def _withdraw(conn, config, workspace_id: str, expected_config_hash: str) -> None:
+    """Take the workspace's files and passages out of a copy, in one transaction."""
+    from daecore.memory.projection_outbox import enqueue_query_result_withdrawals
+
+    try:
+        enqueue_query_result_withdrawals(conn, (str(row[0]) for row in conn.execute(
+            'SELECT id FROM chunks WHERE workspace_id = ? AND memory_id IS NULL ORDER BY id', (workspace_id,),
+        )))
+        conn.execute('DELETE FROM chunks WHERE workspace_id = ? AND memory_id IS NULL', (workspace_id,))
+        replace_workspace_documents(conn, workspace_id, ())
+        remove_workspace_inventory(conn, workspace_id)
+        file_ledger.clear_workspace(conn, workspace_id)
+        # Only membership changed in this copy. A pending policy edit
+        # on another workspace must remain pending after withdrawal.
+        if metadata.get_meta(conn, 'config_hash') == expected_config_hash:
+            metadata.set_meta(conn, 'config_hash', config.registry_signature or '')
+        metadata.IndexWatermark.now().stamp(conn)
+        # IndexConnection.commit owns native lexical synchronization
+        # and catalog payload durability; never bypass it with SQL COMMIT.
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 def plan_removal(entry) -> RemovalPlan:
@@ -174,60 +185,76 @@ def plan_removal(entry) -> RemovalPlan:
 
 def finish_removal(entry, *, confirm_absence=None, approve=None, plan: RemovalPlan | None = None) -> dict:
     """Apply one approved impact; configuration and file membership are rechecked."""
-    from dataclasses import replace
-
-    from daecore.workspace.availability import RemovalDeferred, request_removal
-    from daecore.workspace.config_transaction import (
-        recover_config_transaction,
-        run_removal_transaction,
-    )
+    from daecore.workspace.availability import RemovalDeferred
+    from daecore.workspace.config_transaction import run_removal_transaction
     from daecore.workspace.registry import load_registry
 
-    prior = recover_config_transaction()
-    if prior.status == 'corrupt':
-        raise RemovalDeferred(prior.detail)
+    _settle_configuration()
     registry = load_registry()
     if registry.get(entry.workspace_id) is None:
         return {'workspace_id': entry.workspace_id, 'removed_chunks': 0, 'already_removed': True}
     plan = plan or plan_removal(entry)
-    if entry != plan.entry or registry != plan.registry or plan.config_path.read_bytes() != plan.preimage:
+    if not plan.still_applies(entry, registry):
         raise RemovalDeferred('configuration changed after removal approval; review a new plan')
-    remaining, path, preimage, postimage = plan.remaining, plan.config_path, plan.preimage, plan.postimage
-    config, expected_config_hash = plan.config, plan.expected_config_hash
 
     def compose(updated):
-        if updated != remaining or path.read_bytes() != preimage:
+        if updated != plan.remaining or plan.config_path.read_bytes() != plan.preimage:
             raise RemovalDeferred('configuration changed while corpus withdrawal was prepared')
-        return postimage
+        return plan.postimage
 
     if approve is not None and not approve(plan.inventory.chunk_count):
         return {'workspace_id': entry.workspace_id, 'cancelled': True}
     with prepare_workspace_withdrawal(
-        config, entry.workspace_id, expected_config_hash=expected_config_hash, expected_inventory=plan.inventory,
+        plan.config, entry.workspace_id, expected_config_hash=plan.expected_config_hash, expected_inventory=plan.inventory,
     ) as withdrawal:
         # Index preparation finishes before the durable fence. A failure here
         # leaves the registration unchanged and ordinary refreshes unblocked.
         if entry.availability != 'removing' or approve is not None:
-            # A previous journal can need the canonical writer. Settle it outside this index lease.
-            entry = request_removal(entry, recover=False)
-            registry = replace(registry, workspaces=tuple(
-                entry if item.workspace_id == entry.workspace_id else item
-                for item in registry.workspaces
-            ))
-        # Filesystem I/O happens outside the configuration locks. The probe
-        # owner imposes a process deadline; cached errors cannot authorize expiry.
-        if entry.missing_since:
-            if entry.disabled or confirm_absence is None or not confirm_absence(entry):
-                raise RemovalDeferred('fresh confirmed absence is required before automatic removal')
+            entry, registry = _marked_as_removing(entry, registry)
+        _require_absence(entry, confirm_absence)
         run_removal_transaction(
             entry, expected_registry=registry, compose_authority=compose,
             before_publish=withdrawal.commit,
         )
+    _settle_configuration()
+    return {'workspace_id': entry.workspace_id, 'removed_chunks': withdrawal.removed_chunks,
+            'already_removed': False}
+
+
+def _settle_configuration() -> None:
+    """Finish a settings change that a stop interrupted, or refuse while its record is damaged."""
+    from daecore.workspace.availability import RemovalDeferred
+    from daecore.workspace.config_transaction import recover_config_transaction
+
     settled = recover_config_transaction()
     if settled.status == 'corrupt':
         raise RemovalDeferred(settled.detail)
-    return {'workspace_id': entry.workspace_id, 'removed_chunks': withdrawal.removed_chunks,
-            'already_removed': False}
+
+
+def _marked_as_removing(entry, registry) -> tuple[Any, Any]:
+    from dataclasses import replace
+
+    from daecore.workspace.availability import request_removal
+
+    # A previous journal can need the canonical writer. Settle it outside this index lease.
+    entry = request_removal(entry, recover=False)
+    return entry, replace(registry, workspaces=tuple(
+        entry if item.workspace_id == entry.workspace_id else item for item in registry.workspaces))
+
+
+def _require_absence(entry, confirm_absence) -> None:
+    """Look again for the folder of a workspace that is removed because it went missing.
+
+    Filesystem I/O happens outside the configuration locks. The probe owner imposes a process deadline; cached errors
+    cannot authorize expiry.
+    """
+    from daecore.workspace.availability import RemovalDeferred
+
+    if not entry.missing_since:
+        return
+    absent = confirm_absence is not None and not entry.disabled and confirm_absence(entry)
+    if not absent:
+        raise RemovalDeferred('fresh confirmed absence is required before automatic removal')
 
 
 @dataclass(frozen=True)
@@ -330,8 +357,7 @@ def finish_leftover_removal(plan: LeftoverPlan, *, approve: Callable[[int], bool
     if not approve(plan.inventory.chunk_count):
         return {'workspace_id': key, 'cancelled': True}
     candidates.refuse_next_generation_candidate(plan.config.index_path)
-    if removal_inventory(plan.config, key) != plan.inventory:
-        raise ValueError('indexed files changed after removal approval; review a new plan')
+    _require_approved(removal_inventory(plan.config, key), plan.inventory)
     _release_links(plan)
     with prepare_workspace_withdrawal(plan.config, key, expected_config_hash=plan.config.registry_signature,
                                       expected_inventory=plan.inventory) as withdrawal:
