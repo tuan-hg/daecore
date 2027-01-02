@@ -65,6 +65,12 @@ and this one tells them at once
 Fixed PDF, Word, PowerPoint and HTML files not being read on Windows after an update to 0.3.5, even after a restart.
 ```
 
+Keep the tone professional. Say what readers gain, not how poor the earlier
+version was. For a fix, name the problem in neutral words, such as "timing out"
+rather than "failing every time", and only as far as readers need it to
+recognize their own case. State a risk to data or security plainly, because
+readers may have to act on it.
+
 Prefer one sentence and aim for 200 characters or fewer. The limit is 300,
 including any action the reader needs to take. Keep the entire note on one
 line and let your editor wrap it on screen. Leave out headings, bullet markers
@@ -80,7 +86,8 @@ Leave benchmark figures out by default. Keep measurements and test details
 in the commit or engineering records. For a major improvement, include a
 figure only if a representative comparison helps readers decide whether to
 upgrade. Name the workload and test conditions, and report the result once
-even if several changes contributed.
+even if several changes contributed. Give the gain, such as "a third of the
+time", and leave out how long the task took before.
 
 ## How a release uses the notes
 
