@@ -39,6 +39,7 @@ from daecore.doctor.records import reported_check, unobserved_record
 from daecore.doctor.results import summarize_checks
 from daecore.doctor.runner import CampaignRunner
 from daecore.doctor.store import ReceiptStore
+from daecore.relay_support.diagnostics import suppress_notes
 from daecore.time_utils import utc_now
 
 
@@ -144,12 +145,14 @@ def _log_times(home: Path, result: DoctorResult, times: DoctorTimes) -> None:
     # The log would create a missing home, which Doctor must not do.
     if not times.spans or not file_probe.path_is_dir(home):
         return
-    append_event(
-        home / DAEMON_EVENTS_FILENAME, 'doctor.finished', 'info',
-        completeness=result.scan.completeness.value, duration_ms=result.duration_ms,
-        checks_ms={name: round((ended - began) * 1000) for name, (began, ended) in sorted(times.spans.items())},
-        phases_ms={name: round(seconds * 1000) for name, seconds in times.phases.items()},
-    )
+    # Doctor reports a folder it cannot write to as a finding, so a raw note about this entry would only interrupt it.
+    with suppress_notes():
+        append_event(
+            home / DAEMON_EVENTS_FILENAME, 'doctor.finished', 'info',
+            completeness=result.scan.completeness.value, duration_ms=result.duration_ms,
+            checks_ms={name: round((ended - began) * 1000) for name, (began, ended) in sorted(times.spans.items())},
+            phases_ms={name: round(seconds * 1000) for name, seconds in times.phases.items()},
+        )
 
 
 def _run(home: Path, config_override: Any | None, progress: CheckTimes, scratch_root: Path | str | None) -> DoctorResult:
