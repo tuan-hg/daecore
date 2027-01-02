@@ -44,6 +44,20 @@ Do not read production source text, count implementation statements or pin a
 private call sequence when an observable boundary exists. Mock external cost or
 nondeterminism, not the behavior being asserted.
 
+### Keep work independent of the index size
+
+`tests/server/test_cost_at_size.py` runs the tools, saves and file updates on
+a small index, then again after adding 300 files and 300 memories. It counts
+the steps SQLite takes instead of seconds, so a busy machine gives the same
+result. An operation fails when it reads something for every item added, and
+the message names the statements that grew.
+
+- When you add a tool, or background work that reads the index or the memory
+  store, add an operation for it there.
+- A few operations still grow. `STILL_GROW` lists each one with the most steps
+  it may take. When you make one faster, lower or remove its entry, because the
+  test also fails when an entry allows at least twice what the operation takes.
+
 ### Check workspace and agent folders
 
 Build the [Rust file checker](../../filesystem/README.md) before running
