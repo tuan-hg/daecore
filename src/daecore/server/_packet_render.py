@@ -110,8 +110,9 @@ def shortened_references(packet: dict, aliases: dict[str, str] | None = None) ->
 def reply_body(packet: dict, view: ReplyView | None = None, *, fields: tuple[str, ...] | None = None,
                automatic: bool = True) -> str:
     """The exact JSON text the agent receives: the rendering, references shortened."""
-    from daecore.server.rendering import detail_units, final_disclosure
     from daecore.server.reply_contracts import admit_details, public_names
+    from daecore.server.reply_details import detail_units
+    from daecore.server.reply_disclosure import final_disclosure
 
     view = capture_view(view)
     body = final_disclosure(render(packet, view), packet)
@@ -157,8 +158,8 @@ class _DetailBudget:
                        'explore_link': limits.EXPLORE_PACKET_BUDGET_BYTES}.get(packet['tool'], 24_000)
 
     def fits(self, candidate):
-        from daecore.server.rendering import final_disclosure
         from daecore.server.reply_contracts import public_names
+        from daecore.server.reply_disclosure import final_disclosure
 
         final_disclosure(candidate, self.packet)
         measured = public_names(shortened_references({**candidate, 'duration_ms': 0}, self.view.reference_aliases), self.packet['tool'])

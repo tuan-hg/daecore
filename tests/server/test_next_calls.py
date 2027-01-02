@@ -90,7 +90,7 @@ def test_a_whole_read_is_offered_only_where_something_was_left_out_and_inspect_c
 
 
 def test_a_shortened_full_text_entry_is_offered_whole():
-    from daecore.server.rendering import final_disclosure
+    from daecore.server.reply_disclosure import final_disclosure
 
     memory = mem_ref('long')
     body = {'items': [{'id': memory, 'content': 'Opening.'}],

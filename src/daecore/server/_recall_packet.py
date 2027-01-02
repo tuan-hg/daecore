@@ -126,7 +126,7 @@ class _RecallFitter:
         return changed
 
     def fit(self):
-        from daecore.server.rendering import seed_note_previews
+        from daecore.server.reply_details import seed_note_previews
 
         # Timing must not change excerpt boundaries or which metadata survives.
         # Size both budgets with a fixed clock value and the final-stamp reserve.
@@ -158,7 +158,7 @@ def _fit_evidence(packet: dict, delivered: list[tuple[dict, dict]], previews: li
         WHOLE_RANKS,
         CompositionBudgetExceeded,
     )
-    from daecore.server.rendering import trim_note_preview
+    from daecore.server.reply_details import trim_note_preview
 
     items = _restore_previews(delivered, previews)
     whole = [item for item in items if item['rank'] <= WHOLE_RANKS]
@@ -206,7 +206,7 @@ def _place_passages(passages, items):
 
 
 def _trim_later_notes(later, over):
-    from daecore.server.rendering import trim_note_preview
+    from daecore.server.reply_details import trim_note_preview
 
     freed = 0
     while freed < over and (note := trim_note_preview(later)) is not None:

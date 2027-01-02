@@ -175,7 +175,7 @@ def test_a_saved_retry_outcome_from_before_this_contract_replays_in_the_new_shap
 
 
 def test_a_correction_block_leaves_out_only_what_a_reader_already_knows():
-    from daecore.server.rendering import final_disclosure
+    from daecore.server.reply_disclosure import final_disclosure
     from tests._helpers.evidence_ids import corr_ref, mem_ref
 
     winner, earlier = mem_ref('winner'), mem_ref('earlier')
