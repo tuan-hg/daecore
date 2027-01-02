@@ -590,7 +590,7 @@ def aliases_called(conn, alias_map: str, file_name: str):
     """
     with closing(conn.execute(
             'SELECT logical,physical FROM name_alias_maps WHERE alias_map=? '
-            "AND (lower(substr(logical,-length(?)))=? OR logical GLOB '*[^ -~]*') ORDER BY logical",
+            'AND (lower(substr(logical,-length(?)))=? OR length(logical)<>octet_length(logical)) ORDER BY logical',
             (alias_map, file_name, file_name))) as rows:
         yield from rows
 
