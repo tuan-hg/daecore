@@ -466,6 +466,10 @@ def search_integrity_faults(conn) -> list[str]:
             f'WHERE {_searchable_sql("r")} AND NOT EXISTS (SELECT 1 FROM search_scope_codes s '
             f'WHERE s.scope={_scope_sql("r")} AND s.atom_id=r.atom_id AND s.code=v.code) LIMIT 1'
         ),
+        'scope codes without a revision': (
+            f'SELECT 1 FROM (SELECT DISTINCT {_code_block_sql("scope", "atom_id")} AS block FROM search_scope_codes) b '
+            'WHERE NOT EXISTS (SELECT 1 FROM search_scope_revisions d WHERE d.scope=b.block) LIMIT 1'
+        ),
         'scope code without searchable occurrence': (
             'SELECT 1 FROM search_scope_codes s WHERE NOT EXISTS (SELECT 1 FROM chunk_search_atoms r '
             f'WHERE r.atom_id=s.atom_id AND {_scope_sql("r")}=s.scope AND {_searchable_sql("r")}) LIMIT 1'
@@ -474,18 +478,18 @@ def search_integrity_faults(conn) -> list[str]:
     return [name for name, query in checks.items() if conn.execute(query).fetchone()]
 
 
-def scope_codes_missing(conn) -> bool:
-    """Check every searchable vector's partition and its discovery directory.
+def scope_codes_missing(conn, texts: str = '1', parameters: tuple = ()) -> bool:
+    """Whether a searchable passage whose text has a vector lacks its code, or the code its revision.
 
-    This runs at generation load, not per query. One healthy partition must
-    not conceal a missing scope or block. Sealed-only vectors need no code.
+    ``texts`` is a condition on ``r.atom_id`` that bounds the passages compared. Without one it reads them all.
+    Sealed-only vectors need no code.
     """
     return conn.execute(
         'SELECT 1 FROM chunk_search_atoms r JOIN vec_chunks v ON v.rowid=r.atom_id '
-        f'WHERE {_searchable_sql("r")} AND NOT EXISTS ('
+        f'WHERE ({texts}) AND {_searchable_sql("r")} AND NOT EXISTS ('
         'SELECT 1 FROM search_scope_codes s JOIN vec_codes c ON c.rowid=s.atom_id '
         f'JOIN search_scope_revisions d ON d.scope={_code_block_sql("s.scope", "s.atom_id")} '
-        f'WHERE s.scope={_scope_sql("r")} AND s.atom_id=r.atom_id AND s.code=c.code) LIMIT 1',
+        f'WHERE s.scope={_scope_sql("r")} AND s.atom_id=r.atom_id AND s.code=c.code) LIMIT 1', parameters,
     ).fetchone() is not None
 
 

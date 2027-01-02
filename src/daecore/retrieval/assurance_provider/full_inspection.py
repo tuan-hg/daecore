@@ -42,7 +42,8 @@ def inspect_retrieval_generation_full(config: Any, master_key: bytes) -> Retriev
     return inspect_served(config, master_key, _look_everywhere)
 
 
-def _look_everywhere(config: Any, generation: int | None, connection: Any) -> RetrievalInspection:
+def _look_everywhere(config: Any, snapshot: Any, connection: Any) -> RetrievalInspection:
+    generation = snapshot.generation
     require_database_integrity(connection)
     index_faults = int(index_fault(connection, config.embedder_model) is not None)
     try:

@@ -7,6 +7,7 @@ from dataclasses import asdict
 from daecore.chunk_identity import canonical_json, sha256_text
 from daecore.schema_versions import INDEX_SCHEMA_VERSION
 from daecore.storage.index import file_ledger, metadata
+from daecore.storage.index.held_workspaces import held_workspaces
 
 
 def holds_ledger(generation) -> bool:
@@ -14,8 +15,7 @@ def holds_ledger(generation) -> bool:
 
 
 def workspace_ids(conn) -> set[str]:
-    return {str(row[0]) for row in conn.execute(
-        'SELECT workspace_id FROM ledger_workspaces UNION SELECT workspace_id FROM ledger_files')}
+    return held_workspaces(conn, 'ledger_workspaces') | held_workspaces(conn, 'ledger_files')
 
 
 def served_workspaces(serving) -> set[str]:

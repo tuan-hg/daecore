@@ -78,6 +78,21 @@ def inspect_retrieval_generation(config: Any, master_key: bytes) -> RetrievalIns
     return inspect_served(config, master_key, _look_quickly)
 
 
+# The index this process last looked at, with what it has compared of it.
+_checked: tuple[tuple, Any] | None = None
+
+
+def _checked_coverage(snapshot: Any) -> Any:
+    """The record of the served index; another file or generation starts a new one."""
+    global _checked
+    from daecore.storage.index.coverage_checks import CheckedCoverage
+
+    served = (snapshot.path, snapshot.token, snapshot.path.stat().st_ino)
+    if _checked is None or _checked[0] != served:
+        _checked = served, CheckedCoverage()
+    return _checked[1]
+
+
 def inspect_served(config: Any, master_key: bytes, look: Callable[..., RetrievalInspection]) -> RetrievalInspection:
     """Open the served index read-only and let ``look`` inspect it, or say that there is none or why it cannot be read."""
     from daecore.retrieval.damaged_index import blames_the_file
@@ -118,7 +133,7 @@ def _look_inside(config: Any, master_key: bytes, snapshot: Any, look: Callable[.
         # serving refuses the same generation as an index fault.
         return RetrievalInspection(present=True, generation=snapshot.generation, payload_faults=1, index_faults=1)
     with closing(connection):
-        return look(config, snapshot.generation, connection)
+        return look(config, snapshot, connection)
 
 
 def capture_served(index_path: Path) -> tuple[Any | None, dict[str, object]]:
@@ -140,14 +155,17 @@ def capture_served(index_path: Path) -> tuple[Any | None, dict[str, object]]:
     return snapshot, {'generation': snapshot.generation, 'token': list(snapshot.token)}
 
 
-def _look_quickly(config: Any, generation: int | None, connection: Any) -> RetrievalInspection:
+def _look_quickly(config: Any, snapshot: Any, connection: Any) -> RetrievalInspection:
     from daecore.retrieval.searcher import index_fault
     from daecore.retrieval.workspace_withdrawal import leftover_removals
+    from daecore.sqlite_identity import read_snapshot
 
-    if index_fault(connection, config.embedder_model) is not None:
-        return RetrievalInspection(present=True, generation=generation, index_faults=1)
-    return RetrievalInspection(present=True, generation=generation, leftovers=leftover_removals(config, connection, named=False),
-                               **settings_faults(config, connection))
+    with read_snapshot(connection):
+        if index_fault(connection, config.embedder_model) is not None or _checked_coverage(snapshot).is_incomplete(connection):
+            return RetrievalInspection(present=True, generation=snapshot.generation, index_faults=1)
+        return RetrievalInspection(
+            present=True, generation=snapshot.generation, leftovers=leftover_removals(config, connection, named=False),
+            **settings_faults(config, connection))
 
 
 def settings_faults(config: Any, connection: Any) -> dict[str, int | None]:

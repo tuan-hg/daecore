@@ -28,7 +28,6 @@ STILL_GROW = {
     'list the newest passages': 25,  # Both lists sort every item by its date.
     'list the newest files': 25,
     'find the memories that name a file': 215,  # It says how many memories no check has read yet, so it reads them all.
-    'check the index': 150,  # The service compares every passage with its entry for search every five minutes.
     'let Doctor check the index': 2600,  # It reads every row, and looks up one stored text past what the service keeps.
 }
 WITHOUT_OPERATION = {'health': 'counts everything'}

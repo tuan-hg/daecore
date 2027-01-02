@@ -86,85 +86,70 @@ def verify_schema(
     similarities — surfacing the mismatch here keeps the failure mode
     legible.
     """
-    cur = conn.cursor()
-    chunks_exists = bool(cur.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks'"
-    ).fetchone())
-    if not chunks_exists:
-        raise SchemaMismatchError(
-            'Index has no chunks table. Run `daecore refresh --all` to build the index.'
-        )
-    meta_fault = _meta_layout_fault(cur)
-    if meta_fault is not None:
-        raise SchemaMismatchError(meta_fault)
-
-    version_fault = schema_version_fault(conn)
-    if version_fault is not None:
-        raise SchemaMismatchError(version_fault)
-
-    missing_columns, unexpected_columns = chunk_column_diff(cur)
-    if missing_columns or unexpected_columns:
-        raise SchemaMismatchError(
-            'Index chunks columns do not match the current schema '
-            f'(missing={missing_columns}, unexpected={unexpected_columns}). '
-            'Run `daecore refresh --all` to rebuild.'
-        )
-
-
-    vec_exists = bool(
-        cur.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='vec_chunks'"
-        ).fetchone()
-    )
-    if not vec_exists:
-        raise SchemaMismatchError(
-            'Index has chunks but no vec_chunks table. Run `daecore refresh --all` to rebuild.'
-        )
-
-    search_faults = _derived_layout_faults(conn)
-    if search_faults:
-        raise SchemaMismatchError(
-            f'Index shared-text layout is incomplete ({", ".join(search_faults)}). '
-            'Run `daecore refresh --all` to rebuild.'
-        )
-
-    stored_dim_str = get_meta(conn, 'embedder_dim')
-    if stored_dim_str is not None:
-        try:
-            stored_dim = int(stored_dim_str)
-        except ValueError:
-            raise SchemaMismatchError(
-                f'Index meta `embedder_dim` is {stored_dim_str!r}, expected '
-                f'an integer. Run `daecore refresh --all` to rebuild.'
-            ) from None
-        if stored_dim != embed_dim:
-            raise SchemaMismatchError(
-                f'Index was built with embedder_dim={stored_dim} but the '
-                f'configured embedder produces dim={embed_dim}. The vec_chunks '
-                f'rows are the wrong shape for the current model. '
-                f'Run `daecore refresh --all` to rebuild.'
-            )
-
+    if fault := _required_layout_fault(conn):
+        raise SchemaMismatchError(fault)
+    _require_dimension(conn, embed_dim)
     if embedder_model is not None:
-        # Same-dim embedders (BGE-base 768 vs LoRA-fine-tune 768) live in
-        # different latent spaces; the dim check above is not sufficient.
-        stored_model = get_meta(conn, 'embedder_model')
-        if (
-            stored_model is not None
-            and stored_model != embedder_model
-        ):
-            raise EmbedderMismatchError(
-                f'Index was built with embedder_model={stored_model!r} but the '
-                f'active embedder is {embedder_model!r}. Dense retrieval would '
-                f'return garbage. Run `daecore refresh --all` to rebuild under the '
-                f'release model.'
-            )
+        _require_model(conn, embedder_model)
 
     from daecore.storage.index.chunk_projection import vector_schema_matches
 
     if not vector_schema_matches(conn, embed_dim):
         raise SchemaMismatchError('Index vector storage or width constraint is invalid. '
                                   'Run `daecore refresh --all` to rebuild and re-embed the index.')
+
+
+def _required_layout_fault(conn) -> str | None:
+    """Why the stored tables are not the current layout, or None."""
+    cur = conn.cursor()
+    if not _table_present(cur, 'chunks'):
+        return 'Index has no chunks table. Run `daecore refresh --all` to build the index.'
+    if fault := _meta_layout_fault(cur) or schema_version_fault(conn):
+        return fault
+    missing_columns, unexpected_columns = chunk_column_diff(cur)
+    if missing_columns or unexpected_columns:
+        return ('Index chunks columns do not match the current schema '
+                f'(missing={missing_columns}, unexpected={unexpected_columns}). '
+                'Run `daecore refresh --all` to rebuild.')
+    if not _table_present(cur, 'vec_chunks'):
+        return 'Index has chunks but no vec_chunks table. Run `daecore refresh --all` to rebuild.'
+    if search_faults := _derived_layout_faults(conn):
+        return (f'Index shared-text layout is incomplete ({", ".join(search_faults)}). '
+                'Run `daecore refresh --all` to rebuild.')
+    return None
+
+
+def _require_dimension(conn, embed_dim: int) -> None:
+    stored_dim_str = get_meta(conn, 'embedder_dim')
+    if stored_dim_str is None:
+        return
+    try:
+        stored_dim = int(stored_dim_str)
+    except ValueError:
+        raise SchemaMismatchError(
+            f'Index meta `embedder_dim` is {stored_dim_str!r}, expected '
+            f'an integer. Run `daecore refresh --all` to rebuild.'
+        ) from None
+    if stored_dim != embed_dim:
+        raise SchemaMismatchError(
+            f'Index was built with embedder_dim={stored_dim} but the '
+            f'configured embedder produces dim={embed_dim}. The vec_chunks '
+            f'rows are the wrong shape for the current model. '
+            f'Run `daecore refresh --all` to rebuild.'
+        )
+
+
+def _require_model(conn, embedder_model: str) -> None:
+    # Same-dim embedders (BGE-base 768 vs LoRA-fine-tune 768) live in
+    # different latent spaces; the dim check alone is not sufficient.
+    stored_model = get_meta(conn, 'embedder_model')
+    if stored_model is not None and stored_model != embedder_model:
+        raise EmbedderMismatchError(
+            f'Index was built with embedder_model={stored_model!r} but the '
+            f'active embedder is {embedder_model!r}. Dense retrieval would '
+            f'return garbage. Run `daecore refresh --all` to rebuild under the '
+            f'release model.'
+        )
 
 
 @dataclass(frozen=True)
@@ -253,6 +238,27 @@ def check_version_drift(
     (the active execution profile's embedding identity) is a fault that
     refuses the generation; `daecore refresh --all` is the sole recovery.
     """
+    layout = _layout_drift(conn)
+    if layout is not None:
+        return layout
+    # Every lane is judged before any fault is reported, so a fault in both is reported as one.
+    faults = list(_lane_faults(conn, embed_dim, embedder_model, compatibility))
+    if not faults:
+        return _OK_REPORT
+    lexical = sum(fault.kind == 'missing-lexical' for fault in faults)
+    if lexical and lexical < len(faults):
+        return DriftReport(
+            'unusable',
+            f'Index is present but neither retrieval lane is serviceable '
+            f'({"; ".join(fault.reason for fault in faults)}). Run `daecore refresh --all` to rebuild.',
+        )
+    # One lane faulted. The layout is current, but the other lane alone would
+    # serve a partial index, so this refuses the generation too.
+    return DriftReport(faults[0].kind, faults[0].message)
+
+
+def _layout_drift(conn) -> DriftReport | None:
+    """Why this generation is not the current layout, or None."""
     cur = conn.cursor()
     if not _table_present(cur, 'chunks'):
         return DriftReport(
@@ -271,9 +277,6 @@ def check_version_drift(
             f'daecore requires {SCHEMA_VERSION}; refusing the non-current layout. '
             'Run `daecore refresh --all` to build a current generation.',
         )
-
-    # Every lane predicate below is computed once, with no early returns
-    # between them, so a fault in both lanes is reported as one.
     missing_columns, unexpected_columns = chunk_column_diff(cur)
     if missing_columns or unexpected_columns:
         return DriftReport(
@@ -282,15 +285,20 @@ def check_version_drift(
             f'(missing={missing_columns}, unexpected={unexpected_columns}); '
             'refusing the non-current layout. Run `daecore refresh --all` to rebuild.',
         )
-    search_faults = _derived_layout_faults(conn)
-    if search_faults:
+    return _derived_drift(conn)
+
+
+def _derived_drift(conn) -> DriftReport | None:
+    """Why the tables and rules built on the passages are not the current ones, or None."""
+    from daecore.storage.index.lexical import word_rule_fault
+
+    if search_faults := _derived_layout_faults(conn):
         return DriftReport(
             'schema-search-ownership',
             f'Index shared-text layout is incomplete ({", ".join(search_faults)}). '
             'Run `daecore refresh --all` to rebuild.',
         )
-    geometry_faults = _geometry_contract_faults(conn)
-    if geometry_faults:
+    if geometry_faults := _geometry_contract_faults(conn):
         return DriftReport(
             "geometry-contract",
             "Index passage-geometry metadata is missing or non-current "
@@ -298,184 +306,112 @@ def check_version_drift(
             "stored passage layout cannot be verified. Run `daecore refresh --all` "
             "to rebuild.",
         )
-    from daecore.storage.index.lexical import require_coverage, word_rule_fault
-
     if fault := word_rule_fault(conn):
         return DriftReport('word-rule', fault)
-    has_vec = _table_present(cur, "vec_chunks")
-    try:
-        require_coverage(conn)
-        has_lexical = True
-    except SchemaMismatchError:
-        has_lexical = False
+    return None
+
+
+@dataclass(frozen=True)
+class _LaneFault:
+    kind: str
+    reason: str
+    message: str
+
+
+def _lane_faults(conn, embed_dim, embedder_model, compatibility):
+    """Each reason why a retrieval lane cannot serve, in the order they are reported."""
+    from daecore.storage.index.coverage_checks import require_sampled_keywords, sample_lacks_codes
+
+    cur = conn.cursor()
+    has_vec = _table_present(cur, 'vec_chunks')
+    if not has_vec:
+        yield _LaneFault('missing-vec', 'no vec_chunks table',
+                         'Index has chunks but no vec_chunks table. Run `daecore refresh --all` to rebuild.')
     # Dense discovery reads sign-code partitions, never the vectors directly:
     # searchable vectors without any code would serve silently empty dense
     # results.
-    codes_ok = True
-    if has_vec:
-        from daecore.storage.index.search_atoms import scope_codes_missing
+    elif not _table_present(cur, 'search_scope_codes') or sample_lacks_codes(conn):
+        yield _LaneFault('missing-codes', 'sign-code partitions missing',
+                         'Index has vectors but no sign-code partitions. Run `daecore refresh --all` to rebuild.')
+    try:
+        require_sampled_keywords(conn)
+    except SchemaMismatchError:
+        yield _LaneFault('missing-lexical', 'keyword index incomplete',
+                         'Index keyword coverage is incomplete. Run `daecore refresh --all` to rebuild.')
+    if message := _dimension_drift(conn, embed_dim, has_vec=has_vec):
+        yield _LaneFault('embedder-dim', 'embedder_dim mismatch', message)
+    stored_model = get_meta(conn, 'embedder_model')
+    if None not in (embedder_model, stored_model) and stored_model != embedder_model:
+        yield _LaneFault('embedder-model', 'embedder_model mismatch', (
+            f'Index was built with embedder_model={stored_model!r} but the installed '
+            f'embedder is {embedder_model!r}, so its vectors cannot be compared with '
+            f'queries. Run `daecore refresh --all` to rebuild under the release model.'))
+    if message := _identity_drift(conn, compatibility):
+        yield _LaneFault('embed-compat', 'embedding compatibility contract mismatch', message)
 
-        codes_ok = _table_present(cur, "search_scope_codes") and not scope_codes_missing(conn)
 
-    dim_ok = True
-    dim_message = None
+def _dimension_drift(conn, embed_dim: int, *, has_vec: bool) -> str | None:
+    """Why the stored vectors do not have the installed embedder's width, or None."""
+    from daecore.storage.index.chunk_projection import vector_schema_matches
+
     stored_dim_str = get_meta(conn, 'embedder_dim')
     if stored_dim_str is not None:
         try:
             stored_dim = int(stored_dim_str)
         except ValueError:
-            dim_ok = False
-            dim_message = (
-                f'Index meta `embedder_dim` is {stored_dim_str!r}, expected an '
-                f'integer. Run `daecore refresh --all` to rebuild.'
-            )
-        else:
-            if stored_dim != embed_dim:
-                dim_ok = False
-                dim_message = (
-                    f'Index was built with embedder_dim={stored_dim} but the installed '
+            return (f'Index meta `embedder_dim` is {stored_dim_str!r}, expected an '
+                    f'integer. Run `daecore refresh --all` to rebuild.')
+        if stored_dim != embed_dim:
+            return (f'Index was built with embedder_dim={stored_dim} but the installed '
                     f'embedder produces dim={embed_dim}, so the vec_chunks rows are the wrong '
-                    f'shape. Run `daecore refresh --all` to rebuild.'
-                )
+                    f'shape. Run `daecore refresh --all` to rebuild.')
+    if has_vec and not vector_schema_matches(conn, embed_dim):
+        return ('Index vector storage or width constraint is invalid. '
+                'Run `daecore refresh --all` to rebuild and re-embed the index.')
+    return None
 
-    if has_vec and dim_ok:
-        from daecore.storage.index.chunk_projection import vector_schema_matches
 
-        if not vector_schema_matches(conn, embed_dim):
-            dim_ok = False
-            dim_message = ('Index vector storage or width constraint is invalid. '
-                           'Run `daecore refresh --all` to rebuild and re-embed the index.')
+def _identity_drift(conn, compatibility: EmbeddingCompatibilityEvidence) -> str | None:
+    """Why the active execution profile may not compare its queries with the stored vectors, or None.
 
-    model_ok = True
-    model_message = None
-    if embedder_model is not None:
-        stored_model = get_meta(conn, 'embedder_model')
-        if (
-            stored_model is not None
-            and stored_model != embedder_model
-        ):
-            model_ok = False
-            model_message = (
-                f'Index was built with embedder_model={stored_model!r} but the installed '
-                f'embedder is {embedder_model!r}, so its vectors cannot be compared with '
-                f'queries. Run `daecore refresh --all` to rebuild under the release model.'
-            )
-
-    # The query path must resolve against the SERVED generation's recorded
-    # embedding execution identity, not this process's preferred provider:
-    # dense math is only meaningful when the active query is approved and the
-    # active corpus writer exactly matches the realization that produced the
-    # stored vectors. Missing identity is hard drift; this unreleased schema
-    # has no legacy serving mode.
-    compat_ok = True
-    compat_message = None
-    stored_contract = get_meta(conn, 'embed_compat_contract')
-    query_realization = compatibility.query_realization
-    stored_corpus_provider = get_meta(conn, 'corpus_embed_provider')
-    stored_corpus_realization = get_meta(conn, 'corpus_embed_realization')
-    stored_query_realization = get_meta(conn, 'query_embed_realization')
-    if not all((
-        stored_contract,
-        stored_corpus_provider,
-        stored_corpus_realization,
-        stored_query_realization,
-    )):
-        compat_ok = False
-        compat_message = (
-            'Index has no complete embedding execution identity. Run '
-            '`daecore refresh --all` to rebuild.'
-        )
-    else:
-        approved_queries = compatibility.approved_query_realizations.get(stored_contract)
-        if approved_queries is None:
-            compat_ok = False
-            compat_message = (
-                f'Index vectors record embedding-compatibility contract '
-                f'{stored_contract!r}, which this release does not register. '
-                f'Run `daecore refresh --all` to rebuild under the active profile.'
-            )
-        elif stored_contract != compatibility.contract_id:
-            compat_ok = False
-            compat_message = (
-                f'Index vectors were embedded under compatibility contract '
-                f'{stored_contract!r} but the active profile serves '
+    The query path must resolve against the SERVED generation's recorded
+    embedding execution identity, not this process's preferred provider:
+    dense math is only meaningful when the active query is approved and the
+    active corpus writer exactly matches the realization that produced the
+    stored vectors. Missing identity is hard drift; this unreleased schema
+    has no legacy serving mode.
+    """
+    contract, provider, corpus, query = (get_meta(conn, key) for key in (
+        'embed_compat_contract', 'corpus_embed_provider', 'corpus_embed_realization', 'query_embed_realization'))
+    if not all((contract, provider, corpus, query)):
+        return ('Index has no complete embedding execution identity. Run '
+                '`daecore refresh --all` to rebuild.')
+    approved_queries = compatibility.approved_query_realizations.get(contract)
+    if approved_queries is None:
+        return (f'Index vectors record embedding-compatibility contract '
+                f'{contract!r}, which this release does not register. '
+                f'Run `daecore refresh --all` to rebuild under the active profile.')
+    if contract != compatibility.contract_id:
+        return (f'Index vectors were embedded under compatibility contract '
+                f'{contract!r} but the active profile serves '
                 f'{compatibility.contract_id!r}. Run `daecore refresh --all` '
-                f'to rebuild under the active profile.'
-            )
-        elif (
-            stored_corpus_provider != compatibility.corpus_provider
-            or stored_corpus_realization != compatibility.corpus_realization
-        ):
-            compat_ok = False
-            compat_message = (
-                'Index vectors were produced by corpus realization '
-                f'{stored_corpus_realization!r} on {stored_corpus_provider!r}, '
+                f'to rebuild under the active profile.')
+    if (provider, corpus) != (compatibility.corpus_provider, compatibility.corpus_realization):
+        return ('Index vectors were produced by corpus realization '
+                f'{corpus!r} on {provider!r}, '
                 'but the active profile writes with '
                 f'{compatibility.corpus_realization!r} on {compatibility.corpus_provider!r}. '
-                'Run `daecore refresh --all` to rebuild the pair.'
-            )
-        elif stored_query_realization != query_realization:
-            compat_ok = False
-            compat_message = (
-                f'Index expects query realization {stored_query_realization!r} '
-                f'but the active profile uses {query_realization!r}. '
-                'Run `daecore refresh --all` to rebuild the pair.'
-            )
-        elif query_realization not in approved_queries:
-            compat_ok = False
-            compat_message = (
-                f'The active query-embedding realization '
-                f'{query_realization!r} is not approved by the index\'s '
-                f'compatibility contract {stored_contract!r}. Run '
-                f'`daecore refresh --all` to rebuild.'
-            )
-
-    dense_usable = has_vec and dim_ok and model_ok and compat_ok and codes_ok
-    if dense_usable and has_lexical:
-        return _OK_REPORT
-
-    if not dense_usable and not has_lexical:
-        reasons = []
-        if not has_vec:
-            reasons.append('no vec_chunks table')
-        if not codes_ok:
-            reasons.append('sign-code partitions missing')
-        if not has_lexical:
-            reasons.append('keyword index incomplete')
-        if not dim_ok:
-            reasons.append('embedder_dim mismatch')
-        if not model_ok:
-            reasons.append('embedder_model mismatch')
-        if not compat_ok:
-            reasons.append('embedding compatibility contract mismatch')
-        return DriftReport(
-            'unusable',
-            f'Index is present but neither retrieval lane is serviceable '
-            f'({"; ".join(reasons)}). Run `daecore refresh --all` to rebuild.',
-        )
-
-    # One lane faulted. The layout is current, but the other lane alone would
-    # serve a partial index, so this refuses the generation too.
-    if not has_vec:
-        return DriftReport(
-            'missing-vec',
-            'Index has chunks but no vec_chunks table. Run `daecore refresh --all` to rebuild.',
-        )
-    if not codes_ok:
-        return DriftReport(
-            'missing-codes',
-            'Index has vectors but no sign-code partitions. Run `daecore refresh --all` to rebuild.',
-        )
-    if not has_lexical:
-        return DriftReport(
-            'missing-lexical',
-            'Index keyword coverage is incomplete. Run `daecore refresh --all` to rebuild.',
-        )
-    if not dim_ok:
-        return DriftReport('embedder-dim', dim_message)
-    if not model_ok:
-        return DriftReport('embedder-model', model_message)
-    return DriftReport('embed-compat', compat_message)
+                'Run `daecore refresh --all` to rebuild the pair.')
+    if query != compatibility.query_realization:
+        return (f'Index expects query realization {query!r} '
+                f'but the active profile uses {compatibility.query_realization!r}. '
+                'Run `daecore refresh --all` to rebuild the pair.')
+    if query not in approved_queries:
+        return (f'The active query-embedding realization '
+                f'{query!r} is not approved by the index\'s '
+                f'compatibility contract {contract!r}. Run '
+                f'`daecore refresh --all` to rebuild.')
+    return None
 
 
 def get_chunk_count(conn: sqlite3.Connection) -> int:
