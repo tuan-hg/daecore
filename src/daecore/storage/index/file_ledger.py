@@ -341,6 +341,17 @@ def write_files(conn, rows) -> None:
     )
 
 
+def declared_neighbors(conn, workspace_id: str, folder: str, *, limit: int) -> list[tuple[str, str, str | None]]:
+    """The path, declaration and spelling of each declared file among the first ``limit`` below ``folder``.
+
+    A file owed a loss is left out: its declaration may no longer take it."""
+    bounds = (f'{folder}/', f'{folder}0') if folder else ('', '\U0010ffff')
+    return [(path, name, spelling) for path, name, spelling, pending in conn.execute(
+        'SELECT source_path, source_name, selected_as, pending FROM ledger_files WHERE workspace_id = ? '
+        'AND source_path > ? AND source_path < ? ORDER BY source_path LIMIT ?', (workspace_id, *bounds, limit),
+    ) if name is not None and pending not in LOSS_PENDING]
+
+
 def delete_file(conn, workspace_id: str, source_path: str) -> None:
     conn.execute('DELETE FROM ledger_files WHERE workspace_id = ? AND source_path = ?', (workspace_id, source_path))
 

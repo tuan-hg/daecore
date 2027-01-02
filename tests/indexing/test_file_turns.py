@@ -115,7 +115,7 @@ def test_edit_marked_before_publication_takes_its_turn_on_the_new_generation(tmp
     with ServingContext(cfg) as serving:
         workspace.write(key, _NOTE)
         mark = serving.file_turns.mark_edit(cfg, key)
-        assert mark.action == 'survey'  # A has never selected this declared member.
+        assert mark.action is None and workspace.row(key).pending == 'read'  # Queued in A, not read there.
         rebuild_index(load_config(repo_root=workspace.root), load_registry(), cold=True)
         new = resolve_index_path(cfg.index_path)
         assert new != old and _texts(new, key) and not _texts(old, key)

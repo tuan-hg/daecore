@@ -20,7 +20,8 @@ def test_a_failed_read_keeps_its_passages_and_does_not_block_its_neighbor_across
     good.write_bytes(b'# Healthy\n\nThis neighboring document can still be read.')
     with _locked(bad):
         harness.emit(FileModifiedEvent(str(bad)), FileModifiedEvent(str(good)))
-        wait_for(lambda: (row := harness.file(key)) and row.attempt_cause)
+        # A watched edit is read again at once. Only its second failure makes it wait.
+        wait_for(lambda: (row := harness.file(key)) and row.attempt_count == 2)
         wait_for(lambda: (row := harness.file('docs/good.md')) and row.stored_fingerprint == sha256(good.read_bytes()).hexdigest())
         failed = harness.file(key)
         assert failed.stored_fingerprint == before.stored_fingerprint

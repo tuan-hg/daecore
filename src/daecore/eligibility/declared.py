@@ -213,6 +213,26 @@ def selected_by(source_path: str, files: Sequence[str], repo_root: Path, spellin
     return IgnoreRules((lines,)).is_ignored(spelling)
 
 
+def anchor_key(source_path: str, repo_root: Path) -> str:
+    """Where a declaration's path leads, below the workspace. Raises ``ValueError`` when it leads outside."""
+    return logical_relative_path(declared_path(source_path, repo_root), repo_root)
+
+
+def own_spelling(anchor: str, key: str) -> str | None:
+    """The path of the file at ``key`` below the declared folder ``anchor``, empty when they are one path, and None when
+    it lies elsewhere. A walk may also reach the file through a link inside the folder, by another spelling.
+
+    Raises ``ValueError`` when only letter case tells the two paths apart.
+    """
+    if anchor == '.':
+        return key
+    if not f'{key}/'.casefold().startswith(f'{anchor}/'.casefold()):
+        return None
+    if not f'{key}/'.startswith(f'{anchor}/'):
+        raise ValueError(f'{key!r} and the declared path {anchor!r} differ only in letter case')
+    return key[len(anchor) + 1:]
+
+
 def within_declaration(source_path: str, repo_root: Path, path: Path) -> bool:
     """Whether ``path`` is a declaration's file or lies inside its folder: the only paths it can select.
 
@@ -236,10 +256,12 @@ __all__ = [
     'Anchor',
     'AnchorKind',
     'DeclaredWalk',
+    'anchor_key',
     'declared_path',
     'folder_rules',
     'locate',
     'names_file',
+    'own_spelling',
     'selected_by',
     'walk_report',
     'within_declaration',
