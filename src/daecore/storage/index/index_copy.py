@@ -167,6 +167,17 @@ def _holds_writer_slot(writer) -> bool:
     return True
 
 
+def fold_in_log(index: Path) -> None:
+    """Move the write log's pages into the index file, unless another user needs the log."""
+    from daecore.sqlite_space import clear_wal
+    from daecore.storage.database import open_encrypted_db
+    from daecore.storage.index.key import key_for_open
+
+    if journal_may_hold_pages(index):
+        with closing(open_encrypted_db(index, key_for_open(logical_base=index, resolved_path=index))) as writer:
+            clear_wal(writer)
+
+
 def _close(conn) -> None:
     try:
         if conn.in_transaction:

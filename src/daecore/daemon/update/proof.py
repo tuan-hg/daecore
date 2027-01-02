@@ -79,7 +79,7 @@ def no_search_reason(config) -> str | None:
 def prove(config, journal, held_reads) -> None:
     """Pass only on a served recall that left the store, index and usage records unchanged.
 
-    ``held_reads`` keeps the read taken before the search, for the one after it and for reopening.
+    ``held_reads`` are this pause's full reads. Each one serves every later check of a file that kept the same bytes.
     """
     from daecore.testing.crashpoints import crashpoint
 

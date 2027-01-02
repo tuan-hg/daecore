@@ -102,7 +102,7 @@ try:
     evidence = {'scenario': scenario}
     if scenario == 'cancel':
         # Entry fails after the daemon paused, so it must cancel that exact pause.
-        def refuse(_config):
+        def refuse(_config, **_):
             raise RuntimeError('planted failure after the pause')
         fence.capture_held_identity = refuse
     with operation_scope('daecore.internal.runtime.update', initiator=Initiator.INTERNAL) as operation:

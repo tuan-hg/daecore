@@ -127,7 +127,7 @@ def _completed_restore_with_snapshot(tmp_path, monkeypatch):
     monkeypatch.setattr(relay_identity, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(fence_module, 'quiesce_and_stop_daemon', lambda *_a, **_k: DaemonStopResult(False, 'offline'))
     monkeypatch.setattr(daemon_locks, 'acquire_exclusive', lambda _path: contextlib.nullcontext())
-    monkeypatch.setattr(fence_module, 'capture_held_identity', lambda _config: (_identity(), None))
+    monkeypatch.setattr(fence_module, 'capture_held_identity', lambda _config, **_: (_identity(), None))
     monkeypatch.setattr(fence_module, 'verify_reopen_state', lambda *_a, **_k: _verification('a'))
     journal_id = uuid4().hex
     with RESTORE_ROLLBACK_FAMILY.allocate(home, journal_id) as group:
@@ -203,7 +203,7 @@ def test_verifying_the_current_state_leaves_its_one_capture_to_the_verifier(
                                       operation_journal_kind='store-restore-v1',
                                       operation_journal_id=journal_id) as handle:
             monkeypatch.setattr(fence_module, 'capture_held_identity',
-                                lambda _config: (captured.append(True) or _identity(), None))
+                                lambda _config, **_: (captured.append(True) or _identity(), None))
             handle.verify_current_and_reopen(evidence={'outcome': 'restored'})
     assert [(kwargs['select_captured'], kwargs['expected_identity_sha256']) for kwargs in verified] == [(True, None)]
     assert captured == []
@@ -236,7 +236,7 @@ identity = InstallationIdentity(**json.loads(sys.argv[3]))
 relay_identity.tcp_alive = lambda *_a, **_k: False
 fence.quiesce_and_stop_daemon = lambda *_a, **_k: fence.DaemonStopResult(False, 'offline')
 daemon_locks.acquire_exclusive = lambda _path: contextlib.nullcontext()
-fence.capture_held_identity = lambda _config: (identity, None)
+fence.capture_held_identity = lambda _config, **_: (identity, None)
 fence.verify_reopen_state = lambda *_a, **_k: MaintenanceVerification(
     identity, installation_identity_sha256(identity), 'e' * 64, 'f' * 64)
 config = SimpleNamespace(memory_root=home / 'memory', index_path=home / 'index.db')
@@ -381,7 +381,7 @@ def test_entry_stops_daemon_holds_lock_then_captures_frozen_identity(
     monkeypatch.setattr(
         fence_module,
         "capture_held_identity",
-        lambda _config: (events.append("identity") or _identity(), None),
+        lambda _config, **_: (events.append("identity") or _identity(), None),
     )
 
     with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
@@ -426,7 +426,7 @@ def test_entry_never_extends_the_caller_timeout_for_admission(
     monkeypatch.setattr(
         fence_module,
         "capture_held_identity",
-        lambda _config: (_identity(), None),
+        lambda _config, **_: (_identity(), None),
     )
     monkeypatch.setattr(
         fence_module,
@@ -473,7 +473,7 @@ def test_a_failed_admission_lock_at_entry_keeps_its_fault_after_cleanup(
         lambda _intent, *, timeout_sec: DaemonStopResult(False, "not running"),
     )
     monkeypatch.setattr(relay_identity, "tcp_alive", lambda *_a, **_k: False)
-    monkeypatch.setattr(fence_module, "capture_held_identity", lambda _config: (_identity(), None))
+    monkeypatch.setattr(fence_module, "capture_held_identity", lambda _config, **_: (_identity(), None))
 
     def denied(*, exclusive: bool, timeout_sec: float):
         raise fault
@@ -539,7 +539,7 @@ def test_retained_entry_failure_reopens_only_after_acknowledgement(
     serving_daemon.capabilities = {protocol.UPDATE_WINDOW_CAPABILITY: protocol.UPDATE_WINDOW_VERSION}
     serving_daemon.reopened = reopened
 
-    def failed_capture(_config):
+    def failed_capture(_config, **_):
         raise OSError('capture failed before the frozen identity')
 
     monkeypatch.setattr(fence_module, 'capture_held_identity', failed_capture)
@@ -564,8 +564,8 @@ def test_retained_daemon_releases_readers_and_keeps_owed_lock_handoff(
     from daecore.relay_support import protocol
 
     serving_daemon.capabilities = {protocol.UPDATE_WINDOW_CAPABILITY: protocol.UPDATE_WINDOW_VERSION}
-    monkeypatch.setattr(fence_module, 'capture_held_identity', lambda _config: (_identity(), None))
-    monkeypatch.setattr(identity, 'frozen_read_sources', lambda _config: {
+    monkeypatch.setattr(fence_module, 'capture_held_identity', lambda _config, **_: (_identity(), None))
+    monkeypatch.setattr(identity, 'frozen_read_sources', lambda _config, **_: {
         'index_generation': 7, 'config_signature': _identity().config_index_signature})
     response = relay_identity.urlopen
     window_actions = []
@@ -685,7 +685,7 @@ def test_a_daemon_that_exits_on_its_own_during_entry_counts_as_stopped(
 
     serving_daemon.capabilities = {protocol.UPDATE_WINDOW_CAPABILITY: protocol.UPDATE_WINDOW_VERSION}
     _exits_on_its_own(monkeypatch, serving_daemon, exit_point)
-    monkeypatch.setattr(fence_module, 'capture_held_identity', lambda _config: (_identity(), None))
+    monkeypatch.setattr(fence_module, 'capture_held_identity', lambda _config, **_: (_identity(), None))
     update = operation_type != _RESTORE_OPERATION
     with operation_scope(operation_type, initiator=Initiator.INTERNAL if update else Initiator.CLI) as operation:
         handle = enter_offline_maintenance(
@@ -782,7 +782,7 @@ def test_a_failed_recovery_mark_and_log_keep_the_entry_error_and_release_control
         finally:
             events.append("lock-exit")
 
-    def unreadable_identity(_config):
+    def unreadable_identity(_config, **_):
         raise MaintenanceFenceError("installation identity is unreadable")
 
     def refuse_recovery_mark(**kwargs):
@@ -842,7 +842,7 @@ def test_reopen_treats_mid_window_user_disable_as_deliberate_service_posture(
     monkeypatch.setattr(
         fence_module,
         "capture_held_identity",
-        lambda _config: (_identity(), None),
+        lambda _config, **_: (_identity(), None),
     )
     monkeypatch.setattr(
         fence_module,
@@ -902,7 +902,7 @@ def test_verified_reopen_clears_barriers_before_restarting_prior_daemon(
     monkeypatch.setattr(
         fence_module,
         "capture_held_identity",
-        lambda _config: (next(identities), None),
+        lambda _config, **_: (next(identities), None),
     )
     monkeypatch.setattr(
         fence_module,
@@ -955,7 +955,7 @@ def test_recovery_artifacts_finalize_only_after_selected_identity_is_sealed(
     monkeypatch.setattr(
         fence_module,
         "capture_held_identity",
-        lambda _config: (next(identities), None),
+        lambda _config, **_: (next(identities), None),
     )
     monkeypatch.setattr(
         fence_module,
@@ -1002,7 +1002,7 @@ def test_reopen_restart_failure_is_reported_after_safe_barrier_clear(
     monkeypatch.setattr(
         fence_module,
         "capture_held_identity",
-        lambda _config: (_identity(), None),
+        lambda _config, **_: (_identity(), None),
     )
     monkeypatch.setattr(
         fence_module,

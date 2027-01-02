@@ -214,7 +214,6 @@ def _run_fenced_update(config, journal: update_journal.Journal, configuration_sh
     from daecore import term
     from daecore.config import ConfigError
     from daecore.daemon.fence import enter_offline_maintenance
-    from daecore.daemon.maintenance.identity import HeldReads
     from daecore.daemon.maintenance.status import read_maintenance_status
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
@@ -253,12 +252,11 @@ def _run_fenced_update(config, journal: update_journal.Journal, configuration_sh
         fence.restart_on_reopen = False
         next_phase('checkpoint_revalidation' if journal.state.get('preimage_sha256')
                    else 'fence_to_checkpoint_manifest')
-        held_reads = HeldReads()
         with fence:
             try:
                 if configuration_sha256 != fence.manifest.frozen_identity.config_sha256:
                     raise ConfigError('configuration changed during update preparation; retry the update')
-                update_convergence.converge(config, journal, fence, next_phase=next_phase, held_reads=held_reads)
+                update_convergence.converge(config, journal, fence, next_phase=next_phase)
             except Exception as exc:  # noqa: BLE001 - any convergence failure rolls the update back
                 update_progress.show_failure(exc)
                 next_phase('rollback')
@@ -273,7 +271,7 @@ def _run_fenced_update(config, journal: update_journal.Journal, configuration_sh
             update_progress.now('checking that Daecore can open again')
             with measure_update_step('reopen', update_id=journal.id):
                 if journal.forward:
-                    fence.verify_current_and_reopen(evidence=evidence, held_reads=held_reads)
+                    fence.verify_current_and_reopen(evidence=evidence)
                 else:
                     fence.verify_frozen_and_reopen(evidence=evidence)
     return True

@@ -1104,9 +1104,10 @@ def test_the_result_says_when_a_real_search_ran(installation, monkeypatch):
     assert "verified with a real search" in result["detail"]
 
 
-@pytest.mark.parametrize('search', ['passes', 'fails'])
-def test_reopening_reuses_the_search_read_only_when_the_update_goes_forward(installation, monkeypatch, search):
-    """The read taken for the search serves reopening too; an update that is undone reads its restored data itself."""
+@pytest.mark.parametrize(('changed', 'search'), [(False, 'passes'), (True, 'passes'), (False, 'fails'), (True, 'fails')])
+def test_a_pause_reads_the_store_in_full_once_unless_its_data_changed(installation, monkeypatch, changed, search):
+    """The read at the start of the pause serves every later check of the same bytes. An update that is undone reads
+    its restored data itself."""
     from daecore import sqlite_identity
     from daecore.daemon.fence import OfflineMaintenanceFence
     from daecore.daemon.maintenance.identity import capture_held_identity
@@ -1114,36 +1115,43 @@ def test_reopening_reuses_the_search_read_only_when_the_update_goes_forward(inst
     from tests._helpers.memory_state import seed_installed_memory
 
     seed_installed_memory('The ledger uses Postgres.')
-    item, scans, reopened, digests = installation, [], [], sqlite_identity.semantic_database_digests
-    verify = OfflineMaintenanceFence.begin_verification
+    item, scans, seen, digests = installation, [], {}, sqlite_identity.semantic_database_digests
+    verify, store = OfflineMaintenanceFence.begin_verification, item.home / 'projects' / 'default' / 'store.enc'
 
     def counted(conn, views):
         if len(views) == 3:  # A store read asks for three digests at once.
             scans.append(1)
         return digests(conn, views)
 
+    def converge(*_arguments):
+        if changed:
+            seed_installed_memory('The queue uses Redis.')
+        scans.clear()
+        return {}
+
     def prove(config, _journal, held_reads):
         capture_held_identity(config, held=held_reads)
-        assert scans, 'the search is judged against a full read'
+        seen['before the search'] = len(scans)
         if search == 'fails':
             raise update_proof.ProofFailed('the new version refused a recall')
 
     def reopening(fence, **options):
         scans.clear()
         manifest = verify(fence, **options)
-        reopened.append((len(scans), options.get('expected_identity_sha256') is not None))
+        seen['reopening'] = len(scans)
         return manifest
 
     monkeypatch.setattr(OfflineMaintenanceFence, 'begin_verification', reopening)
     monkeypatch.setattr(sqlite_identity, 'semantic_database_digests', counted)
-    monkeypatch.setattr(update_convergence, '_converge_data', lambda *_args: {})  # Building an index needs a model.
+    monkeypatch.setattr(update_convergence, '_converge_data', converge)
     monkeypatch.setattr(update_proof, 'prove', prove)
+    before = store.read_bytes()
     transaction._execute(item.payload, item.directory)
 
     assert runtime.current_target() == (item.candidate if search == 'passes' else item.old)
     assert not read_maintenance_status().active
-    # Full store reads while reopening, and whether they were compared with the state at the pause.
-    assert reopened == ([(0, False)] if search == 'passes' else [(1, True)])
+    assert seen == {'before the search': int(changed), 'reopening': 0 if search == 'passes' else 1}
+    assert search == 'passes' or store.read_bytes() == before
 
 
 def test_candidate_mutation_refuses_before_entering_maintenance(installation, monkeypatch):
@@ -1221,7 +1229,7 @@ def test_an_update_checkpoint_is_given_the_read_its_fence_took(installation, mon
 
     held = StoreRead(installation.home / 'projects' / 'default' / 'store.enc', {})
     capture = fence_module.capture_held_identity
-    monkeypatch.setattr(fence_module, 'capture_held_identity', lambda config: (capture(config)[0], held))
+    monkeypatch.setattr(fence_module, 'capture_held_identity', lambda config, **reads: (capture(config, **reads)[0], held))
     ensure = CanonicalCheckpointEngine.ensure_pre_mutation
     given = []
 

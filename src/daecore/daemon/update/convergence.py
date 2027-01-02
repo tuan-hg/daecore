@@ -270,7 +270,7 @@ def remove_obsolete_workers(journal: update_journal.Journal) -> None:
     worker_cleanup.remove_from_interpreters((journal.candidate, journal.old_runtime))
 
 
-def converge(config, journal: update_journal.Journal, fence, *, next_phase, held_reads) -> None:
+def converge(config, journal: update_journal.Journal, fence, *, next_phase) -> None:
     from daecore.daemon import runtime
     from daecore.daemon.maintenance.records import MaintenancePhase
     from daecore.daemon.update import state as update_state
@@ -298,7 +298,7 @@ def converge(config, journal: update_journal.Journal, fence, *, next_phase, held
     crashpoint("update-projection-converged")
     update_progress.show(update_progress.TEST, 'running a real search')
     with measure_update_step('proof', update_id=journal.id):
-        update_proof.prove(config, journal, held_reads)
+        update_proof.prove(config, journal, fence.held_reads)
     with measure_update_step('activation', update_id=journal.id):
         runtime.publish_relay(journal.candidate)
         if runtime.current_target() != journal.candidate:

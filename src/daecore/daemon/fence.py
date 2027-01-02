@@ -18,6 +18,7 @@ from daecore.daemon.maintenance.identity import (
     HeldReads,
     UnreadableIndexError,
     capture_held_identity,
+    empty_index_log,
 )
 from daecore.daemon.maintenance.intent import (
     MaintenanceIntent,
@@ -90,6 +91,8 @@ class OfflineMaintenanceFence:
     read_window: FrozenReadWindow = field(default_factory=FrozenReadWindow)
     # The store read behind the frozen identity. A fence recovery resumes has none.
     store_read: StoreRead | None = None
+    # Full reads of the stored data, which a later check uses again for a file that kept the same bytes.
+    held_reads: HeldReads = field(default_factory=HeldReads)
 
     def open_read_window(self, host: str, port: int, *, events, result, timeout_sec=30.0) -> dict | None:
         """Offer frozen reads from the retained daemon, closing the window when none open."""
@@ -280,17 +283,13 @@ class OfflineMaintenanceFence:
         *,
         evidence: dict[str, Any],
         finalize: Callable[[], None] | None = None,
-        held_reads: HeldReads | None = None,
     ) -> None:
-        """Bind a domain receipt to the selected live identity and reopen.
-
-        ``held_reads`` are the caller's full reads under this fence, used for files that kept the same bytes.
-        """
+        """Bind a domain receipt to the selected live identity and reopen."""
         self._assert_held()
         self.begin_verification(
             select_captured=True,
             operation_verification_sha256=operation_evidence_sha256(evidence),
-            held_reads=held_reads,
+            held_reads=self.held_reads,
         )
         if finalize is not None:
             finalize()
@@ -625,8 +624,10 @@ class _MaintenanceEntry:
             )
 
     def _seal_frozen_identity(self) -> None:
+        held_reads = HeldReads()
+        empty_index_log(self.config)
         try:
-            identity, store_read = capture_held_identity(self.config)
+            identity, store_read = capture_held_identity(self.config, held=held_reads)
         except UnreadableIndexError as exc:
             # Leaving this entry clears its records, so the repair can run.
             raise SafeMaintenanceEntryError(f"{exc}; {exc.repair}") from exc
@@ -636,6 +637,7 @@ class _MaintenanceEntry:
             _daemon_lock=self.daemon_lock,
             read_window=FrozenReadWindow(self.retained_daemon),
             store_read=store_read,
+            held_reads=held_reads,
         )
         self.handle.prepare_completion(timeout_sec=self._remaining())
         self.manifest = transition_maintenance_manifest(

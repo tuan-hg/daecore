@@ -195,6 +195,58 @@ def test_index_snapshot_binds_pointer_generation_rows_and_watermark(
 
 
 @pytest.mark.usefixtures('generation_publication_authority')
+def test_an_index_with_a_broken_rule_is_attested_by_its_bytes(tmp_path, monkeypatch):
+    """The rows read well, so only the check that runs beside that read can notice it."""
+    from contextlib import closing
+
+    from daecore.storage.index import key as index_key
+
+    monkeypatch.setattr(index_key, 'resolve_index_key', lambda **_kwargs: TEST_KEY)
+    base, path = tmp_path / 'index.db', tmp_path / 'index.db.gen-0001'
+    with closing(connections.open_db(path, encryption_key=TEST_KEY)) as conn:
+        chunk_projection.init_schema(conn, embed_dim=4)
+        conn.commit()
+    commit_generation(base, path, encryption_key=TEST_KEY)
+    config = SimpleNamespace(index_path=base, memory_root=tmp_path / 'memory', registry_signature='c' * 16)
+    assert capture_held_identity(config)[0].index_schema_version == str(schema.SCHEMA_VERSION)
+    with closing(connections.open_db(path, encryption_key=TEST_KEY)) as conn:
+        conn.execute('PRAGMA ignore_check_constraints=ON')
+        conn.execute("INSERT INTO payload_withdrawals VALUES('not a reference')")
+        conn.commit()
+    held = identity_module.HeldReads()
+    assert [capture_held_identity(config, held=held)[0].index_schema_version for _ in range(2)] == ['unreadable'] * 2
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_pages_in_the_log_do_not_keep_a_read_from_being_shared(tmp_path, monkeypatch):
+    """A running service leaves pages in the log, and only a file that holds everything can be recognized again."""
+    from contextlib import closing
+
+    from daecore import sqlite_identity
+    from daecore.storage.index import key as index_key
+
+    monkeypatch.setattr(index_key, 'resolve_index_key', lambda **_kwargs: TEST_KEY)
+    monkeypatch.setattr(index_key, 'key_for_open', lambda **_kwargs: TEST_KEY)
+    base, path = tmp_path / 'index.db', tmp_path / 'index.db.gen-0001'
+    with closing(connections.open_db(path, encryption_key=TEST_KEY)) as conn:
+        chunk_projection.init_schema(conn, embed_dim=4)
+        conn.commit()
+    commit_generation(base, path, encryption_key=TEST_KEY)
+    config = SimpleNamespace(index_path=base, memory_root=tmp_path / 'memory', registry_signature='c' * 16)
+    read, reads = sqlite_identity.semantic_database_digest, []
+    monkeypatch.setattr(sqlite_identity, 'semantic_database_digest', lambda *args, **kwargs: reads.append(1) or read(*args, **kwargs))
+    held = identity_module.HeldReads()
+    with closing(connections.open_db(path, encryption_key=TEST_KEY)) as service:
+        metadata.set_meta(service, 'proof_sample', 'in the log')
+        service.commit()
+        assert Path(str(path) + '-wal').stat().st_size
+        identity_module.empty_index_log(config)
+        first, second = (capture_held_identity(config, held=held)[0] for _ in range(2))
+    assert len(reads) == 1 and first.index_semantic_sha256 == second.index_semantic_sha256
+    identity_module.empty_index_log(SimpleNamespace(index_path=tmp_path / 'no such index.db'))
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
 @pytest.mark.parametrize('change', [
     'none', 'database', 'wal', 'pointer', 'key unavailable', 'hash unavailable', 'changed during hash', 'changed after read',
 ])

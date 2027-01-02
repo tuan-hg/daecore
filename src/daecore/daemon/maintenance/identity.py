@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import os
-from contextlib import ExitStack, closing
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -396,7 +398,8 @@ def _capture_index_identity(index_path: Path, read: _FileRead) -> IndexIdentityS
             schema_version = _read_index_meta(conn, "schema_version")
             identity = read.known(snapshot.path, pointer_sha256=pointer_sha256)
             if identity is None:
-                identity = _read_index_rows(conn, snapshot.generation, pointer_sha256, schema_version)
+                with _checking_integrity(snapshot.path):
+                    identity = _read_index_rows(conn, snapshot.generation, pointer_sha256, schema_version)
     except Exception as exc:
         if generation_token(index_path) == snapshot.token:
             return _raw_index_identity(snapshot, pointer_sha256, exc)
@@ -415,10 +418,30 @@ def _capture_index_identity(index_path: Path, read: _FileRead) -> IndexIdentityS
     return identity
 
 
-def _read_index_rows(conn: Any, generation: int, pointer_sha256: str, schema_version: str | None) -> IndexIdentitySnapshot:
-    from daecore.sqlite_identity import require_database_integrity, semantic_database_digest
+@contextmanager
+def _checking_integrity(path: Path) -> Iterator[None]:
+    """Check the file's structure on a connection of its own while the caller reads its rows.
 
-    require_database_integrity(conn)
+    Each of the two reads the whole file and takes about as long. Maintenance keeps writers out, so both see the
+    same state.
+    """
+    from daecore.sqlite_identity import require_database_integrity
+    from daecore.storage.index.connections import open_db_readonly
+
+    with (closing(open_db_readonly(path, allow_wal=True, metadata_only=True)) as conn,
+          ThreadPoolExecutor(1, thread_name_prefix='daecore-index-check') as worker):
+        checked = worker.submit(require_database_integrity, conn)
+        try:
+            yield
+        except BaseException:
+            conn.interrupt()
+            raise
+        checked.result()
+
+
+def _read_index_rows(conn: Any, generation: int, pointer_sha256: str, schema_version: str | None) -> IndexIdentitySnapshot:
+    from daecore.sqlite_identity import semantic_database_digest
+
     return IndexIdentitySnapshot(
         generation=generation,
         pointer_sha256=pointer_sha256,
@@ -431,6 +454,22 @@ def _read_index_rows(conn: Any, generation: int, pointer_sha256: str, schema_ver
         chunk_count=int(conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]),
         indexed_at_micro=_read_index_meta(conn, "indexed_at_micro"),
     )
+
+
+def empty_index_log(config: Any) -> None:
+    """Move what the index's write log holds into its file, so that a later check can recognize the same bytes.
+
+    A log in use or an index that cannot be opened stays as it is, and every check then reads all rows.
+    """
+    from daecore.storage.index.index_copy import fold_in_log
+    from daecore.storage.index.pointer import resolve_index_path
+
+    index_path = getattr(config, 'index_path', None)
+    if index_path is not None:
+        try:
+            fold_in_log(resolve_index_path(index_path))
+        except Exception:  # noqa: BLE001 - the capture that follows reports what is wrong with the index
+            return
 
 
 def capture_held_identity(config: Any, *, held: HeldReads | None = None) -> tuple[InstallationIdentity, StoreRead | None]:
