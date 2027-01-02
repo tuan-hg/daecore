@@ -13,6 +13,8 @@ from daecore.storage.index.errors import SchemaMismatchError
 from daecore.storage.index.search_atoms import DENSE_BLOCK_ROWS
 from daecore.storage.index.vector_encoding import code_bytes, encoded_vector_size
 
+NO_TEXT_IDENTITY = 'contains vectors without valid text identities'
+
 
 def damaged(detail: str) -> SchemaMismatchError:
     return SchemaMismatchError(f'Index {detail}. Run `daecore refresh --all` to rebuild.')
@@ -179,6 +181,11 @@ def row_block_bytes(dimension: int) -> int:
     return dimension + 4 + 32 + 4
 
 
+def packed_bytes(rows: int, dimension: int) -> int:
+    """What a block with this many rows takes. It keeps a slot for every offset, used or not."""
+    return DENSE_BLOCK_ROWS * 4 + rows * (row_block_bytes(dimension) - 4) + 256
+
+
 def code_row_bytes(dimension: int) -> int:
     return code_bytes(dimension) + 6
 
@@ -213,32 +220,47 @@ def _vector_rows(conn, rows, dimension):
     if not rows:
         return []
     values = payloads(conn).read(row[1] for row in rows)
-    width = _one_width(values) if len(values) == len(rows) else None
+    if len(values) != len(rows):
+        raise damaged('contains malformed vector bytes')
+    require_vector_width(values, dimension)
+    if _one_width([row[2] for row in rows]) != 32:
+        raise damaged(NO_TEXT_IDENTITY)
+    return values
+
+
+def require_vector_width(values, dimension: int) -> None:
+    if not values:
+        return
+    width = _one_width(values)
     if width is None:
         raise damaged('contains malformed vector bytes')
     if width != encoded_vector_size(dimension):
         raise ValueError('query and index vector dimensions differ')
-    if _one_width([row[2] for row in rows]) != 32:
-        raise damaged('contains vectors without valid text identities')
-    return values
 
 
-def load_row_block(conn, block, dimension) -> RowBlock:
-    """Every encoded vector of one dense block, with hashes, ready for gathering."""
+def block_rows(conn, block: int) -> list:
+    """Each vector of one block: its text, its payload's reference and the text's hash."""
     start = block * DENSE_BLOCK_ROWS
-    rows = conn.execute(
+    return conn.execute(
         'SELECT v.rowid, v.embedding_ref, a.text_sha256_bytes FROM vec_chunks v '
         'JOIN search_atoms a INDEXED BY search_atom_hash_lookup ON a.atom_id=v.rowid '
         'WHERE v.rowid>=? AND v.rowid<=? ORDER BY v.rowid', (start, start + DENSE_BLOCK_ROWS - 1),
     ).fetchall()
-    values = _vector_rows(conn, rows, dimension)
-    decoded = np.frombuffer(b''.join(values), dtype=np.dtype([('peak', '<f4'), ('values', 'i1', (dimension,))]))
+
+
+def text_hashes(values) -> np.ndarray:
+    if values and _one_width(values) != 32:
+        raise damaged(NO_TEXT_IDENTITY)
+    return np.array(values, dtype='S32')
+
+
+def pack_block(block: int, offsets: np.ndarray, values: bytes, hashes: np.ndarray, dimension: int) -> RowBlock:
+    """One block's encoded vectors with their texts' hashes, ready for gathering."""
+    decoded = np.frombuffer(values, dtype=np.dtype([('peak', '<f4'), ('values', 'i1', (dimension,))]))
     slots = np.full(DENSE_BLOCK_ROWS, -1, dtype=np.int32)
-    slots[[int(row[0]) - start for row in rows]] = np.arange(len(rows), dtype=np.int32)
-    matrix = np.ascontiguousarray(decoded['values'])
-    peaks = np.ascontiguousarray(decoded['peak'])
-    hashes = np.array([row[2] for row in rows], dtype='S32')
-    return RowBlock(start, *_frozen(slots, matrix, peaks, hashes))
+    slots[offsets] = np.arange(len(offsets), dtype=np.int32)
+    return RowBlock(block * DENSE_BLOCK_ROWS, *_frozen(
+        slots, np.ascontiguousarray(decoded['values']), np.ascontiguousarray(decoded['peak']), hashes))
 
 
 def load_rows(conn, atom_ids, dimension):

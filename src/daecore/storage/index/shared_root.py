@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager
 from itertools import islice
 from pathlib import Path
@@ -13,6 +13,7 @@ from daecore.storage.index import shared_collection
 from daecore.storage.index.errors import SchemaMismatchError
 from daecore.storage.index.shared_layout import (
     ACQUISITIONS,
+    BATCH_ROWS,
     bounded_window,
     path_locator,
     reference_window,
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
 _LINK_TURN_WINDOWS = 256
 _LINK_HOLD_SECONDS = 1.0
 _LINK_YIELD_SECONDS = 0.15
+MOST_PLACES = 2 * BATCH_ROWS
 
 
 class Root:
@@ -207,12 +209,41 @@ class Root:
                 'SELECT p.object_id FROM root_objects r JOIN objects p ON p.digest=r.digest '
                 f'WHERE r.root=? AND r.digest IN ({_marks(keys)})) ORDER BY object_id', (self.identity, *keys),
             ).fetchall()
-        found = dict(rows)
+        found = _sound(rows)
         if set(found) != set(keys):
             raise SchemaMismatchError('Retrieval root references missing shared data; rebuild the search index.')
-        if any(hashlib.sha256(payload).digest() != key for key, payload in found.items()):
-            raise SchemaMismatchError('Shared retrieval payload failed its content identity check.')
         return [found[key] for key in keys]
+
+    def places(self, references: Iterable[bytes]) -> dict[bytes, int]:
+        """Where the payloads lie in the file, for a caller that then reads many of them in that order.
+
+        A missing payload is left out. A place holds only while this root is leased.
+        """
+        self._check()
+        keys = reference_window(references)
+        with self._catalog._lock:
+            return dict(self._catalog._conn.execute(
+                f'SELECT digest,object_id FROM objects WHERE digest IN ({_marks(keys)})', keys))
+
+    def read_places(self, places: Iterable[int]) -> dict[bytes, bytes]:
+        """The payloads at these places by their references, refusing corrupt bytes."""
+        self._check()
+        keys = bounded_window(places)
+        with self._catalog._lock:
+            rows = self._catalog._conn.execute(
+                f'SELECT digest,data FROM objects WHERE object_id IN ({_marks(keys)}) ORDER BY object_id', keys).fetchall()
+        return _sound(rows)
+
+    def read_between(self, first: int, last: int, *, length: int, wanted: Collection[bytes]) -> dict[bytes, bytes]:
+        """The wanted payloads from one place to another, all of one length, so the body of a longer one is never read."""
+        self._check()
+        if last - first > MOST_PLACES:
+            raise ValueError(f'one read covers at most {MOST_PLACES} places')
+        with self._catalog._lock:
+            rows = self._catalog._conn.execute(
+                'SELECT digest,data FROM objects WHERE object_id BETWEEN ? AND ? AND length(data)=?',
+                (first, last, length)).fetchall()
+        return _sound(row for row in rows if row[0] in wanted)
 
     def pending(self) -> list[bytes]:
         """New protective references that may have outlived an interrupted write."""
@@ -268,6 +299,13 @@ def _payload_window(payloads: Iterable[bytes]) -> list[bytes]:
     if any(type(payload) is not bytes for payload in rows):
         raise TypeError('shared retrieval payloads must be bytes')
     return rows
+
+
+def _sound(rows: Iterable[tuple[bytes, bytes]]) -> dict[bytes, bytes]:
+    found = dict(rows)
+    if any(hashlib.sha256(payload).digest() != key for key, payload in found.items()):
+        raise SchemaMismatchError('Shared retrieval payload failed its content identity check.')
+    return found
 
 
 def _marks(values) -> str:

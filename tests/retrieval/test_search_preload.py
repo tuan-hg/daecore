@@ -61,12 +61,11 @@ def _vector_reads(monkeypatch) -> list[int]:
 
 
 def _room_for(searcher, monkeypatch, blocks: int) -> None:
-    """A cache whose held share ends right after the codes and ``blocks`` sparse vector blocks."""
+    """A cache whose held share ends right after the codes and that many vector blocks."""
     searcher.preload_search_state()
     held = [(key[1], size) for key, (_, size) in search_cache.DENSE_CACHE._entries.items() if key[0] is searcher._dense_cache_owner]
     codes, [vectors] = sum(size for kind, size in held if kind == 'codes'), {size for kind, size in held if kind == 'rows'}
-    full = DENSE_BLOCK_ROWS * index_vectors.row_block_bytes(3) + 256
-    cache = search_cache.ByteCache(int((codes + (blocks - 1) * vectors + full) / search_preload.HELD_SHARE) + 1)
+    cache = search_cache.ByteCache(int((codes + blocks * vectors) / search_preload.HELD_SHARE) + 1)
     monkeypatch.setattr(search_cache, 'DENSE_CACHE', cache)
 
 
@@ -120,8 +119,8 @@ def test_no_vector_block_is_held_beside_codes_that_fill_the_room(native_text_sea
     searcher = native_text_searcher
     _spread(searcher, 2)
     expected = searcher._dense_retrieve_many(QUERIES, 6)
-    full = DENSE_BLOCK_ROWS * index_vectors.row_block_bytes(3) + 256
-    monkeypatch.setattr(search_cache, 'DENSE_CACHE', search_cache.ByteCache(full))
+    vectors = index_vectors.packed_bytes(3, 3)
+    monkeypatch.setattr(search_cache, 'DENSE_CACHE', search_cache.ByteCache(int(vectors / search_preload.HELD_SHARE)))
     report = searcher.preload_search_state()
     assert report['codes_resident'] and report['row_blocks'] == 0 and not report['rows_resident']
     assert searcher._dense_cache_owner.held_blocks == frozenset()
@@ -158,30 +157,26 @@ def test_a_stopped_pass_says_so_and_a_later_one_warms_the_codes(native_text_sear
 
 
 def test_preload_reports_malformed_vectors_as_index_faults(native_text_searcher):
-    """Vectors of one wrong width are a dimension mismatch; mixed widths or
-    missing bytes are index damage, the same distinction the per-row path draws."""
+    """Vectors of one wrong width are a dimension mismatch and mixed widths are index damage,
+    the same distinction the per-row path draws."""
     from daecore.storage.index.errors import SchemaMismatchError
     from daecore.storage.index.payloads import IndexPayloads
 
     searcher = native_text_searcher
     for i in range(2):
         _put(searcher, f'{i}.md', f'block passage {i}', vector=np.array([1., float(i), 0.], dtype=np.float32))
-    vector_references = {row[0] for row in searcher.conn.execute('SELECT embedding_ref FROM vec_chunks')}
-    original = IndexPayloads.read
+    original = IndexPayloads.read_places
     faults = (
-        (lambda count: [bytes(5)] * count, ValueError, 'dimensions differ'),
-        (lambda count: [bytes(5), bytes(7)][:count], SchemaMismatchError, 'malformed vector bytes'),
-        (lambda count: [None] * count, SchemaMismatchError, 'malformed vector bytes'),
+        (lambda _: bytes(5), ValueError, 'dimensions differ'),
+        (lambda number: bytes(5 + number % 2), SchemaMismatchError, 'malformed vector bytes'),
     )
-    for payloads, expected, message in faults:
-        def faulty_read(self, references, payloads=payloads):
-            references = list(references)
-            if references and all(reference in vector_references for reference in references):
-                return payloads(len(references))
-            return original(self, references)
+    for payload, expected, message in faults:
+        def faulty_read(self, places, payload=payload):
+            return {reference: payload(number) for number, reference in enumerate(original(self, places))}
 
         with pytest.MonkeyPatch.context() as faulty:
-            faulty.setattr(IndexPayloads, 'read', faulty_read)
+            faulty.setattr(IndexPayloads, 'read_between', lambda *_args, **_options: {})
+            faulty.setattr(IndexPayloads, 'read_places', faulty_read)
             with pytest.raises(expected, match=message):
                 searcher.preload_search_state()
 

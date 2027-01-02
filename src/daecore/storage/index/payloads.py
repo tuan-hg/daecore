@@ -10,7 +10,7 @@ import hashlib
 import os
 import uuid
 from collections import OrderedDict
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from contextlib import ExitStack, contextmanager
 from itertools import islice
 from pathlib import Path
@@ -384,6 +384,19 @@ class IndexPayloads:
             found = dict(zip(missing, self.root.read(missing), strict=True))
             result.extend(self._pending[key] if key in self._pending else found[key] for key in keys)
         return result
+
+    def places(self, references: Iterable[bytes]) -> dict[bytes, int]:
+        """Where at most one batch of published payloads lies in the payload file."""
+        self._check()
+        return self.root.places(references)
+
+    def read_places(self, places: Iterable[int]) -> dict[bytes, bytes]:
+        self._check()
+        return self.root.read_places(places)
+
+    def read_between(self, first: int, last: int, *, length: int, wanted: Collection[bytes]) -> dict[bytes, bytes]:
+        self._check()
+        return self.root.read_between(first, last, length=length, wanted=wanted)
 
     def close(self) -> None:
         if not self._closed:

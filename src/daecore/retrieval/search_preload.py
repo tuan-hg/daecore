@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from daecore.retrieval import index_vectors, search_cache
+from daecore.retrieval.disk_order import PlannedBlock, load_blocks, plan_block
 from daecore.storage import native
-from daecore.storage.index.search_atoms import DENSE_BLOCK_ROWS
 from daecore.storage.index.vector_encoding import code_bytes
 
 # The codes and vectors a pass holds may take this share of the cache. The rest
@@ -100,7 +100,7 @@ class _Pass:
                                    index_vectors.load_code_block(conn, scope, block, width), 'code_blocks')
 
     def _load_vectors(self, stored: int) -> None:
-        held = set()
+        held: set[int] = set()
         for batch in self._batches(range(stored - 1, -1, -1)):
             complete = self._hold_vectors(batch, held)
             # A search may use each batch at once, and what an earlier pass left until this one ends.
@@ -113,15 +113,30 @@ class _Pass:
 
     def _hold_vectors(self, batch, held: set[int]) -> bool:
         """Hold a batch of vector blocks; False once the room is used or the pass must stop."""
-        full_block = DENSE_BLOCK_ROWS * index_vectors.row_block_bytes(self._dimension) + 256
         with self._snapshot() as conn:
-            epochs, _ = index_vectors.code_directory(conn)
-            revisions = index_vectors.row_block_revisions(conn, batch)
-            for block in batch:
-                if self._room < full_block or self._stopped():
-                    return False
-                self._hold(index_vectors.row_block_key(self._owner, block, epochs['vectors'], revisions[block]),
-                           lambda conn=conn, block=block:
-                           index_vectors.load_row_block(conn, block, self._dimension), 'row_blocks')
+            planned, complete = self._plan(conn, batch, held)
+            loaded = load_blocks(conn, planned, self._dimension)
+        search_cache.DENSE_CACHE.store([(plan.key, value, value.nbytes) for plan, value in loaded])
+        self._report['row_blocks'] += len(loaded)
+        held.update(plan.block for plan, _ in loaded)
+        return complete
+
+    def _plan(self, conn, batch, held: set[int]) -> tuple[list[PlannedBlock], bool]:
+        """The blocks to read, as far as there is room, and whether there was room for all. One already present
+        is held as it is."""
+        planned = []
+        epochs, _ = index_vectors.code_directory(conn)
+        revisions = index_vectors.row_block_revisions(conn, batch)
+        for block in batch:
+            key = index_vectors.row_block_key(self._owner, block, epochs['vectors'], revisions[block])
+            present = search_cache.DENSE_CACHE.lookup([key])
+            plan = None if present else plan_block(conn, block, key)
+            size = present[key].nbytes if plan is None else plan.nbytes(self._dimension)
+            if size > self._room or self._stopped():
+                return planned, False
+            self._room -= size
+            if plan is None:
                 held.add(block)
-        return True
+            else:
+                planned.append(plan)
+        return planned, True
