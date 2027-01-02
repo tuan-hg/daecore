@@ -1308,7 +1308,8 @@ def test_a_source_lookup_that_finds_an_unusable_index_refuses_with_its_repair(ha
         harness['remember'](model='claude-test', content='a claim citing a passage',
                             citations=[{'target_id': corp_ref('faulty')}], ctx=None)
     data = caught.value.data
-    assert (data['failure_class'], data['repair'], data['retryable']) == ('index-fault', 'daecore refresh --all', False)
+    assert (data['code'], data['retryable'], data['action_by']) == ('index_fault', False, 'operator')
+    assert '`daecore refresh --all`' in data['action']
 
 
 def test_an_over_budget_response_preserves_note_disclosure_or_refuses(harness, projected_memory_index, monkeypatch):

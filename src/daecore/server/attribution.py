@@ -45,6 +45,11 @@ def extract_agent_attribution(ctx) -> tuple[str, str]:
     return _runtime_name(ctx), _session_identity(ctx)
 
 
+def from_program(ctx) -> bool:
+    """Whether a program sent the request, as its relay marks it, and not an agent app with a person before it."""
+    return (_request_meta(ctx) or {}).get(PROGRAM_META_KEY) is True
+
+
 def is_agent_host(ctx) -> bool:
     """Whether the caller is an agent app that can show its user a suggestion. A name grants no access.
 
@@ -53,9 +58,7 @@ def is_agent_host(ctx) -> bool:
     SDK's default name, ``mcp``; a caller that sends no name is ``unknown``.
     A program names itself too, so the relay marks its requests.
     """
-    if (_request_meta(ctx) or {}).get(PROGRAM_META_KEY) is True:
-        return False
-    return _runtime_name(ctx) not in {_UNKNOWN_RUNTIME, 'mcp'}
+    return not from_program(ctx) and _runtime_name(ctx) not in {_UNKNOWN_RUNTIME, 'mcp'}
 
 
 def memory_producer_id(agent_runtime: str | None) -> str:

@@ -65,6 +65,39 @@ def tool_timeout(params) -> float:
     return float(min(value, TOOL_TIMEOUT_SEC))
 
 
+# What a refusal says beside its text, for every cause the relay can meet: the next step, who takes it, and whether the
+# same call can succeed later. The service gives the same answer for the same cause and adds its own causes in
+# ``server.refusals``.
+RELAY_REFUSALS = {
+    "turned_off": ("The operator runs `daecore enable`.", "operator", False),
+    "maintenance_active": (
+        "Wait until the update or other maintenance has finished, then retry the identical call.", "agent", True),
+    "not_ready": (
+        "Retry the identical call. If Daecore stays unavailable, the operator runs `daecore doctor`.", "agent", True),
+    "not_answered": (
+        "Retry the identical call. Within the hour, a change that was already saved is reported, not made again.",
+        "agent", True),
+    "invalid_request": ("Fix the request as the error says and call again.", "agent", False),
+    "wrong_service": ("The operator stops that program, then runs `daecore restart`.", "operator", False),
+    "not_authenticated": ("Reconnect the Daecore MCP server, which starts a current relay.", "operator", False),
+}
+# How long to wait before the same call when nothing measured says more.
+RETRY_AFTER_MS = 5_000
+# The one change that an identical call makes again instead of reporting the first: this tool with this argument, which
+# acknowledges code references or takes that back. Once it may have been saved, its errors carry the answers below.
+RUNS_AGAIN_TOOL = "annotate_memory"
+RUNS_AGAIN_ARGUMENT = "references"
+LOOK_FIRST = (
+    'Inspect the memory with include ["code_references"] first. This call runs again each time, so a repeat can undo '
+    "what was decided in between.", "agent", False)
+
+
+def refusal_fields(code: str, *, answers=None, **facts) -> dict:
+    """The ``data`` of an error with one of these causes, with ``facts`` beside its ``answers``, the table's by default."""
+    action, by, retryable = answers or RELAY_REFUSALS[code]
+    return {"code": code, "retryable": retryable, "action": action, "action_by": by, **facts}
+
+
 # Optional update-window negotiation, independent of relay framing version.
 # A predecessor advertises this only once it implements the frozen facade and
 # fence handshake. Missing or unknown versions retain ordinary offline update.
@@ -93,11 +126,8 @@ def update_window_refusal(retry_after_sec: int) -> dict:
     return {
         'code': MCP_TOOL_MAINTENANCE_ERROR_CODE,
         'message': f'Daecore is updating; retry in about {retry_after_sec} s',
-        'data': {
-            'maintenance_active': True,
-            'retryable': True,
-            'retry_after_sec': retry_after_sec,
-        },
+        # The relay released with 0.3.18 knows a paused service only by this last field, and can outlive an update.
+        'data': refusal_fields('maintenance_active', retry_after_ms=retry_after_sec * 1000, maintenance_active=True),
     }
 
 
@@ -288,10 +318,9 @@ def unauthenticated_jsonrpc_error(request_id, *, reconnect_required: bool = True
         "error": {
             "code": UNAUTHENTICATED_ERROR_CODE,
             "message": UNAUTHENTICATED_MESSAGE,
-            "data": {
-                "kind": UNAUTHENTICATED_KIND,
-                "reconnect_required": bool(reconnect_required),
-            },
+            "data": refusal_fields(
+                "not_authenticated", kind=UNAUTHENTICATED_KIND, reconnect_required=bool(reconnect_required),
+            ),
         },
     }
 

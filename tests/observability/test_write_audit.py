@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 from mcp.shared.exceptions import MCPError
 
+from daecore.server.refusals import protocol_error
 from daecore.server.tool_codes import MCP_TOOL_OPERATION_REFUSED_ERROR_CODE
 from tests._helpers.replies import run_tool_inline
 
@@ -85,9 +86,7 @@ def test_guarded_write_tool_leaves_one_completed_row(tmp_path, monkeypatch) -> N
     assert 'x' not in json.dumps({k: v for k, v in row.items() if k != 'timestamp'})
 
 
-def test_guarded_write_tool_records_the_error_outcome_and_reraises(
-    tmp_path, monkeypatch,
-) -> None:
+def test_a_crash_is_logged_by_its_class_and_answered_with_a_code(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     from daecore.server import tool_calls
     from daecore.server.tool_calls import runtime
@@ -100,8 +99,9 @@ def test_guarded_write_tool_records_the_error_outcome_and_reraises(
     def correct_memory(target: str, ctx=None) -> str:
         raise ValueError('target is not current')
 
-    with pytest.raises(ValueError):
+    with pytest.raises(MCPError) as answer:
         _through_middleware('correct_memory', lambda: correct_memory('mem_x', ctx=None))
+    assert answer.value.data['code'] == 'internal_error' and 'target is not current' not in str(answer.value)
     rows = _rows(tmp_path)
     assert len(rows) == 1
     assert rows[0]['tool'] == 'correct_memory'
@@ -164,10 +164,7 @@ def test_a_runtime_refusal_records_its_error_code(tmp_path, monkeypatch) -> None
     from daecore.server.tool_calls import runtime
 
     def refuse(name, ctx, fn, **kw):
-        raise MCPError(
-            code=MCP_TOOL_OPERATION_REFUSED_ERROR_CODE,
-            message='operation refused',
-        )
+        raise protocol_error(MCP_TOOL_OPERATION_REFUSED_ERROR_CODE, 'uninstall_pending', 'operation refused')
 
     monkeypatch.setattr(runtime, 'run_mcp_tool', refuse)
 
@@ -178,7 +175,7 @@ def test_a_runtime_refusal_records_its_error_code(tmp_path, monkeypatch) -> None
     with pytest.raises(MCPError):
         _through_middleware('correct_memory', lambda: correct_memory(ctx=None))
     [row] = _rows(tmp_path)
-    assert (row['kind'], row['outcome'], row['code']) == ('write_audit', 'error', 'operation_refused')
+    assert (row['kind'], row['outcome'], row['code']) == ('write_audit', 'error', 'uninstall_pending')
 
 
 def test_read_tools_write_a_read_audit_row(tmp_path, monkeypatch) -> None:

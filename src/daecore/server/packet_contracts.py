@@ -41,6 +41,8 @@ class ToolPacket(TypedDict):
     code: NotRequired[str]
     error: NotRequired[str]
     retryable: NotRequired[bool]
+    # Present, and true, when the change may have been saved although the call failed.
+    unconfirmed: NotRequired[bool]
     # Who acts on a failure: the agent (change the request or retry) or the operator.
     by: NotRequired[Literal['agent', 'operator']]
     action: NotRequired[str]
@@ -89,9 +91,10 @@ def failure_text(exc: BaseException, calendar: Calendar | None = None) -> str:
 
 def envelope(tool: str, *, outcome: str, duration_ms: float, ok: bool = True, code: str | None = None,
              error: str | None = None, action: str | None = None, by: str | None = None,
-             retryable: bool | None = None, field: str | None = None) -> dict[str, Any]:
-    """The part every reply opens with. A failure's ``action``, ``by`` and ``retryable`` are its code's answers in the
-    table of next steps, and a caller states one only where it knows better."""
+             retryable: bool | None = None, unconfirmed: bool | None = None,
+             field: str | None = None) -> dict[str, Any]:
+    """The part every reply opens with. A failure's ``action``, ``by``, ``retryable`` and ``unconfirmed`` are its
+    code's answers in the table of next steps, and a caller states one only where it knows better."""
     packet = {'tool': tool, 'duration_ms': round(float(duration_ms), 1),
               'outcome': outcome, 'ok': bool(ok)}
     if not ok:
@@ -107,6 +110,8 @@ def envelope(tool: str, *, outcome: str, duration_ms: float, ok: bool = True, co
         packet.update(code=code, error=error or 'The operation failed.',
                       retryable=step.retryable if retryable is None else retryable,
                       by=by or step.by, action=action or step.action)
+        if step.unconfirmed if unconfirmed is None else unconfirmed:
+            packet['unconfirmed'] = True
         if field:
             packet['field'] = field
     return packet

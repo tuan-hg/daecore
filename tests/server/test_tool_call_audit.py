@@ -300,5 +300,5 @@ def test_requests_the_sdk_refuses_before_dispatch_leave_one_refused_row(tmp_path
             .splitlines() if line.strip()]
     rows = [row for row in rows if row['kind'] in {'read_audit', 'write_audit'}]
     assert [(row['tool'], row['outcome'], row['code']) for row in rows] == [
-        ('unregistered', 'refused', 'invalid_params')] * 3 + [('health', 'refused', 'invalid_params')]
+        ('unregistered', 'refused', 'invalid_request')] * 3 + [('health', 'refused', 'invalid_request')]
     assert all(validate_event_record('mcp_events', row) == [] for row in rows)

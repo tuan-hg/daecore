@@ -11,6 +11,7 @@ does consult the limiter before it runs a tool body.
 from __future__ import annotations
 
 import pytest
+from mcp.shared.exceptions import MCPError
 
 from daecore.server.lifecycle import get_context
 from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
@@ -100,26 +101,21 @@ class GuardRateLimitEnforcementTests:
         limits.check('recall', None)
         limits.check('remember', None)
 
-        with pytest.raises(rate_limit.MCPError):
+        with pytest.raises(MCPError):
             limits.check('recall', None)
 
     def test_a_denied_call_never_reaches_the_tool_body(self, monkeypatch):
         from daecore.server.rate_limit import RATE_LIMIT_ERROR_CODE
+        from daecore.server.refusals import protocol_error
 
         ran: list[int] = []
 
         def _denier(tool_name, _ctx):
-            from mcp.shared.exceptions import MCPError
-
-            raise MCPError(
-                code=RATE_LIMIT_ERROR_CODE,
-                message='Daecore MCP rate limit exceeded',
-                data={'tool': tool_name},
-            )
+            raise protocol_error(RATE_LIMIT_ERROR_CODE, 'rate_limited', 'Daecore MCP rate limit exceeded', tool=tool_name)
 
         runtime = self._run(monkeypatch, _denier)
 
-        with pytest.raises(runtime.MCPError) as excinfo:
+        with pytest.raises(MCPError) as excinfo:
             runtime.run_mcp_tool('health', None, lambda: ran.append(1))
 
         assert excinfo.value.code == RATE_LIMIT_ERROR_CODE

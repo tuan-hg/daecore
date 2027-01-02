@@ -732,8 +732,8 @@ def test_recent_context_refuses_an_unusable_index_instead_of_reading_around_it(f
     monkeypatch.setattr(serving_context(), 'searcher', unusable)
     with pytest.raises(MCPError) as caught:
         recent_context()
-    assert caught.value.data['failure_class'] == 'index-fault'
-    assert caught.value.data['repair'] == 'daecore refresh --all'
+    assert caught.value.data['code'] == 'index_fault'
+    assert '`daecore refresh --all`' in caught.value.data['action']
     assert caught.value.data['detail'] == 'index layout requires refresh'
 
 

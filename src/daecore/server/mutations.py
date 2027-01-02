@@ -17,6 +17,7 @@ from daecore.memory.canonical.retry_outcomes import (
     MutationInvocation,
     MutationRetryError,
     current_invocation,
+    runs_again,
 )
 from daecore.memory.records.authorship import MemoryAuthor
 from daecore.memory.records.correction_history.contracts import (
@@ -36,6 +37,7 @@ from daecore.server.attribution import (
 )
 from daecore.server.lifecycle import get_context
 from daecore.server.packets import PendingToolResult, envelope, write_outcome
+from daecore.server.refusals import LOOK_FIRST
 from daecore.server.rendering import ReplyView
 from daecore.server.scoping import resolve_request_workspace
 
@@ -109,6 +111,7 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
     from daecore.time_utils import calendar as process_calendar
 
     calendar = process_calendar()
+    invocation = None
     try:
         scope = resolve_request_workspace(cwd=request_cwd(ctx))
         if scope.from_worktree and (field := _relative_citation_field(arguments)):
@@ -130,7 +133,13 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
                   replayed=invocation.replay is not None)
         return audited(result)
     except _FAILURES as exc:
-        return audited(PendingToolResult(_failure_packet(tool_name, exc, calendar)))
+        packet = _failure_packet(tool_name, exc, calendar)
+        if invocation is not None and invocation.finished:
+            # The change is saved, so a reply saying that this attempt applied nothing would be wrong.
+            packet = _outcome_unconfirmed(tool_name, exc, calendar)
+        if packet.get('unconfirmed') and runs_again(tool_name, arguments):
+            packet = _look_first(packet)
+        return audited(PendingToolResult(packet))
 
 
 def _carried_out(function, bound, invocation, notices: list) -> PendingToolResult:
@@ -314,6 +323,13 @@ def _outcome_unconfirmed(tool_name: str, _exc, _calendar) -> dict:
               'reports the earlier commit if there was one and never writes twice.',
         duration_ms=0.0,
     )
+
+
+def _look_first(packet: dict) -> dict:
+    """The same failure of a change that an identical call makes once more, so that it does not call a retry safe."""
+    return envelope(packet['tool'], outcome=packet['outcome'], ok=False, code=packet['code'],
+                    error='The write may or may not have committed.', retryable=LOOK_FIRST.retryable,
+                    action=LOOK_FIRST.action, by=LOOK_FIRST.by, duration_ms=0.0)
 
 
 _FAILURE_REPLIES = (

@@ -91,14 +91,33 @@ milliseconds. A refusal or error has one `error` object:
 | `retryable` | Whether the same call can succeed later, with nothing changed or repaired first |
 | `action` | The next step, written to be carried out as it stands |
 | `action_by` | Who takes it: `agent`, or `operator`, meaning you |
+| `unconfirmed` | `true` when the change may be saved although the call failed. Otherwise the field is missing |
 | `field` | On `invalid_request` only: the argument at fault, such as `targets[1].id` or `query.order` |
 
 The MCP reference lists the usual next step for each
 [refusal code](mcp-tools.md#refusal-codes), and whether a retry can work.
 
+A call can also end before a tool answers it, for example because Daecore is updating, is
+turned off or still loads its models. The answer is then an MCP protocol error instead of a
+reply. Its `message` says what happened, and its `data` has the same fields as the table
+above. If waiting is enough, `data` also has `retry_after_ms`, which says how many
+milliseconds to wait before you make the same call again.
+
+Code can handle every failure in this order:
+
+1. If there is a `retry_after_ms`, the call changed nothing. Wait that long and make the same
+   call again.
+2. If `unconfirmed` is `true`, nobody can say yet whether the change was saved. If `retryable`
+   is `true` as well, make exactly the same call again. Daecore then returns the first result
+   if the change was saved, instead of making it twice. If `retryable` is `false`, repeating
+   the call is not safe, so follow `action`.
+3. For any other error, follow `action`. The same call can succeed without it only if
+   `retryable` is `true`.
+
+If no answer arrives at all, [recover the lost reply](#recover-a-lost-reply-or-continue-a-read).
+
 A change can be saved before the index has it. The reply then reports it as saved, with a
-notice. After an interruption, a reply can say that a recovery must finish first. A timeout
-or a missing reply doesn't mean that nothing was saved.
+notice. After an interruption, a reply can say that a recovery must finish first.
 
 ### Empty, missing and incomplete
 

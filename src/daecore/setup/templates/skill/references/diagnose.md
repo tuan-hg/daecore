@@ -44,12 +44,13 @@ Establish which boundary failed before changing anything:
 
 For a failed Daecore tool result, read its `outcome` and `error` object:
 `refused` means the request must change; `error` means Daecore failed. Follow
-`retryable`, `action` when present and `action_by` (agent or operator). Connection and
-protocol errors can arrive without this object. An overlong recall question
-must be shortened or split. For an uncertain MCP memory write, an identical
-retry within an hour can replay the earlier commit without writing again; keep its arguments,
-workspace and host runtime unchanged. A changed replay reports the current
-state. Do not change the wording merely to force a new save.
+`retryable`, `action` and `action_by` (agent or operator). An error that ends a call
+before a tool answers it, such as during an update, has the same fields in its
+`data`. An overlong recall question must be shortened or split. An error with
+`unconfirmed` means that the change may already be saved. If `retryable` is true,
+an identical retry within an hour can replay the earlier commit without writing
+again; keep its arguments, workspace and host runtime unchanged. A changed replay
+reports the current state. Do not change the wording merely to force a new save.
 
 Follow the specific finding's action within the user's authorized scope.
 Do not loop on a failing repair or restart services without a reason. If

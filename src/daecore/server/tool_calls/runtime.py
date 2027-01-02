@@ -12,16 +12,16 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
-from mcp.shared.exceptions import MCPError
-
 from daecore import exception_text, read_posture
 from daecore.relay_support import protocol
 from daecore.request_deadline import RequestDeadlineExceeded
 from daecore.server.lifecycle import get_context
+from daecore.server.refusals import unconfirmed_error
 from daecore.server.tool_inventory import write_audit_tools
 from daecore.stage_timings import CallTimings, ProcessorUse, bind_timings, stage
 
 from . import audit, content_access, refusals
+from .refusals import Change
 from .worker import RouteCaller, TimedExecution, ToolCaller
 
 _T = TypeVar('_T')
@@ -104,6 +104,7 @@ class _GuardedCall:
                 breach_check=breach_check,
                 content_readiness=content_readiness,
                 finalize=self.finalize,
+                arguments=self.kwargs,
             )
             if self.frozen is not None and isinstance(result, self.pending_type):
                 # The final live proof already ran in the timed worker. Never queue a second,
@@ -156,6 +157,15 @@ class _GuardedCall:
         return result
 
 
+def _possible_change(tool_name: str, arguments: dict) -> Change:
+    """What a call may have done to memory if it ends without an answer."""
+    if tool_name not in write_audit_tools():
+        return Change.NONE
+    from daecore.memory.canonical.retry_outcomes import runs_again
+
+    return Change.MAYBE_AND_RUNS_AGAIN if runs_again(tool_name, arguments) else Change.MAYBE
+
+
 def _completed_outcome(result: Any) -> str:
     try:
         return audit.result_outcome(result)
@@ -187,14 +197,16 @@ def run_mcp_tool[T](
     breach_check: bool = False,
     content_readiness: bool = False,
     finalize: Callable[[T], T] | None = None,
+    arguments: dict | None = None,
 ) -> T:
     """Run ``fn`` under the tool deadline, after the rate limit that covers every public tool.
 
-    ``finalize`` prepares the reply of a body that finished in time, in the same worker and deadline.
+    ``finalize`` prepares the reply of a body that finished in time, in the same worker and deadline. ``arguments``
+    are the call's own, which decide what an error can promise about its change.
     """
     get_context().tool_limits.check(tool_name, ctx)
     # Resolved before any worker runs: a timed-out body may hold the import lock.
-    writes = tool_name in write_audit_tools()
+    change = _possible_change(tool_name, arguments or {})
     call_audit = audit.current_call_audit()
     frozen = read_posture.current()
     if frozen is not None:
@@ -209,7 +221,8 @@ def run_mcp_tool[T](
                           check_wait=serving.check_wait, search=tool_name == 'recall')
     work = _ToolWork(call, fn, finalize, serving, call_audit, breach_check=breach_check,
                      content_readiness=content_readiness)
-    return _settled(call, work.run if frozen is not None else work.admit_and_run, frozen=frozen, writes=writes)
+    return _settled(call, work.run if frozen is not None else work.admit_and_run, frozen=frozen, change=change,
+                    call_audit=call_audit)
 
 
 def _wait_until_ready(content_readiness: bool, timeout_sec: float) -> None:
@@ -286,21 +299,28 @@ class _ToolWork:
             raise refusals.operation_refused(exc) from exc
 
 
-def _settled[T](call: TimedExecution, work: Callable[[], T], *, frozen: Any, writes: bool) -> T:
+def _settled[T](call: TimedExecution, work: Callable[[], T], *, frozen: Any, change: Change, call_audit: Any) -> T:
     """Start the worker and wait for it, turning what it raised into the error its client can act on."""
     try:
         call.start(work, frozen=frozen)
         return call.result()
     except RequestDeadlineExceeded as exc:
+        # A body that still runs may save its change after this answer.
         raise refusals.timed_out(call.caller, exc, search=call.search,
-                                 writes=writes and not call.execution_prevented) from None
-    except MCPError:
-        raise
+                                 change=Change.NONE if call.execution_prevented else change) from None
     except Exception as exc:
         known_error = refusals.content_error(call.caller.name, call.caller.client_id, exc)
-        if known_error is not None:
-            raise known_error from exc
-        raise
+        if known_error is None:
+            raise
+        if call.saving:
+            known_error = unconfirmed_error(known_error, runs_again=change is Change.MAYBE_AND_RUNS_AGAIN)
+        if known_error is exc:
+            raise
+        raise known_error from exc
+    finally:
+        if call_audit is not None:
+            # The reply to a crash, here or later in the request, learns from it what the call may have done.
+            call_audit.saving = call.saving
 
 
 async def run_http_tool[T](path: str, fn: Callable[[], T], *, search: bool = False) -> T:

@@ -34,7 +34,12 @@ def test_refusal_is_one_retryable_maintenance_error_with_the_measured_hint(owner
     assert json.loads(json.dumps(error)) == {
         'code': -32035,
         'message': 'Daecore is updating; retry in about 127 s',
-        'data': {'maintenance_active': True, 'retryable': True, 'retry_after_sec': 127},
+        'data': {
+            'code': 'maintenance_active', 'retryable': True, 'action_by': 'agent', 'retry_after_ms': 127_000,
+            'action': 'Wait until the update or other maintenance has finished, then retry the identical call.',
+            # Not for programs: without it, a relay released with 0.3.18 takes this refusal for a service that is ready.
+            'maintenance_active': True,
+        },
     }
     assert MCPError(**error).error.data == error['data']
 

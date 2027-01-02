@@ -59,6 +59,8 @@ _TOOL_CALL_AUDIT = {
     'filter_keys': LIST,
     # annotate_memory and correct_memory: the operation the call named, or `invalid`.
     'operation': STR,
+    # Present, and true, only when a program sent the call and not an agent app.
+    'program': BOOL,
 }
 
 _MCP_EVENTS = {

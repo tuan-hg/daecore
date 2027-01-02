@@ -716,13 +716,13 @@ def test_the_limit_notice_tells_a_person_to_narrow_the_query(monkeypatch, capsys
 
 
 @pytest.mark.parametrize('json_mode', [False, True])
-@pytest.mark.parametrize('failure', ['deadline_exceeded', 'operation_refused', 'transport_timeout'])
+@pytest.mark.parametrize('failure', ['deadline_exceeded', 'admission_busy', 'transport_timeout'])
 def test_search_deadline_and_capacity_failures_exit_one(monkeypatch, capsys, json_mode, failure):
     from daecore.daemon.retrieval_client import DaemonRetrievalError
 
     message = {
         'deadline_exceeded': 'Retrieval timed out after 30 seconds. Retry once; if it repeats, run `daecore doctor`.',
-        'operation_refused': 'Daecore is busy with other requests; retry shortly.',
+        'admission_busy': 'another Daecore task remained active until the wait ended',
         'transport_timeout': 'Daecore did not answer before the response deadline; the request may still be running.',
     }[failure]
     code = 'deadline_exceeded' if failure == 'transport_timeout' else failure
@@ -941,7 +941,7 @@ def test_an_inspection_failure_names_inspection(monkeypatch, capsys):
 
     def execute(request, **_waits):
         return RetrievalResponse.failure(request, mode=request.mode, error='Daecore is busy; retry shortly.',
-                                         code='operation_refused', retryable=True)
+                                         code='admission_busy', retryable=True)
 
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
     assert cmd_search(_args(query=None, inspect='mem_' + 'z' * 8)) == 1

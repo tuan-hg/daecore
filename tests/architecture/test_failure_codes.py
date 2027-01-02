@@ -1,6 +1,6 @@
-"""Every code a tool's failure can carry has a recorded next step, and every recorded step has a code.
+"""Every code a failed call can carry has a recorded next step, and every recorded step has a code.
 
-A failed reply is built only for a code the next-step table holds, and an
+A failure is built only for a code the next-step table holds, and an
 invalid_request only with the argument it is about, so a code or field missing
 on a path no test reaches would turn that refusal into a crash. This census
 reads the source rather than waiting for such a path to run. It also keeps the
@@ -13,21 +13,25 @@ import ast
 import re
 from collections import defaultdict
 
+from daecore.relay_support.protocol import RELAY_REFUSALS
 from daecore.server.refusals import failure_codes, next_step
 from tests.architecture import _census
 
-# Packages whose failures reach a tool reply. The HTTP retrieval API answers its own clients, never a tool.
-_REACHING = ('server/', 'memory/', 'documents/', 'retrieval/', 'inference/', 'evidence_identity.py')
+# Source whose failures reach a call's answer. The HTTP retrieval API answers its own clients, never a tool.
+_REACHING = ('server/', 'memory/', 'documents/', 'retrieval/', 'inference/', 'evidence_identity.py', '_exclusive_lock.py')
 _OWN_CLIENTS = ('server/http/',)
 # Raised and handled inside one package: undo turns it into correction_has_dependents before any reply.
 _INTERNAL = frozenset({'correction_not_isolated'})
 _CODE = re.compile(r'^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$')
 # Calls that build a failure, or a coded exception, from a code argument.
 _BUILDERS = re.compile(r'(?:Error|Refusal|Refused|Reference|Restart|failed|failure|refused|_error|ended|_refuse|__init__)$')
+# The one place that builds a protocol error, so that none leaves without its code and next step.
+_PROTOCOL_ERRORS = 'server/refusals.py'
 # Where a reply decides for itself whether a retry can work, because its code alone cannot say.
 _KNOWS_BETTER = {
     'server/packet_contracts.py': 'reads the table unless its caller states an answer',
     'server/packets.py': 'repeats the answer of the reply it withdraws',
+    'server/mutations.py': 'an identical call makes an acknowledgment of code references again',
     'server/reads/execution.py': 'model work knows whether its own fault can pass',
     'server/tools/recall.py': 'passes on what the search decided',
     'server/tools/_mutation_replies.py': 'one code covers a check that ran out of time and one that met unreadable memory',
@@ -43,6 +47,9 @@ def _literals(node):
     elif isinstance(node, (ast.Tuple, ast.Set, ast.List)):
         for element in node.elts:
             yield from _literals(element)
+    elif isinstance(node, ast.Dict):
+        for value in node.values:
+            yield from _literals(value)
     elif isinstance(node, ast.Call) and getattr(node.func, 'id', '') in {'frozenset', 'set'} and node.args:
         yield from _literals(node.args[0])
 
@@ -107,7 +114,15 @@ def test_every_code_a_tool_failure_can_carry_has_a_next_step():
 
 
 def test_every_recorded_step_belongs_to_a_code_the_source_raises():
-    assert not failure_codes() - _raised_codes().keys()
+    # The relay's own tests drive every cause that it names.
+    assert not failure_codes() - _raised_codes().keys() - RELAY_REFUSALS.keys()
+
+
+def test_one_place_builds_every_protocol_error():
+    elsewhere = sorted(place for place, node in _reaching_nodes(without=())
+                       if isinstance(node, ast.Call) and _name(node.func) == 'MCPError'
+                       and not place.startswith(_PROTOCOL_ERRORS))
+    assert not elsewhere, f'build these with protocol_error, which adds the code and the next step: {elsewhere}'
 
 
 def _retry_answer(node):

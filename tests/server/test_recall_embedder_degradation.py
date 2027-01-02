@@ -272,7 +272,7 @@ def test_model_staging_in_progress_reraises_instead_of_degrading(
     """Staging is not an outage: the bundle is downloading and will answer.
 
     The tool runtime maps exactly this exception to the structured retryable
-    refusal (retry_after_sec); swallowing it into a silently weaker lexical
+    refusal (retry_after_ms); swallowing it into a silently weaker lexical
     answer here would deny the caller the strictly better 'retry shortly'.
     """
     from daecore.inference.model.registry import ModelStagingInProgress
@@ -287,7 +287,7 @@ def test_model_staging_in_progress_reraises_instead_of_degrading(
 
     with pytest.raises(MCPError) as caught:
         tool('deployment rollback', ctx=None)
-    assert caught.value.data['models_staging'] is True
+    assert caught.value.data['code'] == 'models_downloading'
     assert caught.value.data['retryable'] is True
 
 

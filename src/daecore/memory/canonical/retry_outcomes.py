@@ -26,6 +26,8 @@ from daecore.memory.canonical.retry_outcome_schema import (
 )
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
+from daecore.relay_support.protocol import RUNS_AGAIN_ARGUMENT, RUNS_AGAIN_TOOL
+from daecore.request_deadline import note_saving
 
 _ACTIVE: ContextVar[MutationInvocation | None] = ContextVar('memory_mutation_invocation', default=None)
 _LEASE_STRIPES = 64
@@ -143,14 +145,20 @@ def mutation_transaction(database, records, events, *, expected_revisions=None, 
             yield writer.connection
 
 
+def runs_again(tool: str, arguments) -> bool:
+    """Whether an identical call makes the same change once more instead of returning the first result. Only
+    acknowledging a name, or withdrawing that, does."""
+    return tool == RUNS_AGAIN_TOOL and arguments.get(RUNS_AGAIN_ARGUMENT) is not None
+
+
 def _recognized_arguments(tool, arguments) -> dict:
     """The arguments as the request key holds them."""
     recognized = dict(arguments)
     if tool == 'remember' and recognized.get('readopt') is None:
         # No adoption has one form, so a receipt saved before this argument existed still matches.
         recognized.pop('readopt', None)
-    if tool == 'annotate_memory' and recognized.get('references') is not None:
-        # Acknowledging a name, or withdrawing that, runs on every call, so each call gets a key of its own.
+    if runs_again(tool, recognized):
+        # Each call gets a key of its own.
         recognized['attempt'] = secrets.token_hex(16)
     return recognized
 
@@ -277,6 +285,7 @@ class MutationInvocation:
         accepted = self._active and self._pending_cancellation is None and callable(complete)
         if not accepted:
             raise RuntimeError('cancellation intent requires one active unfinished invocation')
+        note_saving()
         self._pending_cancellation = CancellationRecoveryPending(correction_id, generation)
         self._complete_cancellation = complete
 
@@ -411,6 +420,7 @@ class MutationInvocation:
         named.save(self.connection, self.request_digest)
         if not named.available:
             self.availability = 'unavailable'
+        note_saving()
         self.connection.commit()
         self.finished = True
         self._finish_cancellation()

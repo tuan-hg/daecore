@@ -713,9 +713,8 @@ class ReadinessGateTests:
 
         error = excinfo.value
         assert error.code == MCP_TOOL_WARMING_ERROR_CODE
-        assert error.data['models_missing'] is True
-        assert error.data['retryable'] is False
-        assert error.data['repair'] == MODEL_REPAIR_COMMAND
+        assert (error.data['code'], error.data['retryable']) == ('models_missing', False)
+        assert error.data['action'] == f'The operator runs `{MODEL_REPAIR_COMMAND}`.'
         assert MODEL_REPAIR_COMMAND in error.message
 
     def test_unbegun_readiness_does_not_park_direct_calls(self):
@@ -735,10 +734,9 @@ class ReadinessGateTests:
             tool_calls.check_content_access('recall', content_readiness=True)
 
         error = excinfo.value
-        assert error.data['readiness_failed'] is True
+        assert (error.data['code'], error.data['retryable']) == ('readiness_failed', False)
         assert error.data['failure_class'] == readiness.FAILURE_PROFILE_INVALID
-        assert error.data['retryable'] is False
-        assert error.data['repair'] == PROFILE_STATE_REPAIR
+        assert error.data['action'] == f'The operator runs `{PROFILE_STATE_REPAIR}`.'
 
     def test_the_model_free_posture_serves_without_probing_model_state(
         self, monkeypatch, warm,
@@ -790,7 +788,7 @@ class ReadinessGateTests:
 
         error = excinfo.value
         assert error.code == MCP_TOOL_WARMING_ERROR_CODE
-        assert (error.data['models_warming'], error.data['retryable']) == (True, True)
+        assert (error.data['code'], error.data['retryable']) == ('models_warming', True)
         assert elapsed < 2.0
 
     def test_a_recall_while_a_model_waits_for_memory_is_told_why(self, monkeypatch, warm):
@@ -992,5 +990,5 @@ def test_first_inference_still_pending_refuses_after_bounded_wait(monkeypatch, w
     content_access.wait_content_path_ready(1.0)
     with pytest.raises(MCPError) as caught:
         tool_calls.check_content_access('recall', content_readiness=True)
-    assert caught.value.data['models_warming'] is True
+    assert caught.value.data['code'] == 'models_warming'
     assert caught.value.data['retryable'] is True

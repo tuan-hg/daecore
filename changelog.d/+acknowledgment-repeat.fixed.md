@@ -1,0 +1,1 @@
+Fixed agents being told that they can safely repeat an acknowledgment of code references after a timeout, although that can undo what was decided in between. They are now told to look at the memory first.

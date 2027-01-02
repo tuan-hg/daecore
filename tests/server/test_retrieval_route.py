@@ -503,7 +503,7 @@ def test_http_worker_keeps_the_original_deadline_after_scheduling_and_admission(
     if admission_seconds < 30 and admitted:
         assert status == 500 and payload['code'] == 'test_read' and seen == [1030.0]
     elif admission_seconds < 30:
-        assert status == 503 and seen == [] and payload['code'] == 'operation_refused'
+        assert status == 503 and seen == [] and payload['code'] == 'admission_busy' and payload['retryable'] is True
         assert payload['error'] == 'installation maintenance is still active'
         assert runtime_probe.events == []
     else:

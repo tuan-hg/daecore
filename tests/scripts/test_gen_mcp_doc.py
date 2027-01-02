@@ -46,11 +46,14 @@ def test_reference_preserves_the_registered_inventory_descriptions_and_complete_
 def test_reference_gives_every_refusal_code_its_next_step():
     from daecore.server.refusals import failure_codes, next_step
 
-    rows = [row.strip('| ').split(' | ') for row in _load_generator().render().split('## Refusal codes')[1].splitlines()
-            if row.startswith('| `')]
+    section = _load_generator().render().split('## Refusal codes')[1]
+    rows = [row.strip('| ').split(' | ') for row in section.splitlines() if row.startswith('| `')]
     listed = {code.strip('`'): (action, by, {'yes': True, 'no': False}[retry])
               for codes, action, by, retry in rows for code in codes.split(', ')}
-    assert listed == {code: tuple(next_step(code)) for code in failure_codes()}
+    steps = {code: next_step(code) for code in failure_codes()}
+    assert listed == {code: (step.action, step.by, step.retryable) for code, step in steps.items()}
+    unsure = section.split('always carry `unconfirmed`')[0].splitlines()[-1]
+    assert set(re.findall(r'`([a-z_]+)`', unsure)) == {code for code, step in steps.items() if step.unconfirmed}
 
 
 # What Markdown would act on outside a code span, beyond the dash lists the

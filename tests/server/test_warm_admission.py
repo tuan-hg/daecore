@@ -95,7 +95,7 @@ def test_recall_admission_uses_completed_model_execution_and_health_stays_availa
             else:
                 with pytest.raises(MCPError) as caught:
                     clients.submit(recall).result(1)
-                assert caught.value.data['models_warming'] is True
+                assert caught.value.data['code'] == 'models_warming'
                 assert caught.value.data['retryable'] is True
                 assert caught.value.data['cold_component'] == (
                     'reranker' if blocked_component == 'reranker' else 'recall-path'
@@ -126,9 +126,9 @@ def test_preparation_refusal_after_admission_keeps_its_structured_retry(monkeypa
         runtime.run_mcp_tool('recall', None, body, content_readiness=True)
     error = caught.value
     assert error.code == MCP_TOOL_WARMING_ERROR_CODE
-    assert error.data['models_staging'] is True
+    assert error.data['code'] == 'models_downloading'
     assert error.data['retryable'] is True
-    assert error.data['retry_after_sec'] > 5
+    assert error.data['retry_after_ms'] > protocol.RETRY_AFTER_MS
     assert error.data['detail'] == 'model preparation is busy'
 
 

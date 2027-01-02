@@ -8,31 +8,61 @@ pub fn id_ok(v: &Value) -> bool {
 pub fn result(id: &Value, value: Value) -> Value {
     json!({"jsonrpc":"2.0","id":id,"result":value})
 }
-pub fn error(id: &Value, code: i32, message: &str) -> Value {
-    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
-}
-pub fn retry(id: &Value, enabled: bool) -> Value {
-    if enabled {
-        error(
-            id,
-            -32000,
-            "Daecore did not answer in time, so this call may not have run; retry it.",
-        )
-    } else {
-        error(id, -32000, &format!("{TURNED_OFF_NOTICE}."))
-    }
+/// An error with the fields that every refusal of Daecore carries. `fields` is the contract's text for its cause.
+fn refused(id: &Value, number: i32, message: &str, fields: &str) -> Value {
+    let data: Value = serde_json::from_str(fields).unwrap();
+    json!({"jsonrpc":"2.0","id":id,"error":{"code":number,"message":message,"data":data}})
 }
 
-/// Why a program that opens a connection now cannot have its tools.
-pub fn refusal(id: &Value, launch: &Launch) -> Value {
-    let reason = if !launch.enabled() {
-        TURNED_OFF_NOTICE
-    } else if launch.updating() {
-        "Daecore is updating; connect again when the update has finished"
+/// The answer to a request that went out and got no usable reply. A tool call may have run.
+pub fn not_answered(request: &Value) -> Value {
+    let call = &request["params"];
+    let runs_again =
+        call["name"] == RUNS_AGAIN_TOOL && !call["arguments"][RUNS_AGAIN_ARGUMENT].is_null();
+    let (message, fields) = if runs_again {
+        (
+            "Daecore did not answer in time, so this call may or may not have run; inspect the memory before you repeat it.",
+            NOT_ANSWERED_RUNS_AGAIN,
+        )
     } else {
-        "Daecore did not start; run `daecore doctor` to see why, then connect again"
+        (
+            "Daecore did not answer in time, so this call may not have run; retry it.",
+            NOT_ANSWERED,
+        )
     };
-    error(id, -32000, &format!("{reason}."))
+    let mut answer = refused(&request["id"], -32000, message, fields);
+    if request["method"] == "tools/call" {
+        answer["error"]["data"]["unconfirmed"] = json!(true)
+    }
+    answer
+}
+
+/// Why a request never left. `opening` is a program's first request, which asks for its tools.
+pub fn not_sent(id: &Value, launch: &Launch, opening: bool) -> Value {
+    if !launch.enabled() {
+        return refused(id, -32000, &format!("{TURNED_OFF_NOTICE}."), TURNED_OFF);
+    }
+    let (fields, message) = match (launch.updating(), opening) {
+        (true, true) => (
+            MAINTENANCE_ACTIVE,
+            "Daecore is updating; connect again when the update has finished.",
+        ),
+        (true, false) => (
+            MAINTENANCE_ACTIVE,
+            "Daecore is updating, so this call did not run; retry it when the update has finished.",
+        ),
+        (false, true) => (
+            NOT_READY,
+            "Daecore did not start; run `daecore doctor` to see why, then connect again.",
+        ),
+        (false, false) => (
+            NOT_READY,
+            "Daecore was not ready in time, so this call did not run; retry it.",
+        ),
+    };
+    let mut answer = refused(id, -32000, message, fields);
+    answer["error"]["data"]["retry_after_ms"] = json!(RETRY_AFTER_MS);
+    answer
 }
 
 pub fn episode() -> Option<String> {
@@ -154,13 +184,16 @@ fn unsendable(frame: &Value) -> Option<Value> {
     } else {
         "name"
     };
-    Some(error(
+    let mut answer = refused(
         &frame["id"],
         -32602,
         &format!(
             "request '{key}' value contains characters that cannot be sent as an HTTP header (Mcp-Name); the call cannot succeed as issued"
         ),
-    ))
+        INVALID_REQUEST,
+    );
+    answer["error"]["data"]["field"] = json!(key);
+    Some(answer)
 }
 
 pub fn subscription(id: &Value, honor: bool) -> Value {
@@ -181,12 +214,13 @@ pub fn changed(stream: Option<&Value>) -> Value {
 }
 
 pub fn unsupported(id: &Value, reason: &str) -> Value {
-    error(
+    refused(
         id,
         -32001,
         &format!(
             "The program on Daecore's port is not a Daecore this connection can use (it {reason}); stop it, then run `daecore restart`."
         ),
+        WRONG_SERVICE,
     )
 }
 pub fn correlated(request: &Value, frames: Vec<Value>) -> Vec<Value> {
@@ -206,7 +240,7 @@ pub fn correlated(request: &Value, frames: Vec<Value>) -> Vec<Value> {
         }
     }
     if !answered {
-        replies.push(retry(&request["id"], true))
+        replies.push(not_answered(request))
     }
     replies
 }
@@ -217,7 +251,7 @@ mod tests {
 
     #[test]
     fn a_discovery_ends_with_its_result_or_the_last_error_that_can_be_its_own() {
-        let failed = |id: Value, code: i32| error(&id, code, "");
+        let failed = |id: Value, code: i32| json!({"id": id, "error": {"code": code}});
         let errors = vec![
             failed(json!("probe"), -1),
             failed(Value::Null, -2),

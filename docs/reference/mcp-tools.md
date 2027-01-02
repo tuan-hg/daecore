@@ -2386,18 +2386,23 @@ The words of the memory stay the same. If someone changes `SEND_HOUR`, Daecore f
 
 ## Refusal codes
 
-Every refusal and error carries a code, a message, the next step and who takes it. This table lists the usual next step for each code. A tool can give a more precise one for its own case, so follow the `action` in the reply. The last column is `retryable`: whether the same call can succeed later with nothing changed or repaired first.
+Every refusal and error carries a code, a message, the next step and who takes it, whether a tool answers or the call never reached one. This table lists the usual next step for each code. An answer can give a more precise one for its own case, so follow its `action`. The last column is `retryable`: whether the same call can succeed later with nothing changed or repaired first.
+
+`correction_recovery_pending`, `mutation_in_progress`, `mutation_outcome_unconfirmed` and `publication_unavailable` always carry `unconfirmed`, because the change may already be saved. Other codes, such as `timed_out` and `not_answered`, carry it only when that is so. See [outcome and errors](mcp-results.md#outcome-and-errors) for every field.
 
 | Code | Next step | Who | Retry |
 |---|---|---|---|
 | `activity_changed`, `read_incomplete`, `retrieval_changed` | Retry the identical call shortly. | agent | yes |
-| `activity_unavailable`, `correction_failed`, `correction_isolation_unavailable`, `metadata_unavailable`, `write_not_persisted` | The operator runs `daecore doctor`; then retry the identical call. | operator | no |
+| `activity_unavailable`, `correction_failed`, `correction_isolation_unavailable`, `internal_error`, `metadata_unavailable`, `write_not_persisted` | The operator runs `daecore doctor`; then retry the identical call. | operator | no |
+| `admission_busy` | Retry the identical call in a few seconds, once the other Daecore task has finished. | agent | yes |
 | `ambiguous_id` | Call again with one of the ids the error names. | agent | no |
 | `ambiguous_name` | Call again naming one of the paths the error lists, or narrow the workspaces. | agent | no |
 | `ambiguous_quote`, `quote_not_found` | Quote words that occur exactly once where the error says; only a source_quote, or the quote of a cited memory, may be dropped instead. | agent | no |
 | `annotation_capacity` | Edit or withdraw one of the notes the error lists; if the notes change or extend an owned memory's claim, replace it with one text that states what is true now. | agent | no |
 | `annotation_unknown` | Copy the note's note_id from inspect's notes. | agent | no |
 | `authority_denied` | This changes only at its source document; change it there. | agent | no |
+| `breach_active` | The operator runs `daecore doctor` to review the integrity check. | operator | no |
+| `breach_gate_undecidable`, `inspection_invalid`, `memory_store_integrity`, `operation_refused` | The operator runs `daecore doctor`. | operator | no |
 | `citation_edge_unknown` | Inspect the memory and copy an edge_ id from its citations; one it no longer lists was already removed. | agent | no |
 | `citation_limit` | Split the call, or remove citations first: a memory holds at most 32. | agent | no |
 | `citation_lookup_failed`, `inspection_unavailable`, `links_unavailable` | Retry the call; if it fails again, run health to see what is unavailable. | agent | yes |
@@ -2407,6 +2412,7 @@ Every refusal and error carries a code, a message, the next step and who takes i
 | `code_references_unavailable` | Retry after the next hourly check finishes. | agent | yes |
 | `composition_failed` | Ask a narrower question so the reply fits. | agent | no |
 | `content_publication_changed` | Repeat the read to obtain current evidence. | agent | yes |
+| `control_unsafe` | The operator restores the permissions of the folder the error names. | operator | no |
 | `correction_has_dependents` | Later work relies on this correction; make a new correction instead of undoing it. | agent | no |
 | `correction_history_conflict` | Ask the operator to inspect the correction history with a full health check. | operator | no |
 | `correction_inactive` | Nothing is left to undo; inspect the memory for its current state. | agent | no |
@@ -2417,11 +2423,14 @@ Every refusal and error carries a code, a message, the next step and who takes i
 | `cursor_expired`, `cursor_stale`, `generation_retired`, `invalid_cursor`, `path_changed`, `scope_changed` | Call again without the cursor to start over. | agent | no |
 | `document_too_large` | This document view cannot fit in a reply: inspect one of its passages instead. | agent | no |
 | `empty_request` | Name at least one change: add, remove, edit or renew. | agent | no |
+| `execution_queue_lock_failed`, `lifecycle_lock_failed`, `operation_lock_failed` | The operator repairs access to Daecore's coordination files, then runs `daecore doctor`. | operator | no |
 | `file_checks_unavailable` | Retry after the next file scan completes. | agent | yes |
 | `gpu_allocation_failed`, `gpu_availability_timeout`, `gpu_capacity_unknown`, `gpu_context_failed`, `gpu_cooling`, `gpu_execution_timeout`, `gpu_memory_insufficient`, `gpu_provider_failed`, `gpu_queue_timeout`, `gpu_request_deadline`, `gpu_worker_failed`, `gpu_worker_suspect` | Retry shortly, once model work is free; if it fails again, run health to see what is unavailable. | agent | yes |
 | `group_cardinality` | Group by fewer or narrower dimensions, or add a condition. | agent | no |
+| `home_set_aside` | The operator starts Daecore with its current folder, which the error names. | operator | no |
 | `identical_content` | Change the new text so it differs from the target, or retire the memory instead. | agent | no |
-| `inspection_invalid`, `memory_store_integrity` | The operator runs `daecore doctor`. | operator | no |
+| `index_building` | Retry the identical call in a few seconds; the index keeps building. | agent | yes |
+| `index_fault` | The operator runs `daecore refresh --all`. | operator | no |
 | `invalid_arguments` | Correct the named arguments. | agent | no |
 | `invalid_filter` | Fix the query condition the error names. | agent | no |
 | `invalid_group` | Fix the grouping the error names. | agent | no |
@@ -2430,28 +2439,47 @@ Every refusal and error carries a code, a message, the next step and who takes i
 | `invalid_provenance` | The operator reconnects the agent: its host sent no producer identity. | operator | no |
 | `invalid_request` | Fix the request as the error says and call again. | agent | no |
 | `link_too_large` | Narrow the walk: fewer kinds or a smaller max_depth. | agent | no |
+| `maintenance_active` | Wait until the update or other maintenance has finished, then retry the identical call. | agent | yes |
 | `memory_changed` | Read the memory again, then decide again with its new memory_revision. | agent | no |
 | `memory_recovery_required` | Retry the identical call after recovery; if it fails again, the operator runs `daecore doctor`. | operator | yes |
 | `memory_retired` | Review `retirement`: pass readopt with its retirement_revision and a new reason, or save different wording. | agent | no |
 | `memory_store_busy` | Wait a few seconds, then retry the identical call; if the store stays busy for several minutes, the operator runs `daecore doctor`. | agent | yes |
 | `memory_store_lock_failed` | The operator runs `daecore doctor` and repairs the storage or lock fault; then retry the identical call. | operator | no |
+| `models_downloading` | Retry the identical call in half a minute; the download continues. | agent | yes |
+| `models_missing` | The operator runs `daecore update --models`. | operator | no |
+| `models_warming` | Retry the identical call in a few seconds; the models keep loading. | agent | yes |
 | `mutation_in_progress` | The identical call is still running; wait, then retry it. | agent | yes |
 | `mutation_outcome_unconfirmed` | Retry the identical call within the hour: it replays the result if the change was saved. After the hour, inspect current state first; if the retry fails again, the operator runs `daecore doctor`. | agent | yes |
+| `not_answered` | Retry the identical call. Within the hour, a change that was already saved is reported, not made again. | agent | yes |
+| `not_authenticated` | Reconnect the Daecore MCP server, which starts a current relay. | operator | no |
 | `not_found` | Nothing you can read here has this id. Check it, and the workspaces it came from, against the reply that returned it; if that reply is old, read again for a current id. | agent | no |
 | `not_indexed` | No indexed document or readable file is there: check the path against the workspace's files. To find memories naming a file, browse with the named_file condition. | agent | no |
+| `not_ready` | Retry the identical call. If Daecore stays unavailable, the operator runs `daecore doctor`. | agent | yes |
+| `on_off_unreadable` | The operator repairs access to Daecore's on/off setting; `daecore status` shows it. | operator | no |
 | `pending_correction_collision` | Another correction holds this wording until it finishes: retry shortly, or use different wording. | agent | yes |
-| `publication_unavailable` | Inspect the current memory state before deciding whether to retry. | agent | yes |
+| `publication_unavailable` | Inspect the current memory state before deciding whether to call again. | agent | no |
 | `query_too_long` | Shorten the query. | agent | no |
 | `quote_required` | Add target_quote: the words the claim rests on, copied as the file writes them; if the error says the passage has none, cite its file or a heading instead. To renew a citation saved without one, edit it with a target_quote. | agent | no |
+| `rate_limited` | Wait, then retry the identical call. | agent | yes |
+| `readiness_failed` | The operator runs the command the error names. | operator | no |
 | `readoption_ineligible` | Inspect the memory and its history: save different wording, or correct its current replacement. | agent | no |
 | `replacement_cites_target` | Drop the citation of a memory this correction retires: from this call, or from the existing replacement with update_citations; then correct again. | agent | no |
 | `replacement_exists` | Inspect the memory that already has this exact wording and name it as replacement with its memory_revision, or change the wording. | agent | no |
 | `response_limit` | Narrow the request so its reply fits. | agent | no |
 | `retry_window_closed` | Nothing was written: retry the identical call, which now runs as a new action. | agent | yes |
 | `self_citation` | Cite other evidence: a memory cannot cite itself. | agent | no |
+| `service_stopping` | Retry the identical call in a few seconds; that starts Daecore again if needed. | agent | yes |
 | `settings_invalid` | The operator corrects the setting the error names in `daecore.toml`; then retry the identical call. | operator | no |
 | `source_disconnected` | Its source is disconnected: use other evidence, or ask the operator to reconnect the source. | agent | no |
 | `stale_id` | Nothing current has this id: what it named changed since it was read. Run recall again for a current id. | agent | no |
+| `store_locked` | The operator checks the OS keychain, then runs `daecore doctor`. | operator | no |
 | `target_retired` | Act on the current memory instead; `retirement` names its replacement when one exists. | agent | no |
+| `timed_out` | Retry the identical call once. If timeouts repeat, the operator runs `daecore restart` and checks ~/.daecore/mcp_events.jsonl for mcp_tool_timed_out records. | agent | yes |
+| `turned_off` | The operator runs `daecore enable`. | operator | no |
+| `uninstall_pending` | The operator finishes the removal with `daecore uninstall`; it keeps the memory. | operator | no |
+| `unknown_method` | Use a tool or a resource; Daecore serves no other request. | agent | no |
+| `unknown_tool` | Call one of the tools the error names. If your list is older, reconnect the Daecore MCP server to load the current one. | agent | no |
+| `unsafe_filesystem` | The operator moves Daecore's folder to a fixed local drive with `daecore relocate <folder>`; then retry the identical call. | operator | no |
 | `workspace_registry_unavailable` | The operator restores read access to the workspace registry, or runs `daecore doctor`; then retry the identical call. | operator | no |
 | `write_time_before_state` | The operator checks the system clock: it reads earlier than state already saved. | operator | no |
+| `wrong_service` | The operator stops that program, then runs `daecore restart`. | operator | no |

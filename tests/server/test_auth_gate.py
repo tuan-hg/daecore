@@ -159,7 +159,10 @@ class TestRefusalEnvelope:
         assert headers['content-type'] == 'application/json'
         assert body['jsonrpc'] == '2.0' and body['id'] == 17
         assert body['error']['code'] == protocol.UNAUTHENTICATED_ERROR_CODE
+        # A relay that is already running reads `kind` and `reconnect_required`; a program reads the other fields.
         assert body['error']['data'] == {
+            'code': 'not_authenticated', 'retryable': False, 'action_by': 'operator',
+            'action': 'Reconnect the Daecore MCP server, which starts a current relay.',
             'kind': protocol.UNAUTHENTICATED_KIND, 'reconnect_required': True,
         }
         assert 'reconnect' in body['error']['message'].lower()

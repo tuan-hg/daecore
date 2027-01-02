@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from mcp.shared.exceptions import MCPError
 
+from daecore.relay_support import protocol
 from daecore.server.lifecycle import get_context
 
 from . import refusals
@@ -107,7 +108,7 @@ def _assert_tool_store_unlocked(tool_name: str, *, allow_locked_health: bool = T
     try:
         assert_unlocked()
     except StoreLockedError as exc:
-        raise refusals.store_locked(exc) from exc
+        raise refusals.store_locked(tool_name, exc) from exc
 
 
 def _assert_recall_breach_gate(tool_name: str) -> None:
@@ -270,39 +271,41 @@ def _lock_cause() -> RefusalCause | None:
     refusal = _refusal_of(_assert_tool_store_unlocked, 'health', allow_locked_health=False)
     if refusal is None:
         return None
-    return RefusalCause('store_locked', 'all', lock_snapshot().reason or 'The memory store is locked.',
-                        refusal.data['recovery'].replace('`', ''))
+    return RefusalCause(refusal.data['code'], 'all', lock_snapshot().reason or 'The memory store is locked.',
+                        'check the OS keychain, then run daecore doctor')
 
 
 def _breach_cause() -> RefusalCause | None:
     refusal = _refusal_of(_assert_recall_breach_gate, 'health')
     if refusal is None:
         return None
-    if refusal.data.get('breach_active'):
-        return RefusalCause('breach_active', 'reads', 'An integrity check is refusing reads of memory and documents.',
-                            'daecore doctor')
-    return RefusalCause('breach_gate_undecidable', 'reads',
-                        'The integrity check could not be read, so reads of memory and documents are refused.',
-                        'daecore doctor')
+    code = refusal.data['code']
+    reason = ('An integrity check is refusing reads of memory and documents.' if code == 'breach_active'
+              else 'The integrity check could not be read, so reads of memory and documents are refused.')
+    return RefusalCause(code, 'reads', reason, 'daecore doctor')
 
 
 def _index_cause(coordinator) -> RefusalCause | None:
     refusal = _refusal_of(_assert_no_index_fault, 'health', coordinator)
     if refusal is None:
         return None
-    return RefusalCause('index_fault', 'all', refusal.data.get('detail') or 'The search index cannot be used.',
-                        refusal.data['repair'])
+    from daecore.server.readiness import INDEX_FAULT_REPAIR
+
+    return RefusalCause(refusal.data['code'], 'all', refusal.data.get('detail') or 'The search index cannot be used.',
+                        INDEX_FAULT_REPAIR)
 
 
 def _readiness_cause(coordinator) -> RefusalCause | None:
-    refusal = _failed_readiness_error('recall', coordinator.snapshot()) if coordinator.begun else None
+    snap = coordinator.snapshot() if coordinator.begun else None
+    refusal = _failed_readiness_error('recall', snap) if snap is not None else None
     if refusal is None:
         return None
-    if refusal.data.get('models_missing'):
-        code, reason = 'models_missing', 'Required model files are missing or failed verification.'
-    else:
-        code, reason = 'readiness_failed', f"Daecore did not finish starting ({refusal.data['failure_class']})."
-    return RefusalCause(code, 'search', refusal.data.get('detail') or reason, refusal.data['repair'])
+    code = refusal.data['code']
+    missing = code == 'models_missing'
+    reason = ('Required model files are missing or failed verification.' if missing
+              else f"Daecore did not finish starting ({refusal.data['failure_class']}).")
+    default = protocol.MODEL_REPAIR_COMMAND if missing else refusals.READINESS_REPAIR
+    return RefusalCause(code, 'search', snap.detail or reason, snap.repair or default)
 
 
 __all__ = [

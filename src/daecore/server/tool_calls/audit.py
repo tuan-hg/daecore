@@ -13,24 +13,11 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
-from mcp.shared.jsonrpc_dispatcher import handler_exception_to_error_data
-from mcp_types.jsonrpc import INVALID_PARAMS
+from mcp.shared.exceptions import MCPError
 
 from daecore import exception_text, read_posture
-from daecore.relay_support import protocol
-from daecore.server.attribution import extract_agent_attribution, telemetry_client_id
-from daecore.server.rate_limit import RATE_LIMIT_ERROR_CODE
-from daecore.server.tool_codes import (
-    MCP_TOOL_ACCELERATOR_ERROR_CODE,
-    MCP_TOOL_CONFIG_ERROR_CODE,
-    MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE,
-    MCP_TOOL_LOCK_FAULT_ERROR_CODE,
-    MCP_TOOL_OPERATION_REFUSED_ERROR_CODE,
-    MCP_TOOL_STORE_LOCKED_ERROR_CODE,
-    MCP_TOOL_TIMEOUT_ERROR_CODE,
-    MCP_TOOL_TIMEOUT_HARD_EXIT_CODE,
-    MCP_TOOL_WARMING_ERROR_CODE,
-)
+from daecore.server.attribution import extract_agent_attribution, from_program, telemetry_client_id
+from daecore.server.tool_codes import MCP_TOOL_TIMEOUT_HARD_EXIT_CODE
 from daecore.server.tool_inventory import write_audit_tools
 
 
@@ -41,6 +28,8 @@ class CallAudit:
     tool: str
     arguments: Mapping | None
     ran: bool = False
+    # Whether the body had begun to save its change when it ended.
+    saving: bool = False
     frozen: bool = False
     outcome: str | None = None
     code: str | None = None
@@ -59,22 +48,8 @@ _AUDIT_NAME_CHARS = 64
 _AUDIT_NAMES_MAX = 32
 # The writes whose `operation` argument chooses what a call does, with the operation an omitted one means.
 _OPERATION_DEFAULTS = {'annotate_memory': 'add', 'correct_memory': None}
-# Runtime refusals arrive as MCP errors; the row names them, not their text.
-_MCP_ERROR_NAMES = {
-    RATE_LIMIT_ERROR_CODE: 'rate_limited',
-    MCP_TOOL_TIMEOUT_ERROR_CODE: 'timeout',
-    MCP_TOOL_CONFIG_ERROR_CODE: 'configuration',
-    MCP_TOOL_STORE_LOCKED_ERROR_CODE: 'store_locked',
-    protocol.MCP_TOOL_MAINTENANCE_ERROR_CODE: 'maintenance',
-    MCP_TOOL_OPERATION_REFUSED_ERROR_CODE: 'operation_refused',
-    MCP_TOOL_WARMING_ERROR_CODE: 'warming',
-    MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE: 'invalid_arguments',
-    MCP_TOOL_ACCELERATOR_ERROR_CODE: 'accelerator',
-    MCP_TOOL_LOCK_FAULT_ERROR_CODE: 'lock_fault',
-    INVALID_PARAMS: 'invalid_params',
-}
 # The caller's own malformed request, refused before any tool ran.
-_REFUSAL_CODES = frozenset({MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE, INVALID_PARAMS})
+_REFUSAL_CODES = frozenset({'invalid_arguments', 'invalid_request'})
 
 
 @contextmanager
@@ -97,7 +72,7 @@ def _audit_names(names: Iterable[Any]) -> list[str]:
     return sorted(str(name)[:_AUDIT_NAME_CHARS] for name in names)[:_AUDIT_NAMES_MAX]
 
 
-def _reply_text(result: Any) -> str | None:
+def reply_text(result: Any) -> str | None:
     """The reply's text body. Middleware receives the SDK's wire dict; a
     caller below the SDK hands over the result model itself."""
     if isinstance(result, Mapping):
@@ -112,32 +87,16 @@ def _reply_text(result: Any) -> str | None:
     return None
 
 
-def _is_error_reply(result: Any) -> bool:
-    if isinstance(result, Mapping):
-        return result.get('isError') is True
-    return getattr(result, 'is_error', False) is True
-
-
-def _call_outcome(audit: CallAudit, result: Any, failure: BaseException | None, *,
-                  registered: bool) -> tuple[str, str | None]:
+def _call_outcome(audit: CallAudit, failure: BaseException | None) -> tuple[str, str | None]:
     """How a call ended, as an outcome and an optional content-free code."""
+    if isinstance(failure, MCPError) and failure.data['code'] != 'internal_error':
+        code = failure.data['code']
+        return 'refused' if code in _REFUSAL_CODES else 'error', code
     if failure is not None:
-        # The SDK's own mapping names the wire error: an MCP error carries its
-        # code, and its request validation answers invalid parameters.
-        error = handler_exception_to_error_data(failure)
-        if error is not None:
-            return ('refused' if error.code in _REFUSAL_CODES else 'error',
-                    _MCP_ERROR_NAMES.get(error.code, str(error.code)))
+        # A crash is recorded by its class, which the answer does not show.
+        failure = failure.__cause__ or failure
         return 'error', exception_text.type_name(failure)
-    if audit.outcome is not None:
-        return audit.outcome, audit.code
-    if _is_error_reply(result):
-        if audit.ran:
-            return 'error', 'unrecognized_result'
-        # The SDK answered before any tool body ran: the tool name is not
-        # registered, or a server never hardened left value checks to the SDK.
-        return 'refused', 'invalid_arguments' if registered else 'unknown_tool'
-    return 'completed', None
+    return ('completed', None) if audit.outcome is None else (audit.outcome, audit.code)
 
 
 def emit_call_audit(audit: CallAudit, ctx: Any | None, *, result: Any, failure: BaseException | None,
@@ -153,15 +112,19 @@ def emit_call_audit(audit: CallAudit, ctx: Any | None, *, result: Any, failure: 
         tool = audit.tool if registered else 'unregistered'
         # Middleware receives the low-level SDK context. Preserve its metadata
         # through the same Context interface the tool-body attribution uses.
-        runtime, session = extract_agent_attribution(Context(request_context=ctx) if ctx is not None else None)
-        outcome, code = _call_outcome(audit, result, failure, registered=registered)
+        context = Context(request_context=ctx) if ctx is not None else None
+        runtime, session = extract_agent_attribution(context)
+        outcome, code = _call_outcome(audit, failure)
         row: dict[str, Any] = {
             'tool': tool, 'requester': runtime or 'unknown', 'client_id': telemetry_client_id(runtime, session),
             'outcome': outcome, 'duration_ms': round(duration_ms, 1),
         }
         if code is not None:
             row['code'] = str(code)[:_AUDIT_NAME_CHARS]
-        reply = _reply_text(result)
+        if from_program(context):
+            # A reading of speed for agents can leave programs out.
+            row['program'] = True
+        reply = reply_text(result)
         if reply is not None:
             row['response_bytes'] = len(reply.encode('utf-8'))
         if registered and audit.arguments is not None:
@@ -338,5 +301,6 @@ __all__ = [
     'emit_timeout',
     'emit_timeout_hard_exit',
     'record_call',
+    'reply_text',
     'result_outcome',
 ]

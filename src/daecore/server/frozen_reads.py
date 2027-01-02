@@ -16,8 +16,6 @@ from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from pathlib import Path
 
-from mcp.shared.exceptions import MCPError
-
 from daecore import read_posture
 from daecore._exclusive_lock import LockFault
 from daecore.enablement import sentinel_state
@@ -28,6 +26,7 @@ from daecore.memory.forget import unresolved_forget_requests
 from daecore.operations.frozen_read import FrozenReadRefused
 from daecore.request_deadline import bind_deadline, current_deadline
 from daecore.server.reads.pagination import access_binding
+from daecore.server.refusals import frozen_read_error
 from daecore.server.scoping import load_registry_or_none
 from daecore.server.tool_calls import check_frozen_content_access, current_call_audit
 from daecore.server.tools import browse, health, inspect, recall
@@ -293,7 +292,7 @@ class FrozenReads:
             with read_posture.bind(self):
                 return handler(**arguments)
         except FrozenReadRefused as exc:
-            raise MCPError(**exc.error) from exc
+            raise frozen_read_error(exc) from exc
 
     def _watch_forget(self):
         while not self._forget_stop.is_set():

@@ -34,6 +34,8 @@ class RequestDeadline:
         self.check_wait = check_wait
         # Set by a body that produced its reply (``note_answered``); the caller waiting on it decides whether in time.
         self.answered = False
+        # Set when a change starts to be saved (``note_saving``): no later failure can say that nothing changed.
+        self.saving = False
 
     def remaining(self) -> float:
         return max(0.0, self.deadline - time.perf_counter())
@@ -156,6 +158,13 @@ def note_answered() -> None:
     deadline = _CURRENT.get()
     if deadline is not None:
         deadline.answered = True
+
+
+def note_saving() -> None:
+    """Tell the bound request that its change starts to be saved, so a failure from here on leaves it unconfirmed."""
+    deadline = _CURRENT.get()
+    if deadline is not None:
+        deadline.saving = True
 
 
 def wait_allowance() -> float | None:

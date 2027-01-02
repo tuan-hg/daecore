@@ -33,8 +33,8 @@ def _assert_every_content_call_refused():
         with pytest.raises(MCPError) as caught:
             tool_calls.check_content_access(tool, content_readiness=needs_query)
         data = caught.value.data
-        assert (data['failure_class'], data['repair'], data['retryable']) == (
-            'index-fault', 'daecore refresh --all', False,
+        assert (data['code'], data['retryable'], data['action']) == (
+            'index_fault', False, 'The operator runs `daecore refresh --all`.',
         )
 
 
@@ -141,7 +141,7 @@ def test_damage_a_read_finds_in_the_served_generation_makes_daecore_unavailable(
         try:
             # Damage a reader of no served generation finds refuses only its own call.
             refusal = tool_calls.content_error('recall', 'test-client', found_by(other))
-            assert refusal.data['failure_class'] == 'index-fault'
+            assert refusal.data['code'] == 'index_fault'
             tool_calls.check_content_access('remember')
         finally:
             other.close()

@@ -33,16 +33,20 @@ def refusal_table() -> list[str]:
 
     codes: dict = {}
     for code in sorted(failure_codes()):
-        codes.setdefault(next_step(code), []).append(f'`{code}`')
+        codes.setdefault(next_step(code)[:3], []).append(f'`{code}`')
+    unsure = [f'`{code}`' for code in sorted(failure_codes()) if next_step(code).unconfirmed]
     return [
         '## Refusal codes', '',
-        'Every refusal and error carries a code, a message, the next step and who takes it. '
-        'This table lists the usual next step for each code. A tool can give a more precise one for its own case, '
-        'so follow the `action` in the reply. The last column is `retryable`: whether the same call can succeed later '
-        'with nothing changed or repaired first.', '',
+        'Every refusal and error carries a code, a message, the next step and who takes it, whether a tool answers or '
+        'the call never reached one. This table lists the usual next step for each code. An answer can give a more '
+        'precise one for its own case, so follow its `action`. The last column is `retryable`: whether the same call '
+        'can succeed later with nothing changed or repaired first.', '',
+        f'{", ".join(unsure[:-1])} and {unsure[-1]} always carry `unconfirmed`, because the change may already be '
+        'saved. Other codes, such as `timed_out` and `not_answered`, carry it only when that is so. See '
+        '[outcome and errors](mcp-results.md#outcome-and-errors) for every field.', '',
         '| Code | Next step | Who | Retry |', '|---|---|---|---|',
-        *(f'| {", ".join(named)} | {step.action} | {step.by} | {"yes" if step.retryable else "no"} |'
-          for step, named in codes.items()), '',
+        *(f'| {", ".join(named)} | {action} | {by} | {"yes" if retryable else "no"} |'
+          for (action, by, retryable), named in codes.items()), '',
     ]
 
 

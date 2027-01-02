@@ -40,7 +40,7 @@ _VIEW_REQUIREMENTS = {MemoryInspectionView: {(): ('memory_revision', 'current', 
 # The id's lane distinguishes otherwise overlapping inspection shapes.
 # Tokens and reference suffixes remain opaque to this result schema.
 _ID_PATTERNS = {MemoryInspectionView: '^(mem|imp)_', PassageInspectionView: '^corp_', DocumentPageView: '^doc_'}
-_FAILURE_FIELDS = ('code', 'error', 'retryable', 'by', 'action', 'field')
+_FAILURE_FIELDS = ('code', 'error', 'retryable', 'unconfirmed', 'by', 'action', 'field')
 _DEFINITIONS = '#/$defs/'
 
 
@@ -194,7 +194,7 @@ def _failure(packet_type):
     schema = result_schema(packet_type)
     fields = schema['properties']
     error = {'type': 'object', 'additionalProperties': False,
-             'properties': {key: fields[key] for key in ('code', 'field', 'retryable', 'action', 'by')},
+             'properties': {key: fields[key] for key in ('code', 'field', 'retryable', 'action', 'by', 'unconfirmed')},
              'required': ['code', 'message', 'retryable', 'action', 'by']}
     error['properties']['message'] = fields['error']
     schema['properties'] = {

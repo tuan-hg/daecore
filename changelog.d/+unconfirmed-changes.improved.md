@@ -1,0 +1,1 @@
+Improved errors after which a change may already be saved, for example because Daecore stopped in the middle of a call. They now say so in the field `unconfirmed`, and `retryable` says whether making the same call again is safe.

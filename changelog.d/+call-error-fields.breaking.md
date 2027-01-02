@@ -1,0 +1,1 @@
+Changed the details of errors that end a call before a tool answers it, such as during an update. If your code reads flags such as `models_warming` or `store_locked`, read `code` instead, and `retry_after_ms` instead of `retry_after_sec`.

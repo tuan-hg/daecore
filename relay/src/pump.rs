@@ -75,13 +75,16 @@ impl Request {
 /// A request that went out and got no usable answer.
 struct Undelivered {
     peer: Peer,
-    may_have_run: bool,
+    /// The service may have taken it. Otherwise a typed refusal proves that it did not.
+    lost: bool,
 }
 impl Undelivered {
     /// The answer to a call that may have run. It holds whatever the service has
     /// become since, because the host would take any other for a call that never left.
-    fn answer(&self, id: &Value) -> Option<Vec<Value>> {
-        self.may_have_run.then(|| vec![retry(id, true)])
+    fn answer(&self, req: &Request) -> Option<Vec<Value>> {
+        // A read-shaped tool can record an event too. Never infer that an
+        // operation was harmless from its name or a missing HTTP answer.
+        (self.lost && req.tool().is_some()).then(|| vec![not_answered(&req.frame)])
     }
 }
 #[derive(Default)]
@@ -220,8 +223,9 @@ impl Pump {
             return Err(Fault::Before);
         }
         let found = discovered(frames, &id).ok_or(Fault::Before)?;
-        // A service that an update has paused refuses every request alike, naming none.
-        if found["error"]["data"]["maintenance_active"] == true {
+        // A service that an update has paused refuses every request alike, naming none. The number
+        // says so, because the service can be older than this relay.
+        if found["error"]["code"] == MCP_TOOL_MAINTENANCE_ERROR_CODE {
             return Err(Fault::Before);
         }
         if connection.observe(&peer, &found) {
@@ -232,19 +236,20 @@ impl Pump {
         Ok((peer, found))
     }
 
-    fn unavailable(&self, req: &Request) -> Vec<Value> {
+    /// The answer when no service gave one. `lost` says that the request went out all the same.
+    fn unavailable(&self, req: &Request, lost: bool) -> Vec<Value> {
         let f = &req.frame;
         let id = &f["id"];
-        let enabled = self.launch.enabled();
         let answer = match f["method"].as_str() {
-            _ if self.only_chance(req) => refusal(id, &self.launch),
+            _ if self.only_chance(req) => not_sent(id, &self.launch, true),
             Some("initialize") if !self.launch.explicit => {
                 let reply = initialize(f, &json!({"instructions":UNAVAILABLE_INSTRUCTIONS}));
                 self.host.lock().unwrap().waiting = true;
                 reply
             }
             Some("ping") => result(id, json!({})),
-            _ => retry(id, enabled),
+            _ if lost && self.launch.enabled() => not_answered(f),
+            _ => not_sent(id, &self.launch, false),
         };
         vec![answer]
     }
@@ -253,12 +258,14 @@ impl Pump {
         if req.method() == "tools/list" && self.host.lock().unwrap().waiting {
             return vec![result(&req.frame["id"], json!({"tools":[]}))];
         }
-        if self.launch.enabled()
-            && let Some(answers) = self.ask(req)
-        {
-            return answers;
+        let mut lost = false;
+        if self.launch.enabled() {
+            match self.ask(req) {
+                Ok(answers) => return answers,
+                Err(went_out) => lost = went_out,
+            }
         }
-        self.unavailable(req)
+        self.unavailable(req, lost)
     }
 
     /// A program opens its connection to the installation once, so this request is its only chance to get the tools.
@@ -267,13 +274,13 @@ impl Pump {
     }
 
     /// Ask the service, and once more after a failure that another attempt can mend. A program's first request
-    /// also keeps asking while an update runs.
-    fn ask(&self, req: &Request) -> Option<Vec<Value>> {
+    /// also keeps asking while an update runs. An error says whether the request went out.
+    fn ask(&self, req: &Request) -> Result<Vec<Value>, bool> {
         let patience = self.launch.patience(req.deadline);
         let (mut sent, mut repeated) = (None, false);
         while !req.over() {
             let fault = match self.attempt(req, &mut sent) {
-                Ok(answers) => return Some(answers),
+                Ok(answers) => return Ok(answers),
                 Err(fault) => fault,
             };
             self.note_outage(req);
@@ -293,7 +300,8 @@ impl Pump {
             }
             repeated = true;
         }
-        sent?.answer(&req.frame["id"])
+        let Some(sent) = sent else { return Err(false) };
+        sent.answer(req).ok_or(sent.lost)
     }
 
     /// Try once to answer. `sent` carries a failed delivery into the next attempt.
@@ -304,7 +312,7 @@ impl Pump {
             .console
             .then(|| self.continuity.lock().unwrap().sequence);
         let attached = self.attach(req, sent.as_ref().map(|sent| &sent.peer));
-        if let Some(answers) = sent.as_ref().and_then(|sent| sent.answer(id)) {
+        if let Some(answers) = sent.as_ref().and_then(|sent| sent.answer(req)) {
             return Ok(answers);
         }
         let (peer, discovery) = match attached {
@@ -323,11 +331,8 @@ impl Pump {
             return Ok(vec![]);
         }
         let frames = self.deliver(req, &peer).inspect_err(|fault| {
-            // A read-shaped tool can record an event too. Never infer that an
-            // operation was harmless from its name or a missing HTTP answer.
-            let may_have_run =
-                req.tool().is_some() && !matches!(fault, Fault::Before | Fault::Drain);
-            *sent = Some(Undelivered { peer, may_have_run });
+            let lost = !matches!(fault, Fault::Before | Fault::Drain);
+            *sent = Some(Undelivered { peer, lost });
         })?;
         self.note_delivery(req, sequence, &frames);
         Ok(correlated(&req.frame, frames))
@@ -429,8 +434,9 @@ impl Pump {
         while host.active >= capacity {
             let Some(wait) = deadline.checked_duration_since(Instant::now()) else {
                 drop(host);
+                let answer = not_sent(&id, &self.launch, false);
                 let _writer = self.output.lock().unwrap();
-                emit(&retry(&id, self.launch.enabled()));
+                emit(&answer);
                 return;
             };
             host = self.space.wait_timeout(host, wait).unwrap().0;
@@ -459,7 +465,7 @@ impl Pump {
                 .spawn(move || pump.finish(&job, pump.handle(&job)))
                 .is_err()
             {
-                self.finish(&req, vec![retry(&id, self.launch.enabled())]);
+                self.finish(&req, vec![not_sent(&id, &self.launch, false)]);
             }
         }
     }
@@ -510,6 +516,19 @@ mod tests {
             vec![result(&json!(1), json!({}))]
         );
         assert!(began.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_call_whose_time_a_slow_start_uses_up_never_left() {
+        let launch = Arc::new(stopped_service());
+        let pump = Pump::new(launch.clone()).unwrap();
+        let _held = starting(&launch);
+        let mut call = request("tools/call");
+        call.deadline = Instant::now() + Duration::from_millis(300);
+        let data = pump.handle(&call).remove(0)["error"]["data"].clone();
+        assert_eq!(data["code"], "not_ready");
+        assert_eq!(data["retry_after_ms"], json!(RETRY_AFTER_MS));
+        assert!(data["unconfirmed"].is_null());
     }
 
     /// Open a connection beside a start that fails after `patience`: whether the answer waited for it, and the answer.

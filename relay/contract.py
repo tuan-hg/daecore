@@ -50,9 +50,14 @@ for key in (
     'TURNED_OFF_NOTICE', 'UPDATE_LOCK_NAME', 'SET_ASIDE_MARKER_NAME', 'UPDATE_WINDOW_CAPABILITY',
     '_SUBSCRIPTION_META_KEY', '_MCP_PROTOCOL_VERSION', '_DAEMON_MCP_PROTOCOL_VERSION',
     '_UNAVAILABLE_INSTRUCTIONS', '_DISCOVER_ID_PREFIX', '_ANSWER_LABEL', '_CLIENT_TICKET_LABEL',
+    'RUNS_AGAIN_TOOL', 'RUNS_AGAIN_ARGUMENT',
 ):
     value = relay[key]
     strings[key.lstrip('_')] = value.decode('ascii') if isinstance(value, bytes) else value
+# The fields of each refusal the relay gives itself, as the JSON text of its error's `data`.
+for code in ('turned_off', 'maintenance_active', 'not_ready', 'not_answered', 'invalid_request', 'wrong_service'):
+    strings[code.upper()] = json.dumps(relay['refusal_fields'](code))
+strings['NOT_ANSWERED_RUNS_AGAIN'] = json.dumps(relay['refusal_fields']('not_answered', answers=relay['LOOK_FIRST']))
 with Path(sys.argv[1]).open('w', encoding='utf-8', newline='\n') as output:
     print(f'pub const LAUNCHER_SIZE: u64 = {len(source)};', file=output)
     for key, value in strings.items():
@@ -66,8 +71,9 @@ with Path(sys.argv[1]).open('w', encoding='utf-8', newline='\n') as output:
     for key in (
         'RELAY_PROTOCOL_VERSION', 'PIDFILE_SCHEMA', 'MAX_INFLIGHT_REQUESTS', 'UPDATE_WINDOW_VERSION',
         'TOOL_TIMEOUT_SEC', 'TOOL_RESPONSE_TIMEOUT_SEC', '_ATTACH_CONTROL_TIMEOUT_SEC',
-        '_ATTACH_RELEASE_TIMEOUT_SEC', '_ATTACH_SPAWN_ATTEMPT_LIMIT', '_HANDSHAKE_START_WAIT_SEC',
+        '_ATTACH_RELEASE_TIMEOUT_SEC', '_ATTACH_SPAWN_ATTEMPT_LIMIT', '_HANDSHAKE_START_WAIT_SEC', 'RETRY_AFTER_MS',
     ):
         value = relay[key]
         assert int(value) == value
         print(f'pub const {key.lstrip("_")}: u64 = {int(value)};', file=output)
+    print(f'pub const MCP_TOOL_MAINTENANCE_ERROR_CODE: i32 = {relay["MCP_TOOL_MAINTENANCE_ERROR_CODE"]};', file=output)

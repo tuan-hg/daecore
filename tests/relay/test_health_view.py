@@ -74,6 +74,8 @@ class TestRefusalEnvelope:
         assert frame["jsonrpc"] == "2.0" and frame["id"] == 17
         assert frame["error"]["code"] == relay.UNAUTHENTICATED_ERROR_CODE
         assert frame["error"]["data"] == {
+            "code": "not_authenticated", "retryable": False, "action_by": "operator",
+            "action": "Reconnect the Daecore MCP server, which starts a current relay.",
             "kind": relay.UNAUTHENTICATED_KIND, "reconnect_required": True,
         }
         assert "reconnect" in frame["error"]["message"].lower()

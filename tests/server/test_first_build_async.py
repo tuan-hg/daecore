@@ -100,7 +100,8 @@ def test_initial_readiness_waits_for_publication_and_tools_report_building(monke
             assert serving.readiness.snapshot().phase == readiness.PHASE_WARMING
             with pytest.raises(MCPError) as caught:
                 tool_calls.check_content_access('recall', content_readiness=True)
-            assert caught.value.data == {'index_building': True, 'retryable': True, 'retry_after_sec': 5}
+            answers = {name: caught.value.data[name] for name in ('code', 'retryable', 'action_by', 'retry_after_ms')}
+            assert answers == {'code': 'index_building', 'retryable': True, 'action_by': 'agent', 'retry_after_ms': 5_000}
             assert not base.exists()
         finally:
             release.set()

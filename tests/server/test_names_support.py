@@ -573,6 +573,25 @@ def test_acknowledged_names_leave_every_view_until_withdrawn(served):
     assert rendered(tools['health'](include=['code_references']))['code_references']['review'][0]['missing'] == 1
 
 
+def test_an_acknowledgment_is_saved_by_the_commit_that_marks_its_call(served, monkeypatch):
+    """An error before that mark says that nothing changed, and every later one that it may have."""
+    from daecore.memory.canonical import retry_outcomes
+    from daecore.storage.database import open_encrypted_db
+
+    tools, _, store = served
+    record = remember(served, 'The installer uses `OldInstaller.py`.')
+    flag(served)
+
+    def reviews():
+        with closing(open_encrypted_db(store.database.store_path, store.database._key)) as conn:
+            return conn.execute('SELECT COUNT(*) FROM name_reviews').fetchone()[0]
+
+    marked = []
+    monkeypatch.setattr(retry_outcomes, 'note_saving', lambda: marked.append(reviews()))
+    assert _acknowledge(tools, record, store, ['OldInstaller.py'])['outcome'] == 'acknowledged'
+    assert (marked, reviews()) == ([0], 1)
+
+
 def test_an_acknowledgment_covers_only_names_flagged_now_and_only_their_sighting(served):
     from daecore.memory.code_references.results import NameReview
     from daecore.memory.code_references.targets import assertion_basis, current_targets

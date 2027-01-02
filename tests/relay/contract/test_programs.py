@@ -26,6 +26,9 @@ PAUSED = {
     'drains': {'error': protocol.DRAIN_REFUSAL_ERROR},
     'is fenced': protocol.maintenance_refusal(reason='update'),
     'closed its read window': {'jsonrpc': '2.0', 'id': None, 'error': protocol.update_window_refusal(5)},
+    # The release before the one that installs this relay may word it otherwise. The number stays.
+    'is older and says less': {'jsonrpc': '2.0', 'id': None, 'error': {
+        'code': protocol.MCP_TOOL_MAINTENANCE_ERROR_CODE, 'message': 'Daecore is updating'}},
 }
 
 
@@ -42,19 +45,23 @@ def program(monkeypatch):
     monkeypatch.setenv('DAECORE_PROGRAM', '1')
 
 
-def _refusal(relay, opening):
+WAITING_HELPS = {'retry_after_ms': protocol.RETRY_AFTER_MS}
+
+
+def _refusal(relay, opening, cause, **facts):
+    """What a program hears that opens a connection now, with the fields of ``cause``."""
     with relay.connect() as host:
         first = host.call(opening, 1)['error']
         # Asking for the tools anyway must not look like an installation that has none.
-        assert 'error' in host.call('tools/list', 2)
-    assert first['code'] == -32000
+        assert host.call('tools/list', 2)['error']['data']['code'] == cause
+    assert (first['code'], first['data']) == (-32000, protocol.refusal_fields(cause, **facts))
     return first['message']
 
 
 @pytest.mark.parametrize('opening', OPENINGS)
 def test_a_program_hears_that_daecore_is_turned_off(relay, program, opening):
     identity.user_sentinel_path(relay.home).write_bytes(b'{}')
-    assert _refusal(relay, opening) == f'{protocol.TURNED_OFF_NOTICE}.'
+    assert _refusal(relay, opening, 'turned_off') == f'{protocol.TURNED_OFF_NOTICE}.'
 
 
 def _start_an_update(relay):
@@ -72,10 +79,10 @@ def _still_waits(host, seconds):
 def test_a_program_hears_that_an_update_is_still_running(relay, program, monkeypatch, opening):
     monkeypatch.setenv('DAECORE_SPAWN_TIMEOUT', '1')
     _start_an_update(relay)
-    assert 'is updating' in _refusal(relay, opening)
+    assert 'is updating' in _refusal(relay, opening, 'maintenance_active', **WAITING_HELPS)
 
 
-@pytest.mark.parametrize(('opening', 'refusal'), zip([*OPENINGS, 'initialize'], PAUSED.values(), strict=True), ids=PAUSED)
+@pytest.mark.parametrize(('opening', 'refusal'), zip(OPENINGS * 2, PAUSED.values(), strict=True), ids=PAUSED)
 def test_a_program_outlasts_an_update(relay, program, monkeypatch, opening, refusal):
     """The old service refuses every request, then none answers, and then the new one does."""
     _start_an_update(relay)
@@ -144,7 +151,7 @@ def test_an_agent_app_never_waits_for_an_update(relay, monkeypatch, refusal):
 @pytest.mark.parametrize('opening', OPENINGS)
 def test_a_program_hears_that_daecore_did_not_start(relay, program, opening):
     # The relay finds no Daecore to start here.
-    assert 'did not start' in _refusal(relay, opening)
+    assert 'did not start' in _refusal(relay, opening, 'not_ready', **WAITING_HELPS)
 
 
 def test_an_agent_app_still_opens_without_a_service(relay):

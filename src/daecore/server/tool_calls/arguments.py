@@ -12,6 +12,7 @@ from typing import Any
 from mcp.shared.exceptions import MCPError
 from pydantic import ValidationError
 
+from daecore.server.refusals import NextStep, protocol_error
 from daecore.server.tool_codes import MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE
 from daecore.server.tool_inventory import KEEP_NULL
 
@@ -52,21 +53,13 @@ class ToolArguments:
         """
         schema = self.schemas[tool_name]
         accepted = sorted(schema.get('properties', {}))
-        return MCPError(
-            code=MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE,
+        return protocol_error(
+            MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE, 'invalid_arguments',
             # Hosts show the model the message and not always the data, so the schema is in both.
-            message=(
-                f"{tool_name} received unknown argument(s): {', '.join(unknown)}. "
-                f"It accepts: {', '.join(accepted) or 'no arguments'}. "
-                f"{self.reminder(tool_name)}"
-            ),
-            data={
-                'tool': tool_name,
-                'unknown_arguments': unknown,
-                'accepted_arguments': accepted,
-                'arguments_schema': schema,
-                'recovery': 'build the call from arguments_schema; argument names are not interchangeable',
-            },
+            f"{tool_name} received unknown argument(s): {', '.join(unknown)}. "
+            f"It accepts: {', '.join(accepted) or 'no arguments'}. {self.reminder(tool_name)}",
+            step=NextStep('Build the call from arguments_schema; argument names are not interchangeable.', 'agent'),
+            tool=tool_name, unknown_arguments=unknown, accepted_arguments=accepted, arguments_schema=schema,
         )
 
     def problem(self, tool_name: str, arguments: Mapping) -> str | None:

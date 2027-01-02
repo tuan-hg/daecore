@@ -12,8 +12,8 @@ from mcp.shared.exceptions import MCPError
 def test_first_call_refusal_keeps_the_cause_and_leaves_routes_unrun(tmp_path, monkeypatch, code, warming):
     progress = mcp_probe._initial_result('recall')
     progress.update(initialized=True, required_tools_present=True, first_call_started=1)
-    error = MCPError(code, 'private message', {'models_warming': warming, 'reason': 'private detail',
-                                               'cold_component': 'reranker'})
+    error = MCPError(code, 'private message', {'code': 'models_warming' if warming else 'internal_error',
+                                               'reason': 'private detail', 'cold_component': 'reranker'})
     failure = ExceptionGroup('transport', [ExceptionGroup('session', [error])])
     payload = mcp_probe._failed_result(progress, failure)
     assert 'private' not in json.dumps(payload)
@@ -58,7 +58,7 @@ def test_first_call_refusal_keeps_the_cause_and_leaves_routes_unrun(tmp_path, mo
 def test_warming_report_only_names_known_components(component):
     progress = mcp_probe._initial_result('recall')
     progress['first_call_started'] = 1
-    error = MCPError(-32037, 'private message', {'models_warming': True, 'cold_component': component})
+    error = MCPError(-32037, 'private message', {'code': 'models_warming', 'cold_component': component})
     payload = mcp_probe._failed_result(progress, error)
     assert 'private' not in json.dumps(payload)
     assert payload.get('cold_component') == ('recall-path' if component == 'recall-path' else None)

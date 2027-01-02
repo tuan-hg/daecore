@@ -103,9 +103,10 @@ def test_fresh_content_admission_requires_readable_enabled_state(monkeypatch, to
         with pytest.raises(MCPError) as raised:
             runtime.run_mcp_tool(tool, None, body)
         assert calls == []
-        assert raised.value.data == (
-            {'disabled': True, 'retryable': False} if state == 'disabled'
-            else {'lifecycle_indeterminate': True, 'retryable': True}
+        data = raised.value.data
+        # Waiting repairs neither, so neither asks for the call again.
+        assert (data['code'], data['retryable'], data['action_by'], 'retry_after_ms' in data) == (
+            'turned_off' if state == 'disabled' else 'on_off_unreadable', False, 'operator', False,
         )
         assert 'maintenance' not in raised.value.message.lower()
     assert runtime.run_mcp_tool('health', None, lambda: 'diagnostic') == 'diagnostic'
@@ -392,6 +393,7 @@ def test_completed_mutation_keeps_its_committed_outcome_after_deadline(monkeypat
 def test_a_failed_operation_lock_is_an_operator_error_and_the_tool_never_runs(monkeypatch):
     import errno
 
+    from daecore._exclusive_lock import OperationAdmissionLockError
     from daecore.operations import lease
     from daecore.server.tool_codes import MCP_TOOL_LOCK_FAULT_ERROR_CODE
 
@@ -415,8 +417,8 @@ def test_a_failed_operation_lock_is_an_operator_error_and_the_tool_never_runs(mo
         runtime.run_mcp_tool('recall', None, lambda: calls.append(True))
     assert calls == []
     assert raised.value.code == MCP_TOOL_LOCK_FAULT_ERROR_CODE
-    # The message is the fault's own text, which names the repair the data also carries.
-    assert raised.value.message == f"Daecore could not acquire its operation lock (EACCES); {raised.value.data['action']}."
+    # The message is the fault's own text, which names the repair too.
+    assert raised.value.message == str(OperationAdmissionLockError('admission', errno.EACCES, 5))
     assert {key: raised.value.data[key] for key in ('code', 'retryable', 'action_by')} == {
         'code': 'operation_lock_failed', 'retryable': False, 'action_by': 'operator'}
     assert 'daecore doctor' in raised.value.data['action']
@@ -442,7 +444,7 @@ def test_a_failed_model_execution_lock_is_the_same_operator_error(monkeypatch, t
     with pytest.raises(MCPError) as caught:
         tool_calls.mcp_tool_guard('recall')(body)()
     assert caught.value.code == MCP_TOOL_LOCK_FAULT_ERROR_CODE
-    assert caught.value.message == f"Daecore could not acquire its model execution lock (EACCES); {caught.value.data['action']}."
+    assert caught.value.message == str(ExecutionQueueLockError('native', errno.EACCES, 5))
     assert {key: caught.value.data[key] for key in ('code', 'retryable', 'action_by')} == {
         'code': 'execution_queue_lock_failed', 'retryable': False, 'action_by': 'operator'}
     _await_released_slots()
@@ -942,8 +944,8 @@ def test_guard_converts_an_index_fault_to_the_unavailable_refusal(monkeypatch, t
     err = exc_info.value
     # A fault found mid-call gets the refusal every later call gets from the gate.
     assert err.code == MCP_TOOL_WARMING_ERROR_CODE
-    assert err.data['failure_class'] == 'index-fault' and err.data['retryable'] is False
-    assert err.data['repair'] == 'daecore refresh --all'
+    assert (err.data['code'], err.data['retryable']) == ('index_fault', False)
+    assert err.data['action'] == 'The operator runs `daecore refresh --all`.'
     assert err.data['detail'] == 'index embedder does not match active embedder'
     assert any(ev['kind'] == 'mcp_tool_config_error' for ev in _events(tmp_path))
 
@@ -971,9 +973,9 @@ def test_guard_converts_store_fs_refusal(monkeypatch, tmp_path):
 
     err = exc_info.value
     assert err.code == MCP_TOOL_CONFIG_ERROR_CODE
-    assert err.data['error_type'] == 'StoreFsUnsafeError'
+    assert (err.data['code'], err.data['error_type']) == ('unsafe_filesystem', 'StoreFsUnsafeError')
     assert 'drive-remote' in err.message
-    assert 'daecore relocate' in err.data['action_hint']
+    assert 'daecore relocate' in err.data['action']
 
 
 def test_guard_rechecks_active_filesystems_on_every_tool_operation(
@@ -1040,7 +1042,7 @@ def test_locked_store_refuses_every_content_tool_structurally(monkeypatch):
 
     err = exc_info.value
     assert err.code == MCP_TOOL_STORE_LOCKED_ERROR_CODE
-    assert err.data['store_locked'] is True
+    assert (err.data['code'], err.data['retryable'], err.data['action_by']) == ('store_locked', False, 'operator')
     assert 'OS keychain' in err.message
 
 
@@ -1074,7 +1076,7 @@ def test_locked_store_precedes_recall_breach_probe(monkeypatch):
             wrapped()
     finally:
         lock_state.clear_locked()
-    assert raised.value.data['store_locked'] is True
+    assert raised.value.data['code'] == 'store_locked'
 
 
 def test_worker_start_failure_releases_the_reserved_slot(monkeypatch):

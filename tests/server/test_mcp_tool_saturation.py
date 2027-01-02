@@ -6,6 +6,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from mcp.shared.exceptions import MCPError
 
 from daecore.relay_support import protocol
 from daecore.server import tool_codes
@@ -60,11 +61,12 @@ def test_a_deadline_while_queued_never_executes_or_claims_a_write(monkeypatch, t
         try:
             assert _wait_until(lambda: slots.active() == 1)
             with runtime.request_deadline(time.perf_counter(), .05):
-                with pytest.raises(runtime.MCPError) as caught:
+                with pytest.raises(MCPError) as caught:
                     runtime.run_mcp_tool(tool, None, lambda: pytest.fail('expired call executed'))
             assert caught.value.code == tool_codes.MCP_TOOL_TIMEOUT_ERROR_CODE
             assert 'nothing was changed' in caught.value.message
             assert 'may or may not' not in caught.value.message
+            assert 'unconfirmed' not in caught.value.data
             assert slots.active() == 1
         finally:
             release.set()
@@ -96,9 +98,10 @@ def test_shutdown_wakes_a_queued_request_without_starting_it(monkeypatch):
                 serving.close(timeout=.01)
             assert len(failed_close.value.exceptions) == 1
             assert isinstance(failed_close.value.exceptions[0], TimeoutError)
-            with pytest.raises(runtime.MCPError) as caught:
+            with pytest.raises(MCPError) as caught:
                 queued.result(2)
-            assert caught.value.data['daemon_stopping'] is True
+            assert caught.value.data['code'] == 'service_stopping'
+            assert caught.value.data['retry_after_ms'] == protocol.RETRY_AFTER_MS
         finally:
             release.set()
         assert held.result(5)
@@ -122,7 +125,7 @@ def test_expiry_in_a_required_read_cannot_become_a_skipped_check(monkeypatch):
 
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', .05)
     with pool.acquire():
-        with pytest.raises(runtime.MCPError) as caught:
+        with pytest.raises(MCPError) as caught:
             runtime.run_mcp_tool('remember', None, write)
     pool.close()
     assert caught.value.code == tool_codes.MCP_TOOL_TIMEOUT_ERROR_CODE
@@ -153,10 +156,11 @@ def test_a_write_allowed_to_start_keeps_an_uncertain_timeout(monkeypatch):
         running = caller.submit(runtime.run_mcp_tool, 'remember', None, write)
         try:
             assert entered.wait(2)
-            with pytest.raises(runtime.MCPError) as caught:
+            with pytest.raises(MCPError) as caught:
                 running.result(2)
             assert 'may or may not have committed' in caught.value.message
             assert 'nothing was changed' not in caught.value.message
+            assert caught.value.data['unconfirmed'] is True
             assert changes == []
         finally:
             release.set()
@@ -216,7 +220,7 @@ def test_a_busy_admission_that_outlives_the_deadline_is_a_timeout(monkeypatch):
     monkeypatch.setattr(operations, 'operation_scope', busy_past_the_deadline)
     monkeypatch.setattr(worker, 'wait', until_the_worker_answers)
     with runtime.request_deadline(time.perf_counter(), .05):
-        with pytest.raises(runtime.MCPError) as caught:
+        with pytest.raises(MCPError) as caught:
             runtime.run_mcp_tool('health', None, lambda: pytest.fail('a refused call ran'))
     assert caught.value.code == tool_codes.MCP_TOOL_TIMEOUT_ERROR_CODE
     assert _wait_until(lambda: slots.active() == 0)

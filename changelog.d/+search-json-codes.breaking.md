@@ -1,0 +1,1 @@
+Changed some error codes of `daecore search --json` to those that agents get. Scripts should expect `models_downloading` instead of `model_staging`, `service_stopping` instead of `daemon_stopping`, and `admission_busy` or `maintenance_active` instead of `operation_refused` in most cases.

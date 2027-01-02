@@ -1,17 +1,37 @@
 """Count requests at the service even when the host eventually gets a good reply."""
 from __future__ import annotations
 
+import json
+import os
+
 import pytest
 
 from daecore.relay_support import identity
-from daecore.relay_support.protocol import maintenance_refusal, unauthenticated_jsonrpc_error
+from daecore.relay_support.protocol import (
+    LOOK_FIRST,
+    PIDFILE_NAME,
+    RELAY_REFUSALS,
+    RETRY_AFTER_MS,
+    UPDATE_LOCK_NAME,
+    maintenance_refusal,
+    refusal_fields,
+    unauthenticated_jsonrpc_error,
+)
 from tests.relay.contract._peer import serving
 from tests.relay.contract._process import result
+
+# What a call that may have run is told, whatever the service has become since.
+NOT_ANSWERED = refusal_fields('not_answered', unconfirmed=True)
+NOT_READY = refusal_fields('not_ready', retry_after_ms=RETRY_AFTER_MS)
 
 
 def _drop(handler):
     handler.close_connection = True
     return True
+
+
+def _update_starts(relay):
+    (relay.home / UPDATE_LOCK_NAME).write_text(json.dumps({'state': 'active', 'pid': os.getpid()}), encoding='utf-8')
 
 
 @pytest.mark.parametrize('name', ['recall', 'health', 'remember', 'correct_memory'])
@@ -29,15 +49,25 @@ def test_lost_result_is_uncertain_and_never_repeats_a_tool(relay, name):
         with relay.connect(url=peer.url) as host:
             failed = host.call('tools/call', 'once', name=name, arguments={'text': 'withhold-me'})
             assert deliveries == ['once']
-            assert failed['error']['code'] == -32000
+            assert (failed['error']['code'], failed['error']['data']) == (-32000, NOT_ANSWERED)
             assert 'retry' in failed['error']['message'].lower()
             assert host.call('tools/call', 'next', name=name) == result('next', {'echo': 'next'})
         assert deliveries == ['once', 'next']
         assert 'withhold-me' not in relay.diagnostics
 
 
-@pytest.mark.parametrize('meanwhile', ['turned off', 'replaced'])
-def test_only_a_call_that_never_left_is_told_that_daecore_is_gone(relay, meanwhile):
+# What becomes of the service while it holds a call, and what the next call is told, which never leaves.
+MEANWHILE = [
+    ('turned off', -32000, 'daecore enable', refusal_fields('turned_off')),
+    ('replaced', -32001, 'daecore restart', refusal_fields('wrong_service')),
+    ('gone', -32000, 'was not ready in time, so this call did not run', NOT_READY),
+    ('updating', -32000, 'is updating, so this call did not run',
+     refusal_fields('maintenance_active', retry_after_ms=RETRY_AFTER_MS)),
+]
+
+
+@pytest.mark.parametrize(('meanwhile', 'number', 'told', 'fields'), MEANWHILE)
+def test_only_a_call_that_never_left_is_told_that_daecore_is_gone(relay, meanwhile, number, told, fields):
     taken = []
 
     def lose_the_reply(handler, frame):
@@ -45,6 +75,10 @@ def test_only_a_call_that_never_left_is_told_that_daecore_is_gone(relay, meanwhi
             taken.append(frame['id'])
             if meanwhile == 'turned off':
                 identity.user_sentinel_path(relay.home).write_bytes(b'{}')
+            if meanwhile in ('gone', 'updating'):
+                (relay.home / PIDFILE_NAME).unlink()
+            if meanwhile == 'updating':
+                _update_starts(relay)
             return _drop(handler)
         return bool(taken) and handler.reply(b'', status=404)
 
@@ -53,9 +87,45 @@ def test_only_a_call_that_never_left_is_told_that_daecore_is_gone(relay, meanwhi
         lost = host.call('tools/call', 'lost', name='remember')['error']
         refused = host.call('tools/call', 'refused', name='remember')['error']
     assert taken == ['lost']
-    assert lost['code'] == -32000
+    assert (lost['code'], lost['data']) == (-32000, NOT_ANSWERED)
     assert 'may not have run; retry it' in lost['message']
-    assert ('daecore enable' if meanwhile == 'turned off' else 'daecore restart') in refused['message']
+    assert (refused['code'], refused['data']) == (number, fields)
+    assert told in refused['message']
+
+
+@pytest.mark.parametrize(('tool', 'arguments', 'again'), [
+    ('annotate_memory', {'references': [{'reference': 'build.py'}]}, False),
+    ('annotate_memory', {'references': None, 'content': 'A note.'}, True),
+    ('remember', {'references': ['an argument this tool does not have']}, True),
+])
+def test_a_lost_answer_never_calls_repeating_an_acknowledgment_safe(relay, tool, arguments, again):
+    with serving(relay) as peer, relay.connect(url=peer.url) as host:
+        peer.respond = lambda handler, frame: frame['method'] == 'tools/call' and _drop(handler)
+        lost = host.call('tools/call', 1, name=tool, arguments=arguments)['error']
+    assert lost['data'] == (NOT_ANSWERED if again else refusal_fields('not_answered', answers=LOOK_FIRST, unconfirmed=True))
+    assert ('retry it' in lost['message']) is again and ('inspect the memory' in lost['message']) is not again
+
+
+def test_a_lost_answer_is_unconfirmed_only_for_a_call(relay):
+    """Nothing is at stake when a list of tools gets lost, so the relay asks once more and promises nothing."""
+    with serving(relay) as peer, relay.connect(url=peer.url) as host:
+        peer.respond = lambda handler, frame: frame['method'] != 'server/discover' and _drop(handler)
+        unanswered = host.call('tools/list', 1)['error']
+        peer.respond = None
+    assert [frame['id'] for frame in peer.matching('tools/list')] == [1, 1]
+    assert (unanswered['code'], unanswered['data']) == (-32000, refusal_fields('not_answered'))
+
+
+def test_a_name_that_no_header_can_carry_is_refused_before_it_leaves(relay):
+    with serving(relay) as peer, relay.connect(url=peer.url) as host:
+        refused = host.call('tools/call', 1, name='rec\nall')['error']
+        assert peer.matching('tools/call') == []
+    assert (refused['code'], refused['data']) == (-32602, refusal_fields('invalid_request', field='name'))
+
+
+def test_every_cause_the_relay_can_name_is_driven_here():
+    driven = {fields['code'] for *_rest, fields in MEANWHILE} | {'not_answered', 'invalid_request'}
+    assert driven == RELAY_REFUSALS.keys() - {'not_authenticated'}, 'only the service refuses a ticket'
 
 
 def test_protocol_read_replays_once_after_rediscovery(relay):
@@ -140,14 +210,15 @@ def test_non_gate_errors_and_missing_answers_never_authorize_replay(relay):
             for label, (_, expected) in replies.items():
                 assert host.call('tools/call', label, name='remember') == expected
             for label in uncertain:
-                assert host.call('tools/call', label, name='recall')['error']['code'] == -32000
+                error = host.call('tools/call', label, name='recall')['error']
+                assert (error['code'], error['data']) == (-32000, NOT_ANSWERED), label
             assert host.call('tools/list', 42) == result(42, {'echo': 42})
         assert [f['id'] for f in peer.matching('tools/call')] == list(wire)
 
 
 @pytest.mark.parametrize('mode', ['unsupported', 'denied'])
 def test_discovery_preserves_the_distinction_between_incompatibility_and_refusal(relay, mode):
-    error = {'code': -32601 if mode == 'unsupported' else -32035, 'message': 'discovery refused'}
+    error = {'code': -32601 if mode == 'unsupported' else -32602, 'message': 'discovery refused'}
 
     def refuse(handler, frame):
         return handler.reply({'jsonrpc': '2.0', 'id': frame['id'], 'error': error})

@@ -140,7 +140,7 @@ def _refused_call(exc: BaseException) -> dict[str, object]:
         return {}
     refused = {"first_call_error_code": exc.code}
     data = exc.data if isinstance(exc.data, dict) else {}
-    if data.get("models_warming") is not True:
+    if data.get("code") != "models_warming":
         return refused
     refused["models_warming"] = True
     if data.get("cold_component") in ("recall-path", "reranker"):

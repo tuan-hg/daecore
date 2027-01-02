@@ -119,7 +119,8 @@ def test_unknown_argument_refuses_before_the_tool_runs(armed, tmp_path, monkeypa
     # and hosts show the model the message, so it is there as well as in the data.
     assert data['arguments_schema'] == CORRECT_MEMORY_SCHEMA
     assert _schema_in(message) == CORRECT_MEMORY_SCHEMA, message
-    assert 're-read' not in data['recovery'], data
+    assert (data['code'], data['retryable'], data['action_by']) == ('invalid_arguments', False, 'agent')
+    assert 're-read' not in data['action'], data
 
 
 def test_unknown_argument_leaves_an_audit_row(armed, tmp_path, monkeypatch):

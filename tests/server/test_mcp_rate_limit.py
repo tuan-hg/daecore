@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from mcp.shared.exceptions import MCPError
 
 from daecore.server import rate_limit as server_rate_limit
 from daecore.server.rate_limit import (
@@ -141,7 +142,7 @@ class ServerWrapperTests:
         limiter = server_rate_limit.MCPRateLimiter()
         limiter.check(tool, None)
         if limited:
-            with pytest.raises(server_rate_limit.MCPError) as refused:
+            with pytest.raises(MCPError) as refused:
                 limiter.check(tool, None)
             assert refused.value.data['tool'] == tool
         else:
@@ -172,7 +173,7 @@ class ServerWrapperTests:
         limiter = server_rate_limit.MCPRateLimiter()
 
         limiter.check('recall', SimpleNamespace(session=session))
-        with pytest.raises(server_rate_limit.MCPError) as refused:
+        with pytest.raises(MCPError) as refused:
             limiter.check('recall', SimpleNamespace(session=session))
         assert refused.value.data['client_id'] == 'codex-cli:session-1'
 
@@ -185,12 +186,12 @@ class ServerWrapperTests:
         close_serving()
         assert run_mcp_tool('recall', None, lambda: 'ok') == 'ok'
 
-        with pytest.raises(server_rate_limit.MCPError) as exc_info:
+        with pytest.raises(MCPError) as exc_info:
             run_mcp_tool('recall', None, lambda: 'ok')
 
         err = exc_info.value
         assert err.code == server_rate_limit.RATE_LIMIT_ERROR_CODE
-        assert err.data['tool'] == 'recall'
+        assert (err.data['code'], err.data['retryable'], err.data['tool']) == ('rate_limited', True, 'recall')
         assert err.data['retry_after_ms'] > 0
         events = (tmp_path / 'mcp_events.jsonl').read_text(encoding='utf-8')
         assert 'rate_limited' in events
@@ -213,7 +214,7 @@ class ServerWrapperTests:
             # A frozen view serves in place of the live context, with the same rate limiter.
             view = SimpleNamespace(admit=admitted.append, tool_limits=get_context().tool_limits)
             monkeypatch.setattr(read_posture, 'current', lambda: view)
-            with pytest.raises(server_rate_limit.MCPError) as refused:
+            with pytest.raises(MCPError) as refused:
                 run_mcp_tool('recall', None, lambda: pytest.fail('a capped call ran'))
             assert refused.value.code == server_rate_limit.RATE_LIMIT_ERROR_CODE
             assert admitted == []
@@ -225,7 +226,7 @@ class ServerWrapperTests:
 
         for _ in range(CALLS_PER_MINUTE):
             limits.check('recall', None)
-        with pytest.raises(server_rate_limit.MCPError) as refused:
+        with pytest.raises(MCPError) as refused:
             limits.check('recall', None)
         assert refused.value.data['limit_per_min'] == 180
 

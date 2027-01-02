@@ -12,7 +12,6 @@ from daecore.memory.evidence_inspection import (
     InvalidContinuation,
     StaleEvidenceReference,
 )
-from daecore.operations.errors import OperationRefusedError
 from daecore.request_deadline import RequestDeadlineExceeded, note_answered
 from daecore.server import attachments as server_attachments
 from daecore.server.auth_gate import SCOPE_CONTENT
@@ -187,21 +186,12 @@ async def retrieval(request):
             code='stale_reference',
         ).to_payload()
         return JSONResponse(response_payload, status_code=404)
-    except OperationRefusedError as exc:
-        response_payload = RetrievalResponse.failure(
-            parsed,
-            mode=parsed.mode,
-            error=str(exc),
-            code='operation_refused',
-            retryable=True,
-        ).to_payload()
-        return JSONResponse(response_payload, status_code=503)
     except ModelStagingInProgress as exc:
         response_payload = RetrievalResponse.failure(
             parsed,
             mode=parsed.mode,
             error=str(exc),
-            code='model_staging',
+            code='models_downloading',
             retryable=True,
         ).to_payload()
         return JSONResponse(response_payload, status_code=503)
@@ -210,22 +200,11 @@ async def retrieval(request):
 
         refusal = content_error('retrieval', 'cli', exc)
         if refusal is not None:
-            data = refusal.data or {}
-            code = next((code for flag, code in (
-                ('breach_active', 'breach_active'),
-                ('breach_gate_undecidable', 'breach_gate_undecidable'),
-                ('store_locked', 'store_locked'),
-                ('index_building', 'index_building'),
-                ('models_missing', 'models_missing'),
-                ('models_staging', 'model_staging'),
-                ('models_warming', 'models_warming'),
-                ('daemon_stopping', 'daemon_stopping'),
-            ) if data.get(flag)), data.get('code') or data.get('failure_class') or 'content_refused')
             # A failed coordination lock is the daemon's own fault, not a temporary unavailability.
             status = 500 if refusal.code == MCP_TOOL_LOCK_FAULT_ERROR_CODE else 503
             return JSONResponse(RetrievalResponse.failure(
-                parsed, mode=parsed.mode, error=refusal.message, code=code,
-                retryable=bool(data.get('retryable', False)),
+                parsed, mode=parsed.mode, error=refusal.message, code=refusal.data['code'],
+                retryable=refusal.data['retryable'],
             ).to_payload(), status_code=status)
         response_payload = RetrievalResponse.failure(
             parsed,

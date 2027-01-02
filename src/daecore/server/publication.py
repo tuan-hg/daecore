@@ -74,7 +74,8 @@ def _unavailable():
     return json.dumps({'duration_ms': 0.0, 'outcome': 'error',
                        'error': {'code': 'publication_unavailable',
                                  'message': 'The prepared response is no longer available. A write may have committed.',
-                                 'retryable': True, 'action': step.action, 'action_by': step.by}},
+                                 'retryable': step.retryable, 'action': step.action, 'action_by': step.by,
+                                 'unconfirmed': step.unconfirmed}},
                        separators=(',', ':'))
 
 

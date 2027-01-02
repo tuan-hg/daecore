@@ -36,11 +36,13 @@ runpy.run_path(sys.argv[0], run_name='__main__')
 class HeldService:
     """A service that records each of its starts and holds it."""
 
+    program = _HELD_SERVICE
+
     def __init__(self, folder: Path):
         self.folder = folder
         script = folder / 'held.py'
         self.command = service_command(folder, script)
-        script.write_text(_HELD_SERVICE, encoding='utf-8')
+        script.write_text(self.program, encoding='utf-8')
 
     def starts(self) -> list[int]:
         return [int(path.name.removeprefix('started-')) for path in self.folder.glob('started-*')]

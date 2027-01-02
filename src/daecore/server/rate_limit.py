@@ -6,9 +6,8 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from mcp.shared.exceptions import MCPError
-
 from daecore.server.attribution import extract_agent_attribution, telemetry_client_id
+from daecore.server.refusals import protocol_error
 from daecore.server.tool_inventory import write_audit_tools
 
 CALLS_PER_MINUTE: int = 180
@@ -132,16 +131,10 @@ class MCPRateLimiter:
             retry_after_ms=decision.retry_after_ms,
             current_count=decision.current_count,
         )
-        raise MCPError(
-            code=RATE_LIMIT_ERROR_CODE,
-            message='Daecore MCP rate limit exceeded',
-            data={
-                'tool': tool_name,
-                'client_id': client_id,
-                'limit_per_min': limit,
-                'retry_after_ms': decision.retry_after_ms,
-                'current_count': decision.current_count,
-            },
+        raise protocol_error(
+            RATE_LIMIT_ERROR_CODE, 'rate_limited', 'Daecore MCP rate limit exceeded',
+            retry_after_ms=decision.retry_after_ms, tool=tool_name, client_id=client_id, limit_per_min=limit,
+            current_count=decision.current_count,
         )
 
 

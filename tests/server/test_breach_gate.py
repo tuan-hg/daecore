@@ -16,7 +16,7 @@ def test_integrity_gate_refuses_only_guarded_content(monkeypatch, tmp_path, brea
         with pytest.raises(MCPError) as caught:
             wrapped()
         assert 'breach active' in caught.value.message.lower()
-        assert caught.value.data['breach_active'] is True
+        assert (caught.value.data['code'], caught.value.data['action_by']) == ('breach_active', 'operator')
     else:
         assert wrapped() == 'evidence'
 
@@ -49,7 +49,7 @@ def test_undecidable_breach_check_refuses_with_a_native_mcp_error(monkeypatch):
     with pytest.raises(MCPError) as caught:
         wrapped()
     assert 'undecidable' in caught.value.message.lower()
-    assert caught.value.data['breach_gate_undecidable'] is True
+    assert caught.value.data['code'] == 'breach_gate_undecidable'
     assert caught.value.data['reason'] == 'RuntimeError'
 
 
@@ -67,7 +67,7 @@ def test_unavailable_integrity_module_preserves_the_structured_refusal(monkeypat
     wrapped = mcp_tool_guard('recall', breach_check=True)(lambda: pytest.fail('content was served'))
     with pytest.raises(MCPError) as caught:
         wrapped()
-    assert caught.value.data['breach_gate_undecidable'] is True
+    assert caught.value.data['code'] == 'breach_gate_undecidable'
     assert caught.value.data['reason'] == 'ImportError'
 
 

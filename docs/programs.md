@@ -10,7 +10,7 @@ setup writes and keeps current.
 > your agents' searches. Daecore keeps no separate memory for each program, so it
 > does not suit an app that stores data about its own users.
 
-**On this page:** [Connection file](#the-connection-file) · [First program](#a-first-program) · [Saving](#save-a-memory) · [Agent frameworks](#agent-frameworks) · [Failed connections](#when-a-connection-fails) · [Limits](#limits)
+**On this page:** [Connection file](#the-connection-file) · [First program](#a-first-program) · [Saving](#save-a-memory) · [Failed calls](#when-a-call-fails) · [Agent frameworks](#agent-frameworks) · [Failed connections](#when-a-connection-fails) · [Limits](#limits)
 
 ## The connection file
 
@@ -138,6 +138,23 @@ If the answer to a save gets lost, make exactly the same call again within an
 hour, under the same name and from the same folder. Daecore then returns the
 first save instead of making a second one. Text that differs, such as text with
 the current time in it, counts as a new memory.
+
+## When a call fails
+
+A tool that refuses a call answers with an `error` object, as the example above
+shows. If Daecore could not pass the call to a tool, for example because an update
+is running, the library raises an `MCPError` instead, and its `data` has the same
+fields. Two of them let a program decide by itself:
+
+- **`retry_after_ms`** means that the call changed nothing. Wait that many
+  milliseconds, then make the same call again.
+- **`unconfirmed`** means that the change may already be saved. If `retryable` is
+  `true` as well, make exactly the same call again, as you would after a lost
+  answer. Otherwise follow `action`.
+
+For any other error, show the message to a person, because it says what has to be
+done first. [Outcome and errors](reference/mcp-results.md#outcome-and-errors)
+explains every field.
 
 ## Agent frameworks
 

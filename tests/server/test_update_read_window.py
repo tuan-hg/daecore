@@ -224,7 +224,7 @@ def test_handshake_binds_the_fenced_snapshot_and_retains_real_reads(window):
 def mcp_request(request_id, method, params):
     """A sessionless client request, independent of the relay implementation."""
     frame = {'jsonrpc': '2.0', 'id': request_id, 'method': method, 'params': {**params, '_meta': {
-        'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+        **params.get('_meta', {}), 'io.modelcontextprotocol/protocolVersion': '2026-07-28',
         'io.modelcontextprotocol/clientInfo': {'name': 'test-client', 'version': '1'},
         'io.modelcontextprotocol/clientCapabilities': {},
     }}}
