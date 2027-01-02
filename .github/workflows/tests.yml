@@ -88,7 +88,7 @@ jobs:
           python scripts/ci_policy.py plan
           python scripts/ci_policy.py core
       - name: The source passes Ruff
-        run: ruff check src tests tools scripts core
+        run: ruff check src tests tools scripts core sdk
       - name: The workflow files pass actionlint
         run: actionlint
       - name: No secrets in any commit

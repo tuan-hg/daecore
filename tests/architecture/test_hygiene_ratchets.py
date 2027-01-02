@@ -25,6 +25,7 @@ INFRASTRUCTURE_EXEMPT_DIRS = frozenset({
     'fixtures',       # data fixtures
     'indexing',       # exercises retrieval build kernel (semantic home: retrieval)
     'packaging',      # wheel/install tier
+    'sdk',            # the Python SDK, a package of its own in sdk/python
 })
 
 

@@ -214,6 +214,7 @@ exclude = [
     "eval/**",
     "benchmarks/**",
     "core/**",
+    "sdk/**",
     ".github/**",
     ".venv/**",
     "attic/**",
@@ -321,6 +322,8 @@ showcontent = true
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+# The SDK supports older Python versions than Daecore itself.
+per-file-target-version = { "sdk/python/**" = "py311" }
 
 [tool.ruff.lint]
 # BLE: a broad catch states its reason in `# noqa: BLE001 - <reason>`. Catches

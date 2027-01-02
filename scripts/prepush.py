@@ -39,7 +39,7 @@ def preflight_steps(basetemp: Path) -> list[tuple[str, list[str], dict[str, str]
     """Each check of the preflight job that a developer machine can run: its name there, the command, added settings."""
     python = sys.executable
     return [
-        ('The source passes Ruff', [python, '-m', 'ruff', 'check', 'src', 'tests', 'tools', 'scripts', 'core'], {}),
+        ('The source passes Ruff', [python, '-m', 'ruff', 'check', 'src', 'tests', 'tools', 'scripts', 'core', 'sdk'], {}),
         ('The workflow files pass actionlint', ['actionlint'], {}),
         ('No secrets in any commit',
          ['gitleaks', 'git', '--redact', '--no-banner', f'--log-opts={_SECRET_SCAN_COMMITS}', '.'], {}),

@@ -37,7 +37,7 @@ def test_the_nightly_run_tests_the_newest_main_with_the_released_core():
     assert crons == ['23 7 * * 0,2-6', MONDAY], 'one run a day'
     jobs = NIGHTLY['jobs']
     assert set(jobs) == {'native-build', 'locked-core', 'release-profile', 'metal-profile', 'published-update',
-                         'agent-apps', 'core-lint', 'core-crates', 'speed', 'public-install'}
+                         'agent-apps', 'core-lint', 'core-crates', 'python-sdk', 'speed', 'public-install'}
     assert jobs['native-build']['uses'] == _called('native-build.yml')
     for name in ('release-profile', 'metal-profile', 'published-update', 'agent-apps'):
         assert set(jobs[name]['needs']) == {'native-build', 'locked-core'}, 'both read what this run built and gathered'
@@ -117,6 +117,19 @@ def test_the_cores_crates_are_checked_with_the_pinned_tool_for_its_systems():
     assert 'cargo deny --locked --config ../.github/core-deny.toml check licenses sources' in step['run']
     core, relay = (tomllib.loads((REPO / name).read_text(encoding='utf-8')) for name in ('.github/core-deny.toml', 'relay/deny.toml'))
     assert core['graph'] == relay['graph'] and core['sources'] == relay['sources']
+
+
+def test_the_sdk_is_checked_as_a_package_on_the_oldest_python_it_supports():
+    job = NIGHTLY['jobs']['python-sdk']
+    package = tomllib.loads((REPO / 'sdk/python/pyproject.toml').read_text(encoding='utf-8'))['project']
+    matrix, steps = job['strategy']['matrix'], job['steps']
+    assert set(matrix['os']) == set(release_run.PROFILE_RUNNERS)
+    assert package['requires-python'] == f'>={matrix["python"][0]}' and package['dependencies'] == []
+    types, check = _index(steps, run='python -m mypy'), _index(steps, run='sdk/python/smoke.py')
+    assert _index(steps, run='hatchling build') < check == types + 2
+    assert steps[types + 1]['with'] == {'python-version': '${{ matrix.python }}'}
+    assert '--require-hashes -r .github/mypy.lock' in steps[types]['run'] and 'if' not in steps[types]
+    assert 'pip install --no-index "$RUNNER_TEMP"/dist/*.whl' in steps[check]['run']
 
 
 def test_the_speed_check_reads_the_receipts_of_pushes():

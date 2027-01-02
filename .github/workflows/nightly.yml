@@ -136,6 +136,49 @@ jobs:
           export PATH="$RUNNER_TEMP/$tool:$PATH"
           cargo deny --locked --config ../.github/core-deny.toml check licenses sources
 
+  python-sdk:
+    name: Python SDK (${{ matrix.os }}, Python ${{ matrix.python }})
+    # The test suite covers the source. This job tests the built package in an environment with no other packages.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+        # The oldest supported Python on every system, and the newest one on Linux.
+        python: ['3.11']
+        include:
+          - os: ubuntu-latest
+            python: '3.15'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Build the package
+        run: |
+          python scripts/ci_policy.py relay-tools > "$RUNNER_TEMP/hatchling.lock"
+          python -m pip install --require-hashes -r .github/release-tools.lock -r "$RUNNER_TEMP/hatchling.lock"
+          cd sdk/python
+          python -m hatchling build -d "$RUNNER_TEMP/dist"
+      - name: Check the types
+        # This runs on every system, because mypy skips code for the other systems.
+        run: |
+          python -m pip install --require-hashes -r .github/mypy.lock
+          cd sdk/python
+          python -m mypy
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Test the installed package without Daecore
+        # --no-index makes the installation fail if the package needs another one.
+        run: |
+          python -m pip install --no-index "$RUNNER_TEMP"/dist/*.whl
+          python sdk/python/smoke.py
+
   speed:
     name: speed on main
     # Reads the receipts that pushes to main left. It measures nothing itself.

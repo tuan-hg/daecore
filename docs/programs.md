@@ -29,15 +29,14 @@ no password or key.
 - **Read it each time your program starts.** Setup rewrites it when something
   changes, such as the port.
 - **Start exactly that command, without a shell.** Pass `args` as a list.
-- **Pass on little of your program's environment.** The command needs the file's
+- **Pass only the environment variables that Daecore needs.** These are the file's
   `env` and basic variables such as `PATH`, which MCP libraries add themselves. On
-  Linux, also add the variables that begin with `XDG_`, because they name folders.
-- **Keep out API keys, and settings such as `CUDA_VISIBLE_DEVICES`.** A service that
-  your program starts keeps the variables it was given, and serves every agent
-  with them.
-- **Leave the file to Daecore.** Setup overwrites changes inside its own entry. If
-  you put an entry of your own in its place, setup keeps yours and no longer
-  updates it.
+  Linux, also pass the variables that begin with `XDG_`, because they name folders.
+- **Don't pass API keys, or settings such as `CUDA_VISIBLE_DEVICES`.** If Daecore
+  isn't running, your program starts it with these variables, and Daecore then uses
+  them for all your agents.
+- **Don't edit the file.** Setup overwrites changes to its own entry. If you replace
+  that entry with your own, setup keeps yours but no longer updates it.
 
 ## A first program
 
@@ -130,31 +129,31 @@ reply = json.loads(result.content[0].text)
 print(reply["error"]["message"] if "error" in reply else f"Saved as {reply['id']}")
 ```
 
-`model` names the AI model that wrote the text. `None` says that no model did, or
-that nobody knows which. Read every reply: Daecore refuses some saves, for example
-a text that is too long.
+`model` is the AI model that wrote the text. Use `None` if no AI model wrote it or
+you don't know which one did. Always check the reply, because Daecore can refuse a
+memory, for example if the text is too long.
 
-If the answer to a save gets lost, make exactly the same call again within an
-hour, under the same name and from the same folder. Daecore then returns the
-first save instead of making a second one. Text that differs, such as text with
-the current time in it, counts as a new memory.
+If the connection breaks before you get an answer, make exactly the same call again
+within an hour. Use the same program name and the same folder. Daecore recognizes
+the call and doesn't save the memory twice. This only works if the text is exactly
+the same, so don't put the current time in it.
 
 ## When a call fails
 
-A tool that refuses a call answers with an `error` object, as the example above
-shows. If Daecore could not pass the call to a tool, for example because an update
-is running, the library raises an `MCPError` instead, and its `data` has the same
-fields. Two of them let a program decide by itself:
+If a tool can't do what you asked, its reply contains an `error` object, as in the
+example above. If Daecore can't run the tool at all, for example during an update,
+the library raises an `MCPError` instead. Its `data` has the same fields. Two of them
+tell your program what to do:
 
-- **`retry_after_ms`** means that the call changed nothing. Wait that many
-  milliseconds, then make the same call again.
-- **`unconfirmed`** means that the change may already be saved. If `retryable` is
-  `true` as well, make exactly the same call again, as you would after a lost
-  answer. Otherwise follow `action`.
+- **`retry_after_ms`:** the call changed nothing. Wait this many milliseconds, then
+  make the same call again.
+- **`unconfirmed`:** the call failed, but the change may have been saved anyway. If
+  `retryable` is also `true`, you can safely make exactly the same call again.
+  Otherwise, follow the instruction in `action`.
 
-For any other error, show the message to a person, because it says what has to be
-done first. [Outcome and errors](reference/mcp-results.md#outcome-and-errors)
-explains every field.
+For any other error, show the message to a person. It explains what to do.
+[Outcome and errors](reference/mcp-results.md#outcome-and-errors) describes every
+field.
 
 ## Agent frameworks
 
@@ -177,13 +176,14 @@ starting in the background, and the new connection works as soon as it's ready.
 
 ## When a connection fails
 
-An agent app can connect while Daecore is not running and gets the tools later. A
-program instead waits, for up to about a minute, while Daecore starts or an update
-replaces it. If Daecore stays away, the connection fails with the reason, so a
-program never works without its memory unnoticed.
+If Daecore isn't running, your program waits while it starts, for up to about a
+minute. The same happens during an update. If Daecore still isn't ready after that,
+the connection fails with an error that says why. In Python, look for the line with
+`MCPError` in the traceback.
 
-The line `DAECORE_PROGRAM` in the file asks for this. In Python the reason is the
-`MCPError` line of a long traceback.
+Agent apps work differently: they connect at once and get Daecore's tools later. The
+setting `DAECORE_PROGRAM` in the connection file tells Daecore to treat yours as a
+program.
 
 | What you see | What to do |
 |---|---|
@@ -201,8 +201,12 @@ The line `DAECORE_PROGRAM` in the file asks for this. In Python the reason is th
 - **Rate.** One connection can call `recall`, and each tool that changes memory,
   180 times a minute.
 - **This device only.** A program cannot reach Daecore on another computer.
-- **Running time.** Daecore keeps running while a connection is open. Close yours
-  when your program has nothing more to ask.
+- **Open connections.** Daecore keeps running while a connection is open, so close
+  yours when your program is done. It stops 30 seconds after the last connection
+  closes, and the next program has to wait while it starts again. If you run
+  programs often, set [`keep_running`](configuring.md) to `true` and run
+  `daecore restart` to avoid that wait. Daecore then uses RAM, and graphics memory
+  if it runs on a graphics card, even when nothing is connected.
 
 ## Related pages
 

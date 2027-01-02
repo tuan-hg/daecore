@@ -1,0 +1,53 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "daecore-sdk"
+dynamic = ["version"]
+description = "Use Daecore's memory from your own Python programs"
+# This page is shown on PyPI. README.md is for people who change the SDK.
+readme = "PYPI.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Tuan Hoang" }]
+keywords = ["memory", "agents", "mcp"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: Microsoft :: Windows :: Windows 11",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Typing :: Typed",
+]
+# Keep this empty. Agent frameworks need different versions of the same libraries, and the SDK must work with all of them.
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/tuan-hg/daecore"
+Documentation = "https://github.com/tuan-hg/daecore/blob/main/docs/programs.md"
+Repository = "https://github.com/tuan-hg/daecore"
+Issues = "https://github.com/tuan-hg/daecore/issues"
+Changelog = "https://github.com/tuan-hg/daecore/blob/main/sdk/python/CHANGELOG.md"
+
+[tool.hatch.version]
+path = "src/daecore_sdk/_version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/daecore_sdk"]
+
+[tool.hatch.build.targets.sdist]
+only-include = ["src", "smoke.py", "CHANGELOG.md", "LICENSE", "NOTICE", "PYPI.md"]
+
+[tool.mypy]
+strict = true
+files = ["src", "sample.py"]
+mypy_path = "src"
+python_version = "3.11"
+
+[[tool.mypy.overrides]]
+module = "daecore_sdk.tools"
+# The methods return Daecore's JSON without checking it again, so mypy sees `Any`.
+warn_return_any = false

@@ -211,7 +211,7 @@ lists. While you work, each of these should finish without a failure:
    python -m pytest -m smoke
    ```
 
-4. Run `ruff check src tests tools scripts core` and `git diff --check`.
+4. Run `ruff check src tests tools scripts core sdk` and `git diff --check`.
 5. For a documentation change, run `python scripts/check_doc_links.py` and
    `python scripts/doc_lint.py`. After changing a command, setting,
    environment variable or MCP tool, regenerate its reference with the matching
@@ -374,6 +374,9 @@ workflow builds the newest `main` and runs installed checks on all three systems
   ([how it works](../../relay/README.md#test-installed-clients));
 - Clippy on Core on each system, and the licenses and sources of Core's Rust
   crates;
+- the types of the [Python SDK](../../sdk/python/README.md#run-the-tests) and its built
+  package on each system, with nothing else installed and on the oldest Python
+  it supports;
 - a comparison of the speed that the last pushes to `main` measured with that of
   the pushes before them. It fails when a measurement became clearly slower on
   two systems, and the run's summary has the numbers;

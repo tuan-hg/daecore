@@ -51,7 +51,10 @@ exercise both in the same venv. On a CPU-only machine it checks CPU inference.
 
 - Keep a pull request to one change, with tests for the behavior it changes.
   The [test guide](docs/development/tests.md) explains where tests belong.
-- Before opening it, run `ruff check src tests tools scripts core` and the
+- If you change a tool's arguments or replies, run `python scripts/gen_mcp_doc.py`
+  and `python scripts/gen_python_sdk.py`. They rewrite the tool reference and the
+  [Python SDK](sdk/python/README.md), and tests fail until both match.
+- Before opening it, run `ruff check src tests tools scripts core sdk` and the
   tests the change touches, then the quick gate: `python -m pytest -m smoke`.
 - If users would notice the change, add or update a
   [release note](changelog.d/README.md) in the same commit.
