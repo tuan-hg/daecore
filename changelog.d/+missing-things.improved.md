@@ -1,1 +1,0 @@
-Improved the instructions Daecore adds to your agents' own instruction files. They now also ask agents to save that something doesn't exist, and to say what is missing when nothing fits instead of answering with something similar.

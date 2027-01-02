@@ -1,1 +1,0 @@
-Fixed Daecore not starting, and nearly every command failing, after `workspaces.toml`, its list of your workspaces, was damaged or deleted. Daecore now uses its last good copy and puts the file back. An edit it cannot read is undone and kept in `workspaces.damaged.toml`.

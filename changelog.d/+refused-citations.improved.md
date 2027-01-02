@@ -1,1 +1,0 @@
-Improved `remember`, `correct_memory` and `update_citations` when a citation is refused. The reply now names every citation at fault, not only the first. For a quote that stands in several places, it offers whole citations for the agent to pick from, such as the right heading.

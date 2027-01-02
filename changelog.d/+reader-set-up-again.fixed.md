@@ -1,1 +1,0 @@
-Fixed PDF, Word, PowerPoint and HTML files staying unread on Windows after someone deleted, moved or restored Daecore's folder by hand. Daecore now sets up the sandbox for these files again at its next start.

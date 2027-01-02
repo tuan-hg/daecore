@@ -1,1 +1,0 @@
-Fixed `daecore doctor` and the `health` tool when Daecore cannot use its list of workspaces, `workspaces.toml`. Doctor blamed the settings file, and now names the list, the place in it and the repair. `health` said "healthy" while tools refused documents, and now names the problem.

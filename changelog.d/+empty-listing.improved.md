@@ -1,1 +1,0 @@
-Improved what agents learn from an exact search that finds nothing. The reply of `browse` now says that none of the memories or passages it searched contains the words, and asks the agent to report that instead of answering with something similar.

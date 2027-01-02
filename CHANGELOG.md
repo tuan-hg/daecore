@@ -6,6 +6,36 @@ first under Improved.
 
 <!-- towncrier release notes start -->
 
+## 0.3.18 · January 1, 2027
+
+### New
+
+- Added a way for your own scripts and agents to use Daecore. Setup now keeps a connection file for them, and the [guide](https://github.com/tuan-hg/daecore/blob/main/docs/programs.md) has a complete Python example.
+
+### Improved
+
+- Changed `remember` to save a memory even when some of its citations are refused. The reply names each citation it left out, says why, and gives the call that adds it once it is repaired. Before, one bad citation refused the whole save.
+- Improved `remember`, `correct_memory` and `update_citations` when a citation is refused. The reply now names every citation at fault, not only the first. For a quote that stands in several places, it offers whole citations for the agent to pick from, such as the right heading.
+- Improved how long `daecore add` takes for a new folder when you already have an index. The files now go straight into that index, so Daecore no longer copies and checks all of it first.
+- Improved how long `daecore refresh` and other commands that copy the search index take. They rewrite far less on the disk, and read a finished copy in full only once to check it.
+- Improved the instructions Daecore adds to your agents' own instruction files. They now also ask agents to save that something doesn't exist, and to say what is missing when nothing fits instead of answering with something similar.
+- Improved what agents learn from an exact search that finds nothing. The reply of `browse` now says that none of the memories or passages it searched contains the words, and asks the agent to report that instead of answering with something similar.
+
+### Fixed
+
+- Fixed Daecore not starting, and nearly every command failing, after `workspaces.toml`, its list of your workspaces, was damaged or deleted. Daecore now uses its last good copy and puts the file back. An edit it cannot read is undone and kept in `workspaces.damaged.toml`.
+- Fixed Daecore sometimes not starting on Windows for up to 15 minutes after an earlier start had failed or been interrupted.
+- Fixed Daecore starting over each time an agent app or program gave up before Daecore was ready and tried again, so one that waits only a few seconds never connected.
+- Fixed PDF, Word, PowerPoint and HTML files staying unread on Windows after someone deleted, moved or restored Daecore's folder by hand. Daecore now sets up the sandbox for these files again at its next start.
+- Fixed `daecore add` and an index repair in `daecore setup` showing nothing on a terminal while they build the index. Both now name each step and how long it has run, such as copying, saving and checking the index, and so do `daecore refresh` and other commands that build it.
+- Fixed `daecore add` counting only the first file in its result, such as `2 files · 1 new` after it indexed two new files. It now counts them all, and the line that says your agents can already search the first files stays on screen.
+- Fixed `daecore doctor` and the `health` tool when Daecore cannot use its list of workspaces, `workspaces.toml`. Doctor blamed the settings file, and now names the list, the place in it and the repair. `health` said "healthy" while tools refused documents, and now names the problem.
+- Fixed `daecore doctor` not saying why Daecore cannot read PDF, Word, PowerPoint and HTML files, although setup and update refer to it for the reason. It now names what stopped the setup of their sandbox, such as a folder to move away.
+- Fixed `daecore uninstall` and `daecore relocate` stopping every time on Windows after Daecore's folder was deleted by hand and set up again, or a version in it was deleted. They now go on when something they would remove is already gone.
+- Fixed a memory's citation of source code that stayed `current` after the quoted line was edited, because the same words also stood elsewhere in the file. It now reads `changed` and shows both wordings, as long as the text on either side still shows the place.
+- Fixed an agent app that connected in the last moments of an update being told to stop the program on Daecore's port. It now connects at once and gets its tools when the update has finished.
+- Fixed first `daecore setup` sometimes failing with "no version of daecore" when Daecore was installed within minutes of its release. Setup now uses the release that the installer just found.
+
 ## 0.3.17 · December 31, 2026
 
 ### New
