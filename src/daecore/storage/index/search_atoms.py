@@ -11,7 +11,7 @@ import hashlib
 import json
 import sqlite3
 from contextlib import contextmanager
-from itertools import islice
+from itertools import batched
 
 from daecore.sqlite_identity import schema_contract_faults, sql_contract_tokens
 from daecore.storage import native
@@ -504,21 +504,25 @@ def search_revision(conn, *, workspace_ids=None, include_memory=True, include_ve
     library consumers use the complete generation watermark.
     """
     if workspace_ids is not None:
-        scopes = ['corpus:' + workspace for workspace in sorted(set(workspace_ids))]
-        if include_memory:
-            scopes.append('memory')
+        scopes = _population_scopes(workspace_ids, include_memory)
         if include_vectors:
-            scopes.extend('vector:' + scope for scope in tuple(scopes))
-            scopes.append('vectors')
-        return sum(row[0] for row in conn.execute(
-            'SELECT revision FROM search_scope_revisions '
-            'WHERE scope IN (SELECT value FROM json_each(?))', (json.dumps(scopes),),
-        ))
+            scopes += ['vectors', *('vector:' + scope for scope in scopes)]
+        return _revision_sum(conn, scopes)
     row = conn.execute("SELECT value FROM daecore_meta WHERE key='search_revision'").fetchone()
     value = row[0] if row is not None else '0'
     if not str(value).isdecimal():
         raise ValueError('the search revision is invalid')
     return int(value)
+
+
+def _population_scopes(workspace_ids, include_memory: bool) -> list[str]:
+    return ['corpus:' + workspace for workspace in sorted(set(workspace_ids))] + ['memory'] * include_memory
+
+
+def _revision_sum(conn, scopes: list[str]) -> int:
+    return sum(row[0] for row in conn.execute(
+        'SELECT revision FROM search_scope_revisions WHERE scope IN (SELECT value FROM json_each(?))',
+        (json.dumps(scopes),)))
 
 
 def withdrawal_revision(conn, *, workspace_ids=None, include_memory=True) -> int:
@@ -527,13 +531,7 @@ def withdrawal_revision(conn, *, workspace_ids=None, include_memory=True) -> int
         return int(conn.execute(
             "SELECT COALESCE(sum(revision), 0) FROM search_scope_revisions WHERE scope GLOB 'withdraw:*'",
         ).fetchone()[0])
-    scopes = ['withdraw:corpus:' + workspace for workspace in sorted(set(workspace_ids))]
-    if include_memory:
-        scopes.append('withdraw:memory')
-    return sum(row[0] for row in conn.execute(
-        'SELECT revision FROM search_scope_revisions WHERE scope IN (SELECT value FROM json_each(?))',
-        (json.dumps(scopes),),
-    ))
+    return _revision_sum(conn, ['withdraw:' + scope for scope in _population_scopes(workspace_ids, include_memory)])
 
 
 def inference_reuse_compatible(conn) -> bool:
@@ -584,19 +582,15 @@ def exact_text_sha256(content: str) -> str:
 def _text_vectors(conn, digests: list[bytes], *, skip_incomplete: bool = False) -> list[tuple[bytes, bytes]]:
     """The vector reference of each text the index holds, looked up by exact text digest a bounded batch at a time;
     a held text whose vector is incomplete raises, or is left out with ``skip_incomplete``."""
-    found = []
-    for offset in range(0, len(digests), 512):
-        batch = digests[offset:offset + 512]
-        marks = ','.join('?' for _ in batch)
-        for digest, vector, code in conn.execute(
-                'SELECT a.text_sha256_bytes,v.embedding_ref,c.rowid FROM search_atoms a '
-                'LEFT JOIN vec_chunks v ON v.rowid=a.atom_id LEFT JOIN vec_codes c ON c.rowid=a.atom_id '
-                f'WHERE a.text_sha256_bytes IN ({marks})', tuple(batch)):
-            if vector is None or code is None:
-                if skip_incomplete:
-                    continue
-                raise ValueError('an existing search text has an incomplete vector')
-            found.append((digest, vector))
+    held = []
+    for batch in batched(digests, 512):
+        held += conn.execute(
+            'SELECT a.text_sha256_bytes,v.embedding_ref,c.rowid FROM search_atoms a '
+            'LEFT JOIN vec_chunks v ON v.rowid=a.atom_id LEFT JOIN vec_codes c ON c.rowid=a.atom_id '
+            f'WHERE a.text_sha256_bytes IN ({",".join("?" for _ in batch)})', batch).fetchall()
+    found = [(digest, vector) for digest, vector, code in held if vector is not None and code is not None]
+    if len(found) < len(held) and not skip_incomplete:
+        raise ValueError('an existing search text has an incomplete vector')
     return found
 
 
@@ -704,29 +698,11 @@ def insert_chunk_vectors(conn, rows) -> int:
     replacements for different occurrences of that text. The caller owns
     the transaction and supplies vectors from the index's embedder.
     """
-    pending = iter(rows)
-    written = 0
-    while window := list(islice(pending, 512)):
-        by_chunk = {}
-        for rowid, payload in window:
-            by_chunk.setdefault(int(rowid), payload)
-        placeholders = ','.join('?' for _ in by_chunk)
-        found = conn.execute(
-            'SELECT chunks.rowid, chunk_search_atoms.atom_id, vec_chunks.embedding_ref '
-            'FROM chunks JOIN chunk_search_atoms ON chunk_search_atoms.chunk_id=chunks.id '
-            'LEFT JOIN vec_chunks ON vec_chunks.rowid=chunk_search_atoms.atom_id '
-            f'WHERE chunks.rowid IN ({placeholders})', tuple(by_chunk),
-        ).fetchall()
-        if len(found) != len(by_chunk):
-            raise KeyError('vector insertion requires an indexed chunk text reference')
-        vectors = {}
-        for chunk_rowid, atom_id, existing in found:
-            payload = by_chunk[int(chunk_rowid)]
-            if existing is None:
-                vectors.setdefault(int(atom_id), payload)
-        if vectors:
-            from daecore.storage.index.payloads import payloads
+    from daecore.storage.index.payloads import payloads
 
+    written = 0
+    for window in batched(rows, 512):
+        if vectors := _missing_vectors(conn, window):
             # Decode against the generation's declared width before staging
             # any metadata reference or its derived sign code.
             _write_codes(conn, list(vectors.items()))
@@ -736,6 +712,26 @@ def insert_chunk_vectors(conn, rows) -> int:
             )
             written += len(vectors)
     return written
+
+
+def _missing_vectors(conn, window) -> dict[int, bytes]:
+    """The first vector offered for each text of these chunk rowids that has none yet."""
+    by_chunk = {}
+    for rowid, payload in window:
+        by_chunk.setdefault(int(rowid), payload)
+    found = conn.execute(
+        'SELECT chunks.rowid, chunk_search_atoms.atom_id, vec_chunks.embedding_ref '
+        'FROM chunks JOIN chunk_search_atoms ON chunk_search_atoms.chunk_id=chunks.id '
+        'LEFT JOIN vec_chunks ON vec_chunks.rowid=chunk_search_atoms.atom_id '
+        f'WHERE chunks.rowid IN ({",".join("?" for _ in by_chunk)})', tuple(by_chunk),
+    ).fetchall()
+    if len(found) != len(by_chunk):
+        raise KeyError('vector insertion requires an indexed chunk text reference')
+    vectors = {}
+    for chunk_rowid, atom_id, existing in found:
+        if existing is None:
+            vectors.setdefault(int(atom_id), by_chunk[int(chunk_rowid)])
+    return vectors
 
 
 def replace_chunk_vector(conn, chunk_rowid: int, payload: bytes) -> bool:
@@ -760,22 +756,26 @@ def replace_chunk_vector(conn, chunk_rowid: int, payload: bytes) -> bool:
     payload = pack_embedding(payload)
     vector = _checked_matrix(conn, [payload])[0]
     reference, repaired = payloads(conn).repair_vector(payload)
-    if existing is not None and bytes(existing) == reference:
-        expected = sign_codes(vector, len(vector))[0].tobytes()
-        code = conn.execute('SELECT code FROM vec_codes WHERE rowid=?', (atom_id,)).fetchone()
-        expected_scopes = {row[0] for row in conn.execute(
-            f'SELECT DISTINCT {_scope_sql("r")} FROM chunk_search_atoms r '
-            f'WHERE r.atom_id=? AND {_searchable_sql("r")}', (atom_id,),
-        )}
-        actual_scopes = dict(conn.execute('SELECT scope, code FROM search_scope_codes WHERE atom_id=?', (atom_id,)))
-        if (not repaired and code is not None and bytes(code[0]) == expected and set(actual_scopes) == expected_scopes
-                and all(bytes(value) == expected for value in actual_scopes.values())):
+    if existing is not None:
+        unchanged = not repaired and bytes(existing) == reference
+        if unchanged and _codes_are(conn, atom_id, sign_codes(vector, len(vector))[0].tobytes()):
             return False
         # Reinsert through the ordinary vector triggers: they retire stale
         # codes and invalidate both candidate and row caches transactionally.
+        # An upsert would lend them its conflict policy, and the one that records
+        # the old bytes as withdrawn would then refuse bytes already recorded.
         conn.execute('DELETE FROM vec_chunks WHERE rowid=?', (atom_id,))
-    conn.execute('INSERT INTO vec_chunks(rowid, embedding_ref) VALUES (?, ?) '
-                 'ON CONFLICT(rowid) DO UPDATE SET embedding_ref=excluded.embedding_ref',
-                 (atom_id, reference))
+    conn.execute('INSERT INTO vec_chunks(rowid, embedding_ref) VALUES (?, ?)', (atom_id, reference))
     _write_codes(conn, [(int(atom_id), payload)])
     return True
+
+
+def _codes_are(conn, atom_id: int, expected: bytes) -> bool:
+    """Whether the text and each scope that may return it hold exactly this code."""
+    scopes = {row[0] for row in conn.execute(
+        f'SELECT DISTINCT {_scope_sql("r")} FROM chunk_search_atoms r '
+        f'WHERE r.atom_id=? AND {_searchable_sql("r")}', (atom_id,))}
+    held = dict(conn.execute('SELECT scope, code FROM search_scope_codes WHERE atom_id=?', (atom_id,)))
+    code = conn.execute('SELECT code FROM vec_codes WHERE rowid=?', (atom_id,)).fetchone()
+    codes = [*held.values(), *(code or ())]
+    return code is not None and held.keys() == scopes and all(bytes(value) == expected for value in codes)

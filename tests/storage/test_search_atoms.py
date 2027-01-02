@@ -171,6 +171,20 @@ def test_missing_text_reference_blocks_publication(index):
         verify_search_integrity(index)
 
 
+def test_a_vector_is_replaced_while_its_bytes_still_wait_for_clean_up(index):
+    """The same bytes were withdrawn with another text before, and the clean-up has not come yet."""
+    first, second = (vector_encoding.pack_embedding(vector) for vector in ([1., 0., 0.], [0., 1., 0.]))
+    earlier = _put(index, 'docs/a.md', 'an earlier text')
+    index.execute('DELETE FROM chunks WHERE rowid=?', (earlier,))
+    index.commit()
+    later = _put(index, 'docs/b.md', 'a later text')
+    index.commit()
+    assert replace_chunk_vector(index, later, second)
+    index.commit()
+    assert _vectors(index) == [second] and index.execute('SELECT count(*) FROM payload_withdrawals').fetchone()[0] >= 1
+    assert replace_chunk_vector(index, later, first) and _vectors(index) == [first]
+
+
 def test_explicit_repair_replaces_bad_shared_vector_and_rolls_back(index):
     import struct
 
