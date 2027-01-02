@@ -10,7 +10,6 @@ from daecore.relay_support import identity
 from daecore.relay_support.protocol import (
     LOOK_FIRST,
     PIDFILE_NAME,
-    RELAY_REFUSALS,
     RETRY_AFTER_MS,
     UPDATE_LOCK_NAME,
     maintenance_refusal,
@@ -121,11 +120,6 @@ def test_a_name_that_no_header_can_carry_is_refused_before_it_leaves(relay):
         refused = host.call('tools/call', 1, name='rec\nall')['error']
         assert peer.matching('tools/call') == []
     assert (refused['code'], refused['data']) == (-32602, refusal_fields('invalid_request', field='name'))
-
-
-def test_every_cause_the_relay_can_name_is_driven_here():
-    driven = {fields['code'] for *_rest, fields in MEANWHILE} | {'not_answered', 'invalid_request'}
-    assert driven == RELAY_REFUSALS.keys() - {'not_authenticated'}, 'only the service refuses a ticket'
 
 
 def test_protocol_read_replays_once_after_rediscovery(relay):

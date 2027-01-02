@@ -28,6 +28,7 @@ from daecore.server.refusals import CALL_CODES, LOOK_FIRST, failure_codes, next_
 from daecore.server.tool_calls import worker
 from tests._helpers.deadlines import use_call_clock
 from tests._server_test_helpers import _BASIC_TOML, close_server, configured_server
+from tests.relay.contract.test_delivery import MEANWHILE
 from tests.server._auth_support import ticket_header
 from tests.server.test_read_refusals import CASES as REPORTED_CAUSES
 from tests.server.test_read_refusals import _settle
@@ -285,6 +286,12 @@ FROM_THE_RELAY = {'not_ready', 'not_answered', 'wrong_service'}
 
 def test_every_cause_has_a_driver():
     assert DRIVEN | FROM_THE_RELAY == CALL_CODES and not DRIVEN & FROM_THE_RELAY
+
+
+def test_every_cause_the_relay_can_name_is_driven_through_a_relay():
+    """Not in ``tests/relay/contract``, where a release needs every test to run with two relays."""
+    driven = {fields['code'] for *_rest, fields in MEANWHILE} | {'not_answered', 'invalid_request'}
+    assert driven == protocol.RELAY_REFUSALS.keys() - {'not_authenticated'}, 'only the service refuses a ticket'
 
 
 @pytest.mark.parametrize('code', sorted(DRIVEN))

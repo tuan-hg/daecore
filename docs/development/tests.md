@@ -91,7 +91,9 @@ python -m pytest tests/relay/contract --relay-executable=/absolute/path/to/relay
 
 On Windows, use a full path to an `.exe` or `.py` file. Quote paths that
 contain spaces. Pytest runs the reference and candidate separately against
-the same expectations. The candidate runs with your account's permissions.
+the same expectations. A release checks that every test here, except those in
+`test_bootstrap.py`, ran with both, so put a test that needs no relay in
+another folder. The candidate runs with your account's permissions.
 Temporary test homes isolate the data. They provide no sandbox for code.
 
 Use `--native-relay=PATH` to test an existing Rust build that matches
