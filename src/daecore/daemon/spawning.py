@@ -6,7 +6,6 @@ records its child, and the ``daecore-mcp`` launcher, ``daecore restart`` and ins
 from __future__ import annotations
 
 import contextlib
-import math
 import os
 import sys
 import time
@@ -318,18 +317,9 @@ def settle_abandoned_start(host: str, port: int) -> bool:
     return settled and replacement.wait_for_endpoint_down(host, port, _SETTLED_ENDPOINT_DOWN_SEC)
 
 
-def spawn_timeout() -> float:
-    """``DAECORE_SPAWN_TIMEOUT`` read as the relay reads it: anything but a finite number means the default."""
-    try:
-        seconds = float(_env_get('DAECORE_SPAWN_TIMEOUT'))
-    except (TypeError, ValueError):
-        seconds = math.nan
-    return seconds if math.isfinite(seconds) else float(envconf.REGISTRY['DAECORE_SPAWN_TIMEOUT'].default)
-
-
 def peer_spawn_wait_timeout() -> float:
     """Bounded wait budget when another spawner owns the spawn lock."""
-    return min(spawn_timeout(), 300.0)
+    return min(spawn_records.spawn_timeout(), 300.0)
 
 
 def wait_for_peer_daemon(
@@ -395,12 +385,14 @@ _ATTEMPT_CEILING_SEC = 300.0
 class _DaemonStart:
     """One elected spawner: its budget, and the one child it may create."""
 
-    def __init__(self, host, port, explicit_url, install_transaction_id, budget_sec, cleanup):
+    def __init__(self, host, port, explicit_url, install_transaction_id, budget_sec, on_demand, cleanup):
         self.host, self.port, self.explicit_url = host, port, explicit_url
         self.install_transaction_id = install_transaction_id
         self.caller_deadline = budget_sec is not None
+        self.on_demand = on_demand
+        self.ready = False
         self.cleanup = cleanup
-        self.intervals = [min(spawn_timeout() * 2 ** n, _ATTEMPT_CEILING_SEC) for n in range(_START_ATTEMPTS)]
+        self.intervals = [min(spawn_records.spawn_timeout() * 2 ** n, _ATTEMPT_CEILING_SEC) for n in range(_START_ATTEMPTS)]
         self.budget = SpawnBudget(
             float(_env_get('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC'))
             if budget_sec is None
@@ -451,6 +443,10 @@ class _DaemonStart:
         self._renew_budget()
         return True
 
+    def conclude(self, process) -> None:
+        """Leave a slow service running only after a start on demand. Restart and maintenance stop it instead."""
+        spawn_tracking.conclude_spawn_attempt(process, ready=self.ready or not self.on_demand)
+
     def run_attempts(self) -> bool:
         for attempt, allowance in enumerate(self.intervals, start=1):
             if self.out_of_budget():
@@ -477,17 +473,19 @@ class _DaemonStart:
             return None
         if self.out_of_budget():
             return False
+        allowed = self.budget.cap_timeout(sum(self.intervals))
+        if self.on_demand:
+            allowed = max(allowed, spawn_records.start_allowance())
         try:
             created = spawn_detached(
-                self.host, self.port, install_transaction_id=self.install_transaction_id,
-                ready_within_sec=self.budget.cap_timeout(sum(self.intervals)),
+                self.host, self.port, install_transaction_id=self.install_transaction_id, ready_within_sec=allowed,
             )
         except runtime_selection.DaemonRuntimeError as exc:
             stderr_note(f'daecore: Daecore start refused — {exc}', bounded=True)
             return False
         if _is_spawn_process_monitor(created):
             self.spawned_process = created
-            self.cleanup.callback(spawn_tracking.finish_spawn_attempt, created)
+            self.cleanup.callback(self.conclude, created)
             return None
         if created is None:
             # Acceptance without a monitor is uncertainty, not proof
@@ -538,7 +536,7 @@ def spawn_and_wait(
     """Own the spawn election, then start or adopt one verified daemon. No caller may already hold spawn.lock.
 
     ``recover_untrusted`` marks a start on demand. It waits for one that lost its starter but still runs, which the
-    other callers replace. It may also recover an ownership-proven stale daemon, inside the election, so that a loser
+    other callers replace. If its own service is still starting when the time is up, it leaves it running. It may also recover an ownership-proven stale daemon, inside the election, so that a loser
     cannot terminate the elected peer.
 
     One child gets three readiness intervals (1, 2 and 4 times DAECORE_SPAWN_TIMEOUT, each at most 300 seconds).
@@ -553,7 +551,7 @@ def spawn_and_wait(
     )
 
     with contextlib.ExitStack() as cleanup:
-        start = _DaemonStart(host, port, explicit_url, install_transaction_id, budget_sec, cleanup)
+        start = _DaemonStart(host, port, explicit_url, install_transaction_id, budget_sec, recover_untrusted, cleanup)
         if recover_untrusted:
             start.await_unattended_start()
         if start.out_of_budget():
@@ -571,7 +569,8 @@ def spawn_and_wait(
             return False
         if recover_untrusted and not start.clear_stale_daemon():
             return False
-        return start.run_attempts()
+        start.ready = start.run_attempts()
+        return start.ready
 
 
 __all__ = [
@@ -585,7 +584,6 @@ __all__ = [
     'spawn_and_wait',
     'spawn_detached',
     'spawn_lock',
-    'spawn_timeout',
     'wait_for_daemon',
     'wait_for_peer_daemon',
 ]

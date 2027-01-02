@@ -212,9 +212,10 @@ class Restart:
         self._flow.stage('apply', 'Waiting for another Daecore start' if self._peer_starting else 'Starting Daecore')
         # A start writes raw notes for a log. Here one row tells the failure.
         with contextlib.redirect_stderr(io.StringIO()):
-            if self._peer_starting:
-                ready = spawning.wait_for_peer_daemon(self._host, self._port, explicit_url=self._explicit_url)
-            else:
+            ready = self._peer_starting and spawning.wait_for_peer_daemon(
+                self._host, self._port, explicit_url=self._explicit_url)
+            # If the other start was not ready in time, stop it and start again.
+            if not ready and (not self._peer_starting or spawning.settle_abandoned_start(self._host, self._port)):
                 ready = spawning.spawn_and_wait(self._host, self._port, self._explicit_url)
         if not ready:
             raise NotRestarted('Daecore did not start', *self._cause())

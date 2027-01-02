@@ -6,6 +6,7 @@ validation rules. Only the process owner can prove whether a child is live.
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 import time
@@ -22,6 +23,25 @@ SPAWN_OUTCOMES = frozenset({
 
 
 SPAWN_RECOVERY_WAIT_SEC = 3 * 300.0 + 15.0
+
+
+# How many times longer a start may take than one connection waits for it. If a slow start were stopped after the first
+# wait, every new connection would start Daecore from the beginning, and none would ever get through.
+_WAITS_PER_START = 3
+
+
+def spawn_timeout() -> float:
+    """Return how many seconds one connection waits for a start: ``DAECORE_SPAWN_TIMEOUT``, or 60 if it is not a number."""
+    try:
+        seconds = float(os.environ.get('DAECORE_SPAWN_TIMEOUT', ''))
+    except ValueError:
+        seconds = math.nan
+    return seconds if math.isfinite(seconds) else 60.0
+
+
+def start_allowance() -> float:
+    """Return how many seconds a start may take in total. The service uses the same limit for itself."""
+    return _WAITS_PER_START * max(0.0, spawn_timeout())
 
 
 def pending_spawn_path(home: Path) -> Path:

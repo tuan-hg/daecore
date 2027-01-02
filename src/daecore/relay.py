@@ -4358,6 +4358,25 @@ SPAWN_OUTCOMES = frozenset({
 SPAWN_RECOVERY_WAIT_SEC = 3 * 300.0 + 15.0
 
 
+# How many times longer a start may take than one connection waits for it. If a slow start were stopped after the first
+# wait, every new connection would start Daecore from the beginning, and none would ever get through.
+_WAITS_PER_START = 3
+
+
+def spawn_timeout() -> float:
+    """Return how many seconds one connection waits for a start: ``DAECORE_SPAWN_TIMEOUT``, or 60 if it is not a number."""
+    try:
+        seconds = float(os.environ.get('DAECORE_SPAWN_TIMEOUT', ''))
+    except ValueError:
+        seconds = math.nan
+    return seconds if math.isfinite(seconds) else 60.0
+
+
+def start_allowance() -> float:
+    """Return how many seconds a start may take in total. The service uses the same limit for itself."""
+    return _WAITS_PER_START * max(0.0, spawn_timeout())
+
+
 def pending_spawn_path(home: Path) -> Path:
     return lifecycle_control_dir(home) / 'spawn-pending.json'
 
@@ -4578,7 +4597,7 @@ def _spawn_recovery_snapshot(home: Path):
         payload['recovery_reason'] = reason
     remaining = max(0.0, payload['written_at'] + payload['startup_allowance_sec'] - time.time())
     children = recovery_spawn_children(raw_state, payload['attempt'])
-    owner_status = _spawn_record_status(owner)
+    owner_status = 'gone' if payload.get('left') is True else _spawn_record_status(owner)
     child_statuses = [_spawn_record_status(child) for child in children]
     reason = spawn_recovery_reason(state, child_statuses, owner_status, reason)
     return {
@@ -4619,7 +4638,7 @@ def _joinable(snapshot, home: Path, port: int) -> bool:
 
 
 def _unattended_time_left(snapshot) -> float:
-    """Seconds left of the time that the starter, now gone, gave a service that still runs."""
+    """Return how many seconds a start has left after the process that began it stopped waiting or died."""
     if snapshot['owner'] != 'gone' or 'live' not in snapshot['child_statuses']:
         return 0.0
     if snapshot['state'] is None or _ended(snapshot):
@@ -4882,6 +4901,22 @@ class DaemonSpawnAttempt:
             return True
         except (OSError, ValueError, KeyError, TypeError):
             # The next elected spawner retries settlement or bounded recovery.
+            return False
+
+    def leave(self) -> bool:
+        """Stop waiting, but let the service keep starting, so that the next connection can wait for it.
+
+        Returns false if the start has used up its time.
+        """
+        try:
+            pending = read_spawn_pending(self.pending_path)
+            if (pending['attempt'] != self.identity or pending.get('cancelled')
+                    or time.time() >= pending['written_at'] + pending['ready_within_sec']):
+                return False
+            # This process may keep running. Without the mark, other connections would wait for it instead of the service.
+            write_spawn_pending(self.pending_path, {**pending, 'left': True})
+            return True
+        except (OSError, ValueError, KeyError, TypeError):
             return False
 
     def _cancel_pending(self) -> bool:
@@ -5215,6 +5250,13 @@ def spawn_wait_disposition(process) -> str:
     if outcome in SPAWN_OUTCOMES:
         return 'stop'
     return 'unknown' if exited else 'wait'
+
+
+def conclude_spawn_attempt(process, *, ready: bool) -> None:
+    """Clean up after a start that succeeded or failed. If the service is still starting, leave it running."""
+    works = not ready and isinstance(process, DaemonSpawnAttempt) and spawn_wait_disposition(process) == 'wait'
+    if not (works and process.leave()):
+        finish_spawn_attempt(process)
 
 
 def finish_spawn_attempt(process) -> None:
@@ -6180,7 +6222,7 @@ def _wait_local_daemon_identity(
             return False
         if _local_daemon_identity(host, port):
             return True
-        if disposition == 'unknown':
+        if disposition == 'unknown' or native_lifecycle_state() == 'disabled':
             return False
         time.sleep(0.1)
     return (
@@ -6345,26 +6387,28 @@ def _start_and_wait(prefix: list[str], host: str, port: int, *, deadline: float)
             cmd, env=_relay_spawn_env(prefix),
             boot_log=_open_daemon_boot_log(cmd),
             port=port,
-            ready_within_sec=deadline - time.monotonic(),
+            ready_within_sec=max(deadline - time.monotonic(), start_allowance()),
         )
     except SpawnRequestWithdrawn as exc:
         stderr_note(f'daecore relay: {exception_reason(exc)}', bounded=True)
         return None
     if not accepted:
         return None
+    ready = False
     try:
-        return _wait_local_daemon_identity(
+        ready = _wait_local_daemon_identity(
             host, port, max(0.0, deadline - time.monotonic()), process=process,
         )
+        return ready
     finally:
-        finish_spawn_attempt(process)
+        conclude_spawn_attempt(process, ready=ready)
 
 
 def maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
     """Elect one starter across processes, then start or attach within a budget.
 
-    The elected relay holds spawn.lock until its child serves, fails or runs out of time. If the relay dies first, the
-    service's own startup and lifetime leases still let only one serve.
+    The elected relay holds spawn.lock until the service is ready, fails or ``timeout`` is over. If the service is still
+    starting then, it keeps running and the next caller waits for it. The service's own leases let only one serve.
     """
     deadline = time.monotonic() + min(max(0.0, timeout), _MAX_WAIT_SEC)
     try:

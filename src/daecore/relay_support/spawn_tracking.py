@@ -83,7 +83,7 @@ def _spawn_recovery_snapshot(home: Path):
         payload['recovery_reason'] = reason
     remaining = max(0.0, payload['written_at'] + payload['startup_allowance_sec'] - time.time())
     children = spawn_records.recovery_spawn_children(raw_state, payload['attempt'])
-    owner_status = spawn_process._spawn_record_status(owner)
+    owner_status = 'gone' if payload.get('left') is True else spawn_process._spawn_record_status(owner)
     child_statuses = [spawn_process._spawn_record_status(child) for child in children]
     reason = spawn_records.spawn_recovery_reason(state, child_statuses, owner_status, reason)
     return {
@@ -124,7 +124,7 @@ def _joinable(snapshot, home: Path, port: int) -> bool:
 
 
 def _unattended_time_left(snapshot) -> float:
-    """Seconds left of the time that the starter, now gone, gave a service that still runs."""
+    """Return how many seconds a start has left after the process that began it stopped waiting or died."""
     if snapshot['owner'] != 'gone' or 'live' not in snapshot['child_statuses']:
         return 0.0
     if snapshot['state'] is None or _ended(snapshot):
@@ -387,6 +387,22 @@ class DaemonSpawnAttempt:
             return True
         except (OSError, ValueError, KeyError, TypeError):
             # The next elected spawner retries settlement or bounded recovery.
+            return False
+
+    def leave(self) -> bool:
+        """Stop waiting, but let the service keep starting, so that the next connection can wait for it.
+
+        Returns false if the start has used up its time.
+        """
+        try:
+            pending = spawn_records.read_spawn_pending(self.pending_path)
+            if (pending['attempt'] != self.identity or pending.get('cancelled')
+                    or time.time() >= pending['written_at'] + pending['ready_within_sec']):
+                return False
+            # This process may keep running. Without the mark, other connections would wait for it instead of the service.
+            spawn_records.write_spawn_pending(self.pending_path, {**pending, 'left': True})
+            return True
+        except (OSError, ValueError, KeyError, TypeError):
             return False
 
     def _cancel_pending(self) -> bool:
@@ -720,6 +736,13 @@ def spawn_wait_disposition(process) -> str:
     if outcome in spawn_records.SPAWN_OUTCOMES:
         return 'stop'
     return 'unknown' if exited else 'wait'
+
+
+def conclude_spawn_attempt(process, *, ready: bool) -> None:
+    """Clean up after a start that succeeded or failed. If the service is still starting, leave it running."""
+    works = not ready and isinstance(process, DaemonSpawnAttempt) and spawn_wait_disposition(process) == 'wait'
+    if not (works and process.leave()):
+        finish_spawn_attempt(process)
 
 
 def finish_spawn_attempt(process) -> None:

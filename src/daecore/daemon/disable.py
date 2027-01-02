@@ -32,6 +32,9 @@ _IDENTITY_SETTLE_TIMEOUT_SEC = 1.0
 #: clears. Restart separately owns its process-exit budget.
 _DEGRADED_PROCESS_EXIT_TIMEOUT_SEC = 10.0
 
+#: How long to wait for the lease after a hanging start was stopped.
+_SETTLED_LEASE_TIMEOUT_SEC = 5.0
+
 
 def _drop_stale_pidfile() -> None:
     """Remove a pidfile whose recorded process is provably gone.
@@ -101,12 +104,14 @@ def stop_disabled_daemon() -> DaemonControlResult:
     )
     from daecore.relay_support import identity
 
+    def acquire(seconds):
+        return acquire_lifecycle_lease(LifecycleMode.MAINTENANCE, operation='disable', timeout_sec=seconds)
+
     try:
-        attempt = acquire_lifecycle_lease(
-            LifecycleMode.MAINTENANCE,
-            operation='disable',
-            timeout_sec=float(envconf.get('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC')),
-        )
+        attempt = acquire(float(envconf.get('DAECORE_LAUNCHER_SPAWN_BUDGET_SEC')))
+        # A service that is still starting stops by itself after its current step. If it hangs in that step, stop it here.
+        if attempt.lease is None and spawning.settle_abandoned_start(*trust.resolve_endpoint()[1:3]):
+            attempt = acquire(_SETTLED_LEASE_TIMEOUT_SEC)
     except (LifecycleGateError, OSError, TypeError, ValueError) as exc:
         from daecore.term import reason
 

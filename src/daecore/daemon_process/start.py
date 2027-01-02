@@ -357,10 +357,12 @@ class DaemonStartup:
             prepared = self._prepare_listener()
         if not prepared:
             return exit_codes.FAILED
-        try:
-            self._start_publication_workers()
+        with boot_profile.timed('code_load'):
+            # Load the code before starting any threads, because a busy thread can slow this down many times over.
             from daecore.server.transport import run_http
-
+        try:
+            with boot_profile.timed('publication_start'):
+                self._start_publication_workers()
             run_http(host=self.host, port=self.port, listener_failed=self.listener_failed,
                      certificate=self.certificate, private_key=self.private_key,
                      session_end=session_end.heard(lambda: stop.end_with_session(self.pidfile)))
@@ -472,11 +474,10 @@ class DaemonStartup:
 
     def publish(self):
         try:
-            from daecore.daemon.spawning import spawn_timeout
+            from daecore.relay_support.spawn_records import start_allowance
 
-            # A spawner waits this long for publication before it stops an
-            # unpublished child; giving up sooner discards a start it still awaits.
-            window = spawn_timeout()
+            # Connections may wait for this start until its time is over, so do not give up before that.
+            window = start_allowance()
             owned_listener = self._wait_for_listener(window)
             if self.startup_cancel.is_set():
                 return

@@ -56,7 +56,12 @@ relay.daemon_spawn_election = observe
 (root / ('arrived-' + str(os.getpid()))).touch()
 wait_file('begin')
 port = int(os.environ['RELAY_TEST_PORT'])
-assert relay.maybe_spawn_daemon('127.0.0.1', port, 20)
+wait = float(os.environ['RELAY_TEST_WAIT'])
+while not relay.maybe_spawn_daemon('127.0.0.1', port, wait):
+    # Only a test that gives the relay a short time lets it connect again.
+    assert wait < 20
+    with (root / 'gave-up').open('a') as turns:
+        turns.write('.')
 # Like the relay's lease loop, retry while the shared stand-in is busy
 # answering the other relays' health and attach requests.
 deadline = time.monotonic() + 20
@@ -166,7 +171,7 @@ def _flags():
 
 
 @contextlib.contextmanager
-def _race(tmp_path, count):
+def _race(tmp_path, count, *, wait=20):
     from daecore.daemon.tls import generate_identity
     from daecore.private_files import open_private
 
@@ -190,6 +195,7 @@ def _race(tmp_path, count):
         'RELAY_TEST_ROOT': str(root),
         'RELAY_TEST_SOURCE': str(RELAY_FILE),
         'RELAY_TEST_PORT': str(port),
+        'RELAY_TEST_WAIT': str(wait),
     })
     processes = []
     try:
@@ -276,6 +282,28 @@ def test_a_start_outlives_its_relay_until_it_ends_or_its_time_is_over(tmp_path, 
         served = json.loads(out)['daemon']
         assert (served == first) is (start == 'goes on')
         assert [path.name for path in tmp_path.glob('serving-*')] == [f'serving-{served}']
+        assert not list(tmp_path.rglob('spawn-pending.json')), 'the finished start kept its record'
+
+
+@pytest.mark.parametrize('start', ['goes on', 'hangs'])
+def test_a_start_slower_than_one_wait_goes_on_and_is_joined(tmp_path, start):
+    """If the relay stopped a slow start, every new connection would start from the beginning and never get through."""
+    def starts():
+        return {int(path.name.removeprefix('started-')) for path in tmp_path.glob('started-*')}
+
+    gave_up = tmp_path / 'gave-up'
+    with _race(tmp_path, 1, wait=.5) as [relay]:
+        _wait_for(lambda: gave_up.exists() and gave_up.stat().st_size >= 3)
+        [first] = starts()
+        assert psutil.Process(first).is_running(), 'the relay stopped a start that still worked'
+        if start == 'hangs':
+            _let_the_time_of_the_start_run_out(tmp_path)
+            _wait_for(lambda: len(starts()) == 2)
+        (tmp_path / 'release-daemon').touch()
+        out, err = relay.communicate(timeout=20)
+        assert relay.returncode == 0, err
+        assert (json.loads(out)['daemon'] == first) is (start == 'goes on')
+        assert len(starts()) == (1 if start == 'goes on' else 2)
         assert not list(tmp_path.rglob('spawn-pending.json')), 'the finished start kept its record'
 
 

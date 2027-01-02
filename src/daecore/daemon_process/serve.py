@@ -278,6 +278,7 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
     from daecore.inference.model.assets import enforce_read_only_model_opens
     from daecore.server import boot_profile
 
+    boot_profile.process_start()
     # No scheduler or transport may stage models during daemon startup.
     enforce_read_only_model_opens()
     with boot_profile.timed('workspace_authority_recovery'):

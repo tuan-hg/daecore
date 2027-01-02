@@ -20,6 +20,7 @@ from daecore.relay_support import (
     runtime_selection,
     spawn_broker,
     spawn_launch,
+    spawn_records,
     spawn_tracking,
     start_barriers,
     startup_files,
@@ -52,7 +53,7 @@ def _wait_local_daemon_identity(
             return False
         if identity._local_daemon_identity(host, port):
             return True
-        if disposition == 'unknown':
+        if disposition == 'unknown' or start_barriers.native_lifecycle_state() == 'disabled':
             return False
         time.sleep(0.1)
     return (
@@ -217,26 +218,28 @@ def _start_and_wait(prefix: list[str], host: str, port: int, *, deadline: float)
             cmd, env=spawn_launch._relay_spawn_env(prefix),
             boot_log=_open_daemon_boot_log(cmd),
             port=port,
-            ready_within_sec=deadline - time.monotonic(),
+            ready_within_sec=max(deadline - time.monotonic(), spawn_records.start_allowance()),
         )
     except spawn_broker.SpawnRequestWithdrawn as exc:
         diagnostics.stderr_note(f'daecore relay: {diagnostics.exception_reason(exc)}', bounded=True)
         return None
     if not accepted:
         return None
+    ready = False
     try:
-        return _wait_local_daemon_identity(
+        ready = _wait_local_daemon_identity(
             host, port, max(0.0, deadline - time.monotonic()), process=process,
         )
+        return ready
     finally:
-        spawn_tracking.finish_spawn_attempt(process)
+        spawn_tracking.conclude_spawn_attempt(process, ready=ready)
 
 
 def maybe_spawn_daemon(host: str, port: int, timeout: float) -> bool:
     """Elect one starter across processes, then start or attach within a budget.
 
-    The elected relay holds spawn.lock until its child serves, fails or runs out of time. If the relay dies first, the
-    service's own startup and lifetime leases still let only one serve.
+    The elected relay holds spawn.lock until the service is ready, fails or ``timeout`` is over. If the service is still
+    starting then, it keeps running and the next caller waits for it. The service's own leases let only one serve.
     """
     deadline = time.monotonic() + min(max(0.0, timeout), _MAX_WAIT_SEC)
     try:

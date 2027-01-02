@@ -214,8 +214,10 @@ class ServeKeyMaterialTests:
             # Each step before the listener answers is timed, and the first
             # /health answer closes the startup clock.
             assert boot_stages() == [
-                'workspace_authority_recovery', 'singleton_check', 'configuration_pin',
+                'process_start', 'workspace_authority_recovery', 'singleton_check', 'configuration_pin',
                 'store_filesystems', 'key_bootstrap', 'configuration_ready', 'listener_identity',
+                # The code must be loaded before any thread starts.
+                'code_load', 'publication_start',
                 *(['listener_live'] if published else []),
             ]
             assert lock_state.snapshot().locked

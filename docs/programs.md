@@ -190,7 +190,7 @@ The line `DAECORE_PROGRAM` in the file asks for this. In Python the reason is th
 | The connection file is missing | Run `daecore setup`. If the file is still missing, your version is too old: run `daecore update` |
 | `Daecore is turned off` | Run `daecore enable` |
 | `Daecore is updating` | Connect again when the update has finished |
-| `Daecore did not start` | Run `daecore doctor` |
+| `Daecore did not start` | Connect again. On a slow computer, Daecore can take up to three minutes to start and continues in the background. If it still fails, run `daecore doctor` |
 | `models are warming` | Daecore has just started. Ask again in a few seconds |
 
 ## Limits

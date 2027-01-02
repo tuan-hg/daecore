@@ -9,7 +9,7 @@ from daecore.observability import profile_io
 from daecore.relay_support.diagnostics import stderr_note
 
 
-def stage(stage: str, dt_ms: float) -> None:
+def stage(stage: str, dt_ms: float, cpu_ms: float | None = None) -> None:
     """Emit one cold-start profile line.
 
     Format: ``daecore profile: <stage> <dt:.1f>ms``. Greppable for
@@ -32,6 +32,7 @@ def stage(stage: str, dt_ms: float) -> None:
         append_daemon_event(
             'lifecycle.boot_stage', 'info',
             pid=_os.getpid(), stage=stage, duration_ms=round(dt_ms, 1),
+            **({} if cpu_ms is None else {'cpu_ms': round(cpu_ms, 1)}),
         )
     except Exception:  # noqa: BLE001 - telemetry never blocks warmup
         pass
@@ -40,14 +41,25 @@ def stage(stage: str, dt_ms: float) -> None:
     stderr_note(line)
 
 
+def process_start() -> None:
+    """Record how long the process took to get here, which is the time that Python and the command line need to load."""
+    import psutil
+
+    with contextlib.suppress(psutil.Error):
+        stage('process_start', max(0.0, time.time() - psutil.Process().create_time()) * 1000)
+
+
 @contextlib.contextmanager
 def timed(name: str):
-    """Emit one ``stage`` for the block's wall time, also when the block raises."""
-    started = time.perf_counter()
+    """Emit one ``stage`` for the block's wall time, also when the block raises.
+
+    If the processor time of the whole process is much lower, the block waited, for example for the disk.
+    """
+    started, cpu_started = time.perf_counter(), time.process_time()
     try:
         yield
     finally:
-        stage(name, (time.perf_counter() - started) * 1000)
+        stage(name, (time.perf_counter() - started) * 1000, (time.process_time() - cpu_started) * 1000)
 
 
 def state(**state: object) -> None:

@@ -360,9 +360,9 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
     'DAECORE_SPAWN_TIMEOUT': EnvVar(
         'DAECORE_SPAWN_TIMEOUT', float, 60.0,
-        'Seconds a spawner waits for a new service to answer /health, and the '
-        'service waits for its own listener before publishing its pidfile; '
-        'an ONNX cold start can take 30-60s on the first service start',
+        'Seconds one connection waits for a service that is starting. A start that '
+        'still works then goes on, up to three times as long, and the next '
+        'connection joins it',
         OwnerCategory.DAEMON,
     ),
     'DAECORE_LAUNCHER_SPAWN_BUDGET_SEC': EnvVar(
