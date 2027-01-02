@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -24,7 +25,8 @@ from tests._helpers.replies import shown_packet
 from tests._server_test_helpers import configured_server
 
 WORKSPACE, SHOWN_AS = 'ws-test', 'test'
-_SETTINGS = f'schema_version = 2\n[workspace."{WORKSPACE}".discovery]\nenabled = true\n'
+_SETTINGS = (f'schema_version = 2\n[workspace."{WORKSPACE}".discovery]\nenabled = true\n'
+             f'[[workspace."{WORKSPACE}".sources]]\nname = "records"\npath = "filler"\nfiles = ["*.json"]\n')
 _NOTE = '# {title}\n\nThis note records what was decided about {title} and why, for a person to read.\n'
 
 
@@ -103,7 +105,8 @@ class GrowingHome:
     def write(self, path: str, title: str) -> str:
         target = self.root / path
         target.parent.mkdir(exist_ok=True)
-        target.write_text(_NOTE.format(title=title), encoding='utf-8')
+        target.write_text(json.dumps({'about': title}) if target.suffix == '.json' else _NOTE.format(title=title),
+                          encoding='utf-8')
         return path
 
     def update(self, path: str) -> None:

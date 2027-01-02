@@ -92,8 +92,8 @@ def _changes(home, cited: str) -> dict[str, Operation]:
 
 
 def _file_changes(home) -> dict[str, Operation]:
-    def added():
-        return home.write(f'docs/added-{next(home.numbers)}.md', 'a new file'),
+    def added(path='docs/added-{}.md'):
+        return home.write(path.format(next(home.numbers)), 'a new file'),
 
     def deleted():
         path, = added()
@@ -104,6 +104,7 @@ def _file_changes(home) -> dict[str, Operation]:
     return {
         'index an edited file': Operation(home.update, lambda: (_edited(home),)),
         'index a new file': Operation(home.update, added),
+        'index a new declared file': Operation(home.update, lambda: added('filler/added-{}.json')),
         'drop a deleted file': Operation(home.update, deleted),
     }
 
