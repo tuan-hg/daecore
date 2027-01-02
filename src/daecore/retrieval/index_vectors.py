@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from daecore.retrieval import search_cache
 from daecore.retrieval.selection import MEMORY_SCOPE
 from daecore.storage import native
 from daecore.storage.index.errors import SchemaMismatchError
@@ -100,6 +101,56 @@ def _frozen(*arrays):
     for value in arrays:
         value.flags.writeable = False
     return arrays
+
+
+class CodePartitions:
+    """The sign codes one search reads, kept under the revision of each scope and block."""
+
+    def __init__(self, conn, owner, width: int | None = None):
+        self._conn, self._owner, self._width = conn, owner, width
+        self.epochs, self._directory = code_directory(conn)
+
+    def scopes(self) -> list[str]:
+        return sorted(self._directory)
+
+    def blocks(self, scope: str) -> dict[int, int]:
+        """The revision of each block in which this scope holds codes."""
+        return self._directory.get(scope, {})
+
+    def revisions(self, block: int) -> tuple:
+        """What changes with every code of the block, whatever its scope."""
+        return tuple(blocks.get(block) for _, blocks in sorted(self._directory.items()))
+
+    def _key(self, scope, block):
+        return (self._owner, 'codes', scope, block, self.epochs['codes'], self._directory[scope][block])
+
+    def codes(self, scope: str, block: int) -> CodeBlock:
+        def load():
+            return load_code_block(self._conn, scope, block, self._width)
+
+        if self._owner is None:
+            return load()
+        return search_cache.DENSE_CACHE.get(self._key(scope, block), load, lambda value: value.nbytes)
+
+    def offsets(self, scope: str, block: int) -> np.ndarray:
+        """Where in the block this scope's texts lie. Only a search that compares codes loads them for it."""
+        if self._width is not None:
+            return self.codes(scope, block).offsets
+        if held := search_cache.DENSE_CACHE.lookup([self._key(scope, block)]):
+            return next(iter(held.values())).offsets
+        start = block * native.BLOCK_ROWS
+        return np.fromiter((atom - start for atom, in self._conn.execute(
+            'SELECT atom_id FROM search_scope_codes WHERE scope=? AND atom_id>=? AND atom_id<=?',
+            (scope, start, start + native.BLOCK_ROWS - 1))), dtype=np.uint16)
+
+
+def every_text_coded(conn, block: int) -> bool:
+    """Whether each text of the block has a sign code, so that the codes name every live text there."""
+    start = block * native.BLOCK_ROWS
+    texts, codes = conn.execute(
+        'SELECT (SELECT count(*) FROM search_atoms WHERE atom_id>=?1 AND atom_id<=?2), '
+        '(SELECT count(*) FROM vec_codes WHERE rowid>=?1 AND rowid<=?2)', (start, start + native.BLOCK_ROWS - 1)).fetchone()
+    return texts == codes
 
 
 @dataclass(frozen=True)

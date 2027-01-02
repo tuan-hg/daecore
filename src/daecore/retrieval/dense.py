@@ -17,11 +17,11 @@ from functools import cache
 import numpy as np
 
 from daecore import envconf
-from daecore.retrieval import index_vectors, search_cache
+from daecore.retrieval import search_cache
 from daecore.retrieval.allowed_passages import Eligibility
 from daecore.retrieval.capacity import STRATEGY_ID, observe_working_set
 from daecore.retrieval.head_vectors import HeadVectors
-from daecore.retrieval.index_vectors import damaged
+from daecore.retrieval.index_vectors import CodePartitions, damaged
 from daecore.retrieval.selection import scope_matches
 from daecore.storage import native
 from daecore.storage.index.vector_encoding import code_bytes, sign_codes
@@ -174,13 +174,12 @@ class _Sweep:
     population is known only after the last block.
     """
 
-    def __init__(self, conn, owner, queries: _Queries, scopes):
-        self._conn, self._owner = conn, owner
+    def __init__(self, conn, queries: _Queries, partitions: CodePartitions, scopes):
+        self._conn, self._partitions = conn, partitions
         self._width = code_bytes(queries.dimension)
         self._query_codes = sign_codes(queries.vectors, queries.dimension).view('<u8').reshape(
             len(queries.places), self._width // 8)
-        self.epochs, self._directory = index_vectors.code_directory(conn)
-        self._scopes = sorted(name for name in self._directory if scope_matches(name, scopes))
+        self._scopes = [name for name in partitions.scopes() if scope_matches(name, scopes)]
         self._heads = [None] * len(queries.places)
         self._tie_hashes = {}
         self._threads = sweep_threads()
@@ -188,7 +187,7 @@ class _Sweep:
         self.touched_bytes = self.mask_bytes = 0
 
     def run(self, eligibility) -> None:
-        for block in sorted({block for scope in self._scopes for block in self._directory[scope]}):
+        for block in sorted({block for scope in self._scopes for block in self._partitions.blocks(scope)}):
             # One bounded eligibility mask serves every scope and query form.
             # The SQL predicate applies to the same occurrence, before any head
             # is limited. A bitmap also collapses cross-scope copies immediately.
@@ -203,22 +202,13 @@ class _Sweep:
                 # produces the same head without repeating encrypted tie-hash reads.
                 self._keep_nearest(*(_joined(part) for part in zip(*parts, strict=True)))
 
-    def _codes(self, scope, block):
-        def load():
-            return index_vectors.load_code_block(self._conn, scope, block, self._width)
-
-        if self._owner is None:
-            return load()
-        key = (self._owner, 'codes', scope, block, self.epochs['codes'], self._directory[scope][block])
-        return search_cache.DENSE_CACHE.get(key, load, lambda value: value.nbytes)
-
     def _eligible_parts(self, block, eligible):
         """Per scope the block's texts still in ``eligible``, which loses each one it returns."""
         parts = []
         for scope in self._scopes:
-            if block not in self._directory[scope]:
+            if block not in self._partitions.blocks(scope):
                 continue
-            codes = self._codes(scope, block)
+            codes = self._partitions.codes(scope, block)
             self.touched_bytes += codes.nbytes
             self.examined += len(codes.offsets)
             accepted = eligible[codes.offsets]
@@ -278,21 +268,22 @@ def retrieve(conn, owner, query_embeddings, limit, selection, *, stats=None, can
         raise ValueError('query and index vector dimensions differ')
     if owner is not None:
         search_cache.observe_memory_pressure()
-    sweep = _Sweep(conn, owner, queries, selection.scopes)
-    sweep.run(Eligibility(conn, owner, selection, canonical_revision))
+    partitions = CodePartitions(conn, owner, code_bytes(queries.dimension))
+    sweep = _Sweep(conn, queries, partitions, selection.scopes)
+    sweep.run(Eligibility(conn, owner, selection, canonical_revision, partitions=partitions))
     head = coarse_head(sweep.population)
     touched_bytes = sweep.touched_bytes
     if sweep.population:
-        vectors = HeadVectors(conn, owner, queries.dimension, sweep.epochs['vectors'])
+        vectors = HeadVectors(conn, owner, queries.dimension, partitions.epochs['vectors'])
         found = _rescored(vectors, queries, sweep.candidates(head), limit)
         touched_bytes += vectors.touched_bytes
         for place, hits in zip(queries.places, found, strict=True):
             results[place] = hits
     if stats is not None:
         stats.update(population=sweep.examined, eligible_texts=sweep.population, head=min(sweep.population, head),
-                     working_set_bytes=touched_bytes, mask_bytes=sweep.mask_bytes, codes_epoch=sweep.epochs['codes'])
+                     working_set_bytes=touched_bytes, mask_bytes=sweep.mask_bytes, codes_epoch=partitions.epochs['codes'])
     if owner is not None and observe_capacity:
-        observe_working_set(owner, touched_bytes, sweep.epochs['codes'])
+        observe_working_set(owner, touched_bytes, partitions.epochs['codes'])
     return results
 
 

@@ -41,6 +41,8 @@ class CacheOwner:
     # The vector blocks the preload holds. A search reads every other vector by
     # itself instead of looking for blocks that cannot be there.
     held_blocks: frozenset[int] = frozenset()
+    # For each block of texts the revisions of its sign codes, and whether every text there had one then.
+    coded_blocks: dict[int, tuple[tuple, bool]] = field(default_factory=dict)
     capacity: dict = field(default_factory=dict)
 
 

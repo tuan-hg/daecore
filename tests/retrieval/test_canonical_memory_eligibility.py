@@ -108,6 +108,7 @@ def test_a_memory_change_keeps_what_is_known_of_the_files_and_every_selection_ex
     """Files and memories are judged apart, so a saved or retired memory is read alone, also one that shares its text
     with a file, and each selection still returns what a fresh read of everything returns."""
     from daecore.retrieval import allowed_passages
+    from daecore.retrieval.index_vectors import CodePartitions
 
     searcher = native_text_searcher
     files = ChunkSelection.corpus() & ChunkSelection.workspaces(('a',))
@@ -119,8 +120,9 @@ def test_a_memory_change_keeps_what_is_known_of_the_files_and_every_selection_ex
         _put(searcher, path, text, workspace=workspace)
     for record in (shared, kept, retired):
         _project(searcher, record)
-    judged, original = [], allowed_passages.eligibility_mask
-    monkeypatch.setattr(allowed_passages, 'eligibility_mask', lambda *args: judged.append(1) or original(*args))
+    judged, original = [], CodePartitions.offsets
+    monkeypatch.setattr(CodePartitions, 'offsets', lambda self, scope, block: judged.append(scope) or original(self, scope, block))
+    monkeypatch.setattr(allowed_passages, 'eligibility_mask', lambda *_: pytest.fail('read every passage of a block'))
 
     def found():
         return {name: {row['text'] for row in searcher.hybrid_search(
@@ -143,7 +145,7 @@ def test_a_memory_change_keeps_what_is_known_of_the_files_and_every_selection_ex
     assert not judged, 'no file passage changed'
     _put(searcher, 'c.md', 'anchor new file')
     assert found()['both'] == paths | memories | {'anchor new file'}
-    assert judged
+    assert judged == ['corpus:a'], 'one list of files is renewed, once for all three selections'
 
 
 @pytest.mark.parametrize('retirement', ['invalidated', 'superseded'])

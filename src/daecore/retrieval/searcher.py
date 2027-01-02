@@ -40,7 +40,7 @@ from daecore.retrieval.reranking import (
     rerank_requested,
 )
 from daecore.retrieval.resource_budget import INDEX_PAGE_CACHE_KIB
-from daecore.retrieval.selection import ChunkSelection
+from daecore.retrieval.selection import ChunkSelection, with_current_memories
 from daecore.stage_timings import stage
 from daecore.storage.database import DB_ERRORS, DB_OPERATIONAL_ERRORS
 from daecore.storage.index import connections, errors, metadata, model_policy, profiles
@@ -780,26 +780,6 @@ class SemanticSearcher:
             provider=str(getattr(reranker, 'provider', 'GPU')),
         )
 
-
-
-    @staticmethod
-    def _canonical_memory_selection(selection, consent):
-        """Apply canonical eligibility before either lane limits its candidates."""
-        from daecore.memory.policy import canonical_selection_sql
-
-        eligible, parameters = canonical_selection_sql(
-            consent, current=True, database='canonical_memory',
-        )
-        return selection & ChunkSelection(
-            'c.memory_id IS NULL OR EXISTS ('
-            'SELECT 1 FROM canonical_memory.record_queries r '
-            'WHERE r.id=c.memory_id AND (' + eligible + ') '
-            'AND r.content_sha256=(SELECT lower(hex(a.text_sha256_bytes)) '
-            'FROM chunk_search_atoms reference JOIN search_atoms a '
-            'INDEXED BY search_atom_hash_lookup ON a.atom_id=reference.atom_id '
-            'WHERE reference.chunk_id=c.id))', parameters,
-        )
-
     def _ranked_corpus_copy(self, row, selected):
         """Retain a file occurrence of the same ranked text, with its existing score."""
         corpus_selection = selected & ChunkSelection.corpus()
@@ -893,7 +873,7 @@ class SemanticSearcher:
                     selected = selection
                     consent = consent_state() if memory_reader is not None else None
                     if memory_reader is not None:
-                        selected = self._canonical_memory_selection(selection, consent)
+                        selected = with_current_memories(selection, consent)
                     result = self._rank_snapshot(
                         query_text, query_embedding, selection=selected, query_variants=query_variants,
                         rerank=rerank,

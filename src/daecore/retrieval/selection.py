@@ -22,6 +22,10 @@ MEMORY_ROWS_SQL = ('(SELECT o.* FROM chunks held INDEXED BY idx_chunks_memory_id
                    'CROSS JOIN search_occurrences o ON o.id=held.id WHERE held.memory_id IS NOT NULL)')
 
 
+# Which file passages of its scopes a selection admits: every one, every live one, or some the predicate picks.
+EVERY_FILE, LIVE_FILES, SOME_FILES = 'every', 'live', 'some'
+
+
 def scope_matches(scope: str, patterns) -> bool:
     """Whether one partition name is reachable under a scope set."""
     if patterns is None:
@@ -56,6 +60,13 @@ def _union(left, right):
     return frozenset(merged)
 
 
+def _files_of_both(left: str, right: str) -> str:
+    for narrowest in (SOME_FILES, LIVE_FILES):
+        if narrowest in (left, right):
+            return narrowest
+    return EVERY_FILE
+
+
 @dataclass(frozen=True)
 class ChunkSelection:
     """An internal SQL predicate over the canonical chunk alias ``c``.
@@ -63,23 +74,27 @@ class ChunkSelection:
     Only module constructors create predicates; user values are parameters.
     Keeping the predicate in SQLite avoids corpus-sized Python membership sets.
     ``scopes`` bounds the code partitions dense discovery reads; it never widens
-    the SQL predicate.
+    the SQL predicate. ``files`` says what the predicate does to the file passages of those scopes,
+    so a search of whole workspaces can take its texts from the partitions instead.
     """
 
     sql: str = '1'
     parameters: tuple = ()
     scopes: frozenset | None = None
+    files: str = SOME_FILES
 
     def __and__(self, other: ChunkSelection) -> ChunkSelection:
         return ChunkSelection(
             f'({self.sql}) AND ({other.sql})', self.parameters + other.parameters,
-            _intersect(self.scopes, other.scopes),
+            _intersect(self.scopes, other.scopes), _files_of_both(self.files, other.files),
         )
 
     def __or__(self, other: ChunkSelection) -> ChunkSelection:
+        # A side without file passages says nothing about those of the other.
+        files = {side.files for side in (self, other) if not side._memory_only}
         return ChunkSelection(
             f'({self.sql}) OR ({other.sql})', self.parameters + other.parameters,
-            _union(self.scopes, other.scopes),
+            _union(self.scopes, other.scopes), files.pop() if len(files) == 1 else SOME_FILES,
         )
 
     @property
@@ -135,7 +150,7 @@ class ChunkSelection:
     @classmethod
     def corpus(cls) -> ChunkSelection:
         return cls("c.memory_id IS NULL AND c.invalid_at IS NULL AND c.corpus_state='live'",
-                   (), frozenset({CORPUS_SCOPES}))
+                   (), frozenset({CORPUS_SCOPES}), LIVE_FILES)
 
     @classmethod
     def workspaces(cls, workspace_ids) -> ChunkSelection:
@@ -148,7 +163,7 @@ class ChunkSelection:
         # workspace attribution, or the lexical lane would return rows the
         # dense lane never reads.
         return cls(f'c.memory_id IS NULL AND c.workspace_id IN ({placeholders})', values,
-                   frozenset('corpus:' + workspace for workspace in values))
+                   frozenset('corpus:' + workspace for workspace in values), EVERY_FILE)
 
     @classmethod
     def file(cls, workspace_ids, source_path: str, *, seek: bool = True) -> ChunkSelection:
@@ -188,3 +203,21 @@ class ChunkSelection:
             'EXISTS (SELECT 1 FROM search_occurrences c '
             f'WHERE c.atom_id={atom_column} AND ({self.sql}))'
         )
+
+
+def with_current_memories(selection: ChunkSelection, consent) -> ChunkSelection:
+    """The selection with the memories the store still holds as eligible, so both lanes judge them before any limit."""
+    from daecore.memory.policy import canonical_selection_sql
+
+    eligible, parameters = canonical_selection_sql(
+        consent, current=True, database='canonical_memory',
+    )
+    return selection & ChunkSelection(
+        'c.memory_id IS NULL OR EXISTS ('
+        'SELECT 1 FROM canonical_memory.record_queries r '
+        'WHERE r.id=c.memory_id AND (' + eligible + ') '
+        'AND r.content_sha256=(SELECT lower(hex(a.text_sha256_bytes)) '
+        'FROM chunk_search_atoms reference JOIN search_atoms a '
+        'INDEXED BY search_atom_hash_lookup ON a.atom_id=reference.atom_id '
+        'WHERE reference.chunk_id=c.id))', parameters, files=EVERY_FILE,
+    )

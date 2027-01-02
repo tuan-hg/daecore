@@ -97,27 +97,26 @@ def test_foreign_text_statistics_invalidate_a_scoped_candidate_cache(native_text
 
 
 def test_foreign_writes_preserve_scoped_masks_and_unchanged_term_statistics(native_text_searcher, monkeypatch):
-    from daecore.retrieval import allowed_passages
+    from daecore.retrieval.index_vectors import CodePartitions
 
     searcher = native_text_searcher
     _put(searcher, 'local.md', 'anchor shared', workspace='a')
     selection = ChunkSelection.corpus() & ChunkSelection.workspaces(('a',))
-    reads = []
-    original = allowed_passages.eligibility_mask
+    reads, original = [], CodePartitions.offsets
 
-    def counted(*args):
-        reads.append(1)
-        return original(*args)
+    def counted(self, scope, block):
+        reads.append((scope, block))
+        return original(self, scope, block)
 
-    monkeypatch.setattr(allowed_passages, 'eligibility_mask', counted)
+    monkeypatch.setattr(CodePartitions, 'offsets', counted)
     first = _search(searcher, selection=selection)
-    assert len(reads) == 1
+    assert reads == [('corpus:a', 0)]
     _put(searcher, 'copy.md', 'anchor shared', workspace='b')
     assert _search(searcher, selection=selection).stages['first_stage_cached'] is True
     _put(searcher, 'foreign.md', 'anchor new foreign text', workspace='b')
     after = _search(searcher, selection=selection)
     assert after.stages['first_stage_cached'] is False, 'new global term statistics require fresh keyword scoring'
-    assert len(reads) == 1, 'foreign writes cannot change this scope membership'
+    assert reads == [('corpus:a', 0)], 'foreign writes cannot change this scope membership'
     assert _rows(after) == _rows(first)
 
 
