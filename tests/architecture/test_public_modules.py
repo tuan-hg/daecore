@@ -373,6 +373,7 @@ PUBLIC_MODULES = {
         'daecore.storage.index.profiles',
         'daecore.storage.index.schema',
         'daecore.storage.index.search_atoms',
+        'daecore.storage.index.shared_cleanup',
         'daecore.storage.index.shared_generations',
         'daecore.storage.index.snapshots',
         'daecore.storage.index.text_match',
@@ -525,11 +526,23 @@ FAULT_TEST_INTERNALS = {
         'tests/storage/test_fs_safety.py':
             'drive types, reparse points, mount evidence and the cache clock a test machine cannot produce',
     },
+    'daecore.storage.index.shared_collection': {
+        'tests/storage/test_shared_objects.py':
+            'one release step of a retired root, with a failure after its commit',
+        'tests/storage/test_shared_generations.py':
+            'the release queue started at a chosen payload, and a payload over the size limit',
+    },
+    'daecore.storage.index.shared_layout': {
+        'tests/storage/test_shared_generations.py': 'the file names a catalog stores for its roots',
+    },
     'daecore.storage.index.shared_objects': {
         'tests/storage/test_shared_objects.py':
             'damaged catalog rows and allocations before any descriptor exists',
         'tests/storage/test_shared_generations.py':
             'catalog handles held while descriptors are damaged or gone',
+    },
+    'daecore.storage.index.shared_root': {
+        'tests/storage/test_shared_objects.py': 'the turns and pauses while many references are linked',
     },
 }
 PLUGIN_MODULES = frozenset({'assurance', 'assurance_provider'})

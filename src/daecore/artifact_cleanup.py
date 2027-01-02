@@ -85,7 +85,7 @@ def incremental_cleanup_owners(home: Path, *, index_path: Path | None = None):
     from daecore.daemon.relocation.copy import relocation_work_home
     from daecore.daemon.relocation.retirement import collect_relocation_artifacts
     from daecore.daemon.runtime_retirement import collect_runtime_artifacts
-    from daecore.storage.index.shared_generations import collect_shared_storage
+    from daecore.storage.index.shared_cleanup import collect_shared_storage
 
     return (
         (home / 'work', lambda: collect_completed_operation_work(home)),

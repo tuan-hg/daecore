@@ -374,7 +374,7 @@ def test_action_page_never_splits_a_diagnostic_family(tmp_path, monkeypatch):
 
 def test_diagnostic_expiry_waits_for_actual_reader_and_preserves_snapshot(tmp_path, clock):
     from daecore.storage.index.payloads import verify_payloads
-    from daecore.storage.index.shared_generations import collect_shared_storage
+    from daecore.storage.index.shared_cleanup import collect_shared_storage
     from tests.storage.test_search_atoms import _put
 
     base = tmp_path / 'index.db'

@@ -17,7 +17,8 @@ from pathlib import Path
 
 from daecore.storage.index.errors import SchemaMismatchError
 from daecore.storage.index.schema import drop_digest_storage
-from daecore.storage.index.shared_objects import BATCH_ROWS, SharedObjects, path_locator
+from daecore.storage.index.shared_layout import BATCH_ROWS, path_locator
+from daecore.storage.index.shared_objects import SharedObjects
 
 STAGING_BYTES = 32 << 20
 # The most text one verification read holds at once, unless a single text is larger.

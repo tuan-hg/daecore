@@ -5,7 +5,7 @@ from contextlib import closing
 import pytest
 
 from daecore.storage.database import open_encrypted_db
-from daecore.storage.index import connections, errors, shared_generations
+from daecore.storage.index import connections, errors, shared_cleanup
 from daecore.storage.index import key as index_key
 from daecore.storage.index.payloads import IndexPayloads, reference_batches, unreferenced_payloads
 
@@ -65,7 +65,7 @@ def test_snapshot_and_reclamation_preserve_every_current_reference(tmp_path, mon
 
     connections.snapshot_index_copy(source, snapshot)
     source.unlink()
-    results = list(shared_generations.collect_shared_storage(source, seconds=60.0))
+    results = list(shared_cleanup.collect_shared_storage(source, seconds=60.0))
     assert [result.status for result in results] == ['changed'], results
     with closing(open_encrypted_db(catalog_path, KEY, mode='recovery-ro')) as catalog:
         assert catalog.execute('SELECT 1 FROM objects WHERE digest=?', (orphan,)).fetchone() is None

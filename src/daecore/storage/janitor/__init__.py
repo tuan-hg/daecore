@@ -62,7 +62,7 @@ def collect_released_work(
 ) -> dict:
     """A short scheduler pass; canonical stores are never opened here."""
     require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
-    from daecore.storage.index.shared_generations import collect_shared_storage
+    from daecore.storage.index.shared_cleanup import collect_shared_storage
 
     def collect():
         results = list(released_work(home))

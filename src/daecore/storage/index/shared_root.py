@@ -1,0 +1,283 @@
+"""One leased root of the shared payload catalog: what its generation reads, writes and protects."""
+from __future__ import annotations
+
+import hashlib
+import time
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from itertools import islice
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from daecore.storage.index import shared_collection
+from daecore.storage.index.errors import SchemaMismatchError
+from daecore.storage.index.shared_layout import (
+    ACQUISITIONS,
+    bounded_window,
+    path_locator,
+    reference_window,
+    root_id,
+)
+
+if TYPE_CHECKING:
+    from daecore.storage.index.shared_objects import SharedObjects
+
+# Linking a large index's references takes minutes, while other catalog writers wait at most 5 s for the write lock.
+# Windows therefore share one commit for at most the hold, then the lock stays free for longer than SQLite's
+# longest busy-retry step (100 ms), so a waiting writer gets its turn. One turn reads about 4 MB of references ahead.
+_LINK_TURN_WINDOWS = 256
+_LINK_HOLD_SECONDS = 1.0
+_LINK_YIELD_SECONDS = 0.15
+
+
+class Root:
+    """Leased catalog membership; callers cannot use it after its context ends."""
+
+    def __init__(self, catalog: SharedObjects, identity: str, exclusive: bool):
+        self._catalog = catalog
+        self.identity = identity
+        self._exclusive = exclusive
+        self._active = True
+        self._document = None
+
+    def _check(self) -> None:
+        if not self._active:
+            raise RuntimeError('retrieval root lease has ended')
+
+    def end(self) -> None:
+        """Refuse every later use. The catalog ends a root together with its lease."""
+        self._active = False
+
+    def _require_exclusive(self, refusal: str) -> None:
+        self._check()
+        if not self._exclusive:
+            raise RuntimeError(refusal)
+
+    @contextmanager
+    def track_acquisitions(self, operation: str) -> Iterator[None]:
+        """Bind insertions by this connection to rollback, including triggers and reuse."""
+        self._check()
+        operation, root = root_id(operation), root_id(self.identity)
+        entries = (('objects', 'object'), ('text_atoms', 'atom'), ('root_objects', 'membership'))
+        with self._catalog._transaction() as conn:
+            if not conn.execute("SELECT 1 FROM sqlite_schema WHERE name='publication_acquisitions'").fetchone():
+                conn.execute(ACQUISITIONS)
+            for table, kind in entries:
+                guard = f" WHEN NEW.root='{root}'" if table == 'root_objects' else ''
+                conn.execute(f"CREATE TEMP TRIGGER track_{table} AFTER INSERT ON main.{table}{guard} BEGIN "
+                             f"INSERT INTO publication_acquisitions VALUES('{operation}','{root}','{kind}',NEW.digest); END")
+
+        try:
+            yield
+        finally:
+            with self._catalog._transaction() as conn:
+                for table, _ in entries:
+                    conn.execute(f'DROP TRIGGER temp.track_{table}')
+
+    @contextmanager
+    def document_write(self):
+        """Only the document's own text and payload batches can join this transaction."""
+        self._check()
+        with self._catalog._write_transaction():
+            self._document = object()
+            try:
+                yield self._document
+            finally:
+                self._document = None
+
+    @contextmanager
+    def _payload_write(self, document):
+        if document is None:
+            with self._catalog._transaction() as conn:
+                yield conn
+        else:
+            with self._catalog._lock:
+                if document is not self._document:
+                    raise RuntimeError('payload batch belongs to another or completed document')
+                yield self._catalog._conn
+
+    def put(self, payloads: Iterable[bytes], *, document=None) -> list[bytes]:
+        """Save exact bytes and protect them together, in this batch or the enclosing document write."""
+        self._check()
+        rows = _payload_window(payloads)
+        with self._payload_write(document) as conn:
+            return self._put(conn, rows)
+
+    def _put(self, conn, rows: list[bytes], *, repaired: set[bytes] | None = None) -> list[bytes]:
+        keys = [hashlib.sha256(payload).digest() for payload in rows]
+        values = dict(zip(keys, rows, strict=True))
+        if any(values[key] != value for key, value in zip(keys, rows, strict=True)):
+            raise SchemaMismatchError('Shared retrieval payload content identities conflict.')
+        if not keys:
+            return keys
+        found = dict(conn.execute(f'SELECT digest,data FROM objects WHERE digest IN ({_marks(values)})', list(values)))
+        for key, prior in found.items():
+            if prior != values[key]:
+                _repair_damaged(conn, key, prior, values[key], repaired)
+        if repaired is not None:
+            repaired.update(values.keys() - found.keys())
+        conn.executemany('INSERT INTO objects(digest,data) VALUES(?,?)',
+                         ((key, value) for key, value in values.items() if key not in found))
+        conn.executemany('INSERT OR IGNORE INTO root_objects(root,digest) VALUES(?,?)',
+                         ((self.identity, key) for key in values))
+        return keys
+
+    def repair(self, payload: bytes) -> tuple[bytes, bool]:
+        """Restore damaged bytes to their existing content identity, never change it.
+
+        This explicit repair is durable before the index transaction. Restoring
+        bytes whose checksum failed benefits every retained generation; rolling
+        back a metadata edit must not bring the corruption back.
+        """
+        return self.repair_many([payload])[payload]
+
+    def repair_many(self, payloads: Iterable[bytes]) -> dict[bytes, tuple[bytes, bool]]:
+        """Protect a writer's window in one commit, before it writes descriptor references."""
+        self._check()
+        rows = _payload_window(payloads)
+        if not rows:
+            return {}
+        repaired = set()
+        with self._catalog._transaction() as conn:
+            keys = self._put(conn, rows, repaired=repaired)
+        return {payload: (key, key in repaired) for payload, key in zip(rows, keys, strict=True)}
+
+    def texts(self, values: Iterable[str], *, document=None) -> list[tuple[int, str]]:
+        """Allocate stable exact-text atoms shared by every generation."""
+        self._check()
+        rows = bounded_window(values)
+        if any(type(value) is not str for value in rows):
+            raise TypeError('retrieval text must be a string')
+        with self._payload_write(document) as conn:
+            keys = self._put(conn, [value.encode('utf-8') for value in rows])
+            if not keys:
+                return []
+            query = f'SELECT digest,atom_id FROM text_atoms WHERE digest IN ({_marks(keys)})'
+            atoms = dict(conn.execute(query, keys))
+            conn.executemany('INSERT INTO text_atoms(digest) VALUES(?)',
+                             ((key,) for key in dict.fromkeys(keys) if key not in atoms))
+            atoms.update(conn.execute(query, keys))
+            return [(int(atoms[key]), key.hex()) for key in keys]
+
+    def link(self, references: Iterable[bytes]) -> None:
+        """Reuse existing bytes without reading or copying their payloads."""
+        self.link_batches((references,))
+
+    def link_batches(self, batches: Iterable[Iterable[bytes]]) -> None:
+        """Protect a descriptor's references, a bounded number of windows at a time.
+
+        The windows are read while others can write, because a read can be slow. A turn then links them in one
+        transaction of up to ``_LINK_HOLD_SECONDS``. A missing reference rolls back its own transaction's links; links
+        committed before it stay with the root until the root is collected, as with any interrupted root.
+        """
+        self._check()
+        windows = (keys for keys in map(reference_window, batches) if keys)
+        turn = list(islice(windows, _LINK_TURN_WINDOWS))
+        while turn:
+            linked = self._link_turn(turn)
+            turn = turn[linked:] or list(islice(windows, _LINK_TURN_WINDOWS))
+            if turn:
+                time.sleep(_LINK_YIELD_SECONDS)
+
+    def _link_turn(self, turn: list[list[bytes]]) -> int:
+        """Link windows in one transaction until its time is up, and return how many were linked."""
+        with self._catalog._transaction() as conn:
+            release, linked = time.monotonic() + _LINK_HOLD_SECONDS, 0
+            for keys in turn:
+                placeholders = _marks(keys)
+                count = conn.execute(f'SELECT count(*) FROM objects WHERE digest IN ({placeholders})', keys).fetchone()[0]
+                if count != len(set(keys)):
+                    raise SchemaMismatchError('Shared retrieval payload is missing; rebuild the search index.')
+                conn.execute('INSERT OR IGNORE INTO root_objects(root,digest) '
+                             f'SELECT ?,digest FROM objects WHERE digest IN ({placeholders})', (self.identity, *keys))
+                linked += 1
+                if time.monotonic() >= release:
+                    break
+        return linked
+
+    def read(self, references: Iterable[bytes]) -> list[bytes]:
+        """Read a bounded batch in request order, refusing missing or corrupt bytes."""
+        self._check()
+        keys = reference_window(references)
+        if not keys:
+            return []
+        with self._catalog._lock:
+            rows = self._catalog._conn.execute(
+                'SELECT o.digest,o.data FROM objects o WHERE object_id IN ('
+                'SELECT p.object_id FROM root_objects r JOIN objects p ON p.digest=r.digest '
+                f'WHERE r.root=? AND r.digest IN ({_marks(keys)})) ORDER BY object_id', (self.identity, *keys),
+            ).fetchall()
+        found = dict(rows)
+        if set(found) != set(keys):
+            raise SchemaMismatchError('Retrieval root references missing shared data; rebuild the search index.')
+        if any(hashlib.sha256(payload).digest() != key for key, payload in found.items()):
+            raise SchemaMismatchError('Shared retrieval payload failed its content identity check.')
+        return [found[key] for key in keys]
+
+    def pending(self) -> list[bytes]:
+        """New protective references that may have outlived an interrupted write."""
+        self._check()
+        return shared_collection.pending_references(self._catalog, self.identity)
+
+    def collection_after(self) -> bytes:
+        """Descriptor withdrawals share one circular order, separate from pending refs."""
+        self._check()
+        return shared_collection.cursor(self._catalog, self.identity, withdrawals=True)
+
+    def settle(self, references: Iterable[bytes], *, retained: set[bytes],
+               withdrawals: bool = False) -> tuple[int, list[bytes]]:
+        """Release the references not retained, and return the exact keys safe to acknowledge."""
+        self._require_exclusive('payload reclamation requires exclusive root ownership')
+        return shared_collection.settle_references(self._catalog, self.identity, references,
+                                                   retained=retained, withdrawals=withdrawals)
+
+    def protected_files(self) -> list[tuple[str, Path]]:
+        """Each registered descriptor's stored locator and the path it names."""
+        self._check()
+        with self._catalog._lock:
+            locators = [r[0] for r in self._catalog._conn.execute(
+                'SELECT path FROM root_files WHERE root=?', (self.identity,),
+            )]
+        return [(locator, self._catalog.path.parent / locator) for locator in locators]
+
+    def release_file(self, locator: str) -> None:
+        """Withdraw one descriptor's protection under the exclusive lifetime lease."""
+        self._require_exclusive('descriptor release requires exclusive root ownership')
+        with self._catalog._transaction() as conn:
+            conn.execute('DELETE FROM root_files WHERE root=? AND path=?', (self.identity, locator))
+
+    def protect_file(self, path: Path) -> None:
+        """Register a generation or rollback descriptor before publishing it."""
+        self._check()
+        locator = path_locator(Path(path), self._catalog.path.parent)
+        with self._catalog._transaction() as conn:
+            conn.execute('INSERT OR IGNORE INTO root_files VALUES(?,?)', (self.identity, locator))
+
+    def retire(self) -> None:
+        """Only an exclusive lifetime lease may make this root collectible."""
+        self._require_exclusive('retrieval root retirement requires its exclusive lifetime lease')
+        with self._catalog._transaction() as conn:
+            if conn.execute('SELECT 1 FROM root_files WHERE root=? LIMIT 1', (self.identity,)).fetchone():
+                raise RuntimeError('retrieval root still protects a generation or rollback file')
+            conn.execute('UPDATE roots SET retired=1 WHERE id=?', (self.identity,))
+        self._active = False
+
+
+def _payload_window(payloads: Iterable[bytes]) -> list[bytes]:
+    rows = bounded_window(payloads)
+    if any(type(payload) is not bytes for payload in rows):
+        raise TypeError('shared retrieval payloads must be bytes')
+    return rows
+
+
+def _marks(values) -> str:
+    return ','.join('?' for _ in values)
+
+
+def _repair_damaged(conn, key: bytes, prior: bytes, value: bytes, repaired: set[bytes] | None) -> None:
+    if repaired is None:
+        raise SchemaMismatchError('Shared retrieval payload differs from its content identity.')
+    if hashlib.sha256(prior).digest() == key:
+        raise SchemaMismatchError('Shared retrieval payload content identities conflict.')
+    conn.execute('UPDATE objects SET data=? WHERE digest=?', (value, key))
+    repaired.add(key)

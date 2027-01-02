@@ -14,11 +14,12 @@ from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index import key as index_key
 from daecore.storage.index.errors import SchemaMismatchError
 from daecore.storage.index.payloads import reference_batches, verify_payloads
-from daecore.storage.index.shared_generations import (
+from daecore.storage.index.shared_cleanup import (
     RootCollection,
     collect_roots,
     sweep_retained_root,
 )
+from daecore.storage.index.shared_collection import collect, remove_cursor
 from daecore.storage.index.shared_objects import SharedObjects
 from tests.storage.test_search_atoms import _put
 
@@ -106,7 +107,7 @@ def test_byte_bounded_withdrawal_acknowledges_only_the_settled_keys(generation):
     path, catalog_path, identity = generation
     with SharedObjects(catalog_path, KEY) as catalog:
         _drain(catalog)
-        catalog._remove_cursor(identity)  # Start this exact-order acknowledgement scenario at the first key.
+        remove_cursor(catalog, identity)  # Start this exact-order acknowledgement scenario at the first key.
         with catalog.root(identity, exclusive=True) as root:
             references = root.put([bytes([i]) * (1 << 20) for i in range(16)])
         with closing(open_encrypted_db(path, KEY)) as metadata:
@@ -128,7 +129,7 @@ def test_byte_bounded_withdrawal_acknowledges_only_the_settled_keys(generation):
 
 def test_rebound_descriptor_validation_keeps_the_collection_deadline(generation, monkeypatch):
     from daecore.storage.database import open_encrypted_db
-    from daecore.storage.index.shared_objects import path_locator
+    from daecore.storage.index.shared_layout import path_locator
 
     path, old_path, _identity = generation
     new_path = path.with_name(path.name + '.objects-' + 'f' * 32 + '.enc')
@@ -170,7 +171,7 @@ def test_a_full_deferred_prefix_cannot_hide_later_work_after_reopening(generatio
     from itertools import islice
 
     from daecore.storage.database import open_encrypted_db
-    from daecore.storage.index import shared_objects
+    from daecore.storage.index import shared_collection
 
     path, catalog_path, identity = generation
     small = max((bytes([i]) for i in range(256)), key=lambda body: hashlib.sha256(body).digest())
@@ -181,7 +182,7 @@ def test_a_full_deferred_prefix_cannot_hide_later_work_after_reopening(generatio
                    key=lambda body: hashlib.sha256(body).digest())
     with SharedObjects(catalog_path, KEY) as catalog:
         _drain(catalog)
-        catalog._remove_cursor(identity)  # Force the first inspection to encounter the whole deferred prefix.
+        remove_cursor(catalog, identity)  # Force the first inspection to encounter the whole deferred prefix.
         if queue == 'retired':
             with catalog.create_root() as root:
                 identity = root.identity
@@ -192,7 +193,7 @@ def test_a_full_deferred_prefix_cannot_hide_later_work_after_reopening(generatio
                 root.settle(references[:512], retained=set(references[:512]))
             if queue == 'retired':
                 root.retire()
-        catalog._remove_cursor(identity)
+        remove_cursor(catalog, identity)
         withdrawals = references[:512] if queue == 'both' else references
         if queue in {'withdrawals', 'both'}:
             with closing(open_encrypted_db(path, KEY)) as metadata:
@@ -200,10 +201,10 @@ def test_a_full_deferred_prefix_cannot_hide_later_work_after_reopening(generatio
                 metadata.commit()
         # Scale the body limit only: real storage, the 512-row window and all
         # ownership/SQL behavior remain. A full-size fixture would exceed 16 GiB.
-        monkeypatch.setattr(shared_objects, '_MAX_COLLECTION_OBJECT_BYTES', 1)
+        monkeypatch.setattr(shared_collection, '_MAX_OBJECT_BYTES', 1)
         if queue == 'retired':
-            with pytest.raises(shared_objects.CollectionDeferred):
-                catalog.collect(identity)
+            with pytest.raises(shared_collection.CollectionDeferred):
+                collect(catalog, identity)
         else:
             with catalog.root(identity, exclusive=True) as root:
                 deferred = sweep_retained_root(root, [path], KEY)
@@ -211,7 +212,7 @@ def test_a_full_deferred_prefix_cannot_hide_later_work_after_reopening(generatio
         assert catalog._conn.execute('SELECT 1 FROM objects WHERE digest=?', (small_key,)).fetchone()
     with SharedObjects(catalog_path, KEY) as catalog:
         if queue == 'retired':
-            assert catalog.collect(identity).references_removed == 1
+            assert collect(catalog, identity).references_removed == 1
         else:
             with catalog.root(identity, exclusive=True) as root:
                 assert sweep_retained_root(root, [path], KEY) == RootCollection(0, 1, 1)
@@ -227,7 +228,7 @@ def test_a_full_deferred_prefix_cannot_hide_later_work_after_reopening(generatio
 @pytest.mark.usefixtures('artifact_prune_authority')
 def test_maintenance_returns_the_writer_slot_after_one_payload_batch(generation):
     from daecore.storage.database import open_encrypted_db
-    from daecore.storage.index.shared_generations import collect_shared_storage
+    from daecore.storage.index.shared_cleanup import collect_shared_storage
 
     base, path, serving = generation
     with SharedObjects(path, KEY) as catalog, catalog.root(serving):
@@ -267,7 +268,7 @@ def _retired_root(catalog):
 @pytest.mark.usefixtures('artifact_prune_authority')
 def test_a_pass_collects_after_its_closing_checkpoint_is_cut_short(generation, monkeypatch):
     from daecore import sqlite_space
-    from daecore.storage.index.shared_generations import collect_shared_storage
+    from daecore.storage.index.shared_cleanup import collect_shared_storage
 
     base, path, serving = generation
     with SharedObjects(path, KEY) as catalog, catalog.root(serving):
@@ -293,7 +294,7 @@ def test_intermittent_serving_reads_do_not_stop_payload_collection(generation):
     import threading
 
     from daecore.storage.database import open_encrypted_db
-    from daecore.storage.index.shared_generations import collect_shared_storage
+    from daecore.storage.index.shared_cleanup import collect_shared_storage
 
     base, path, serving = generation
     with SharedObjects(path, KEY) as catalog, catalog.root(serving):
@@ -328,7 +329,7 @@ def test_intermittent_serving_reads_do_not_stop_payload_collection(generation):
 
 @pytest.mark.usefixtures('artifact_prune_authority')
 def test_blocked_retired_root_does_not_starve_later_payload_cleanup(generation, monkeypatch):
-    from daecore.storage.index.shared_generations import collect_shared_storage
+    from daecore.storage.index.shared_cleanup import collect_shared_storage
 
     path, catalog_path, serving_root = generation
     with SharedObjects(catalog_path, KEY) as catalog:
@@ -378,7 +379,7 @@ def test_numeric_retirement_preserves_actual_readers_and_snapshot_roots(generati
         prune_generations,
     )
     from daecore.storage.index.pointer import generation_path
-    from daecore.storage.index.shared_generations import collect_shared_storage
+    from daecore.storage.index.shared_cleanup import collect_shared_storage
 
     base, _catalog, _root = generation
     old, previous, current = [generation_path(base, number) for number in (1, 2, 3)]
@@ -641,7 +642,7 @@ def test_publication_refuses_a_passage_bound_to_another_valid_text(generation):
 
 def test_empty_catalog_removal_waits_for_idle_handles_and_retries(generation):
     from daecore.storage.index.errors import SchemaMismatchError
-    from daecore.storage.index.shared_generations import remove_empty_catalog
+    from daecore.storage.index.shared_cleanup import remove_empty_catalog
 
     path, catalog_path, _ = generation
     path.unlink()
@@ -791,7 +792,7 @@ def test_missing_catalog_still_allows_rebuild_metadata(generation):
 @pytest.mark.usefixtures('artifact_prune_authority')
 @pytest.mark.parametrize('rotation', [0, 1, 2])
 def test_a_slow_catalog_cannot_starve_the_catalogs_after_it(tmp_path, monkeypatch, rotation):
-    from daecore.storage.index import pointer, shared_generations
+    from daecore.storage.index import pointer, shared_cleanup
 
     catalogs = [tmp_path / f'index.db.objects-{letter * 32}.enc' for letter in 'abc']
     served = []
@@ -804,10 +805,10 @@ def test_a_slow_catalog_cannot_starve_the_catalogs_after_it(tmp_path, monkeypatc
 
     monkeypatch.setattr(index_key, 'key_for_open', lambda **_: KEY)
     monkeypatch.setattr(pointer, 'catalog_paths', lambda _base: iter(catalogs))
-    monkeypatch.setattr(shared_generations, 'rotation_start', lambda count: rotation % count)
-    monkeypatch.setattr(shared_generations, 'remove_empty_catalog', first_spends_its_whole_share)
+    monkeypatch.setattr(shared_cleanup, 'rotation_start', lambda count: rotation % count)
+    monkeypatch.setattr(shared_cleanup, 'remove_empty_catalog', first_spends_its_whole_share)
 
-    outcomes = list(shared_generations.collect_shared_storage(tmp_path / 'index.db', seconds=0.3))
+    outcomes = list(shared_cleanup.collect_shared_storage(tmp_path / 'index.db', seconds=0.3))
 
     assert served == catalogs[rotation:] + catalogs[:rotation]
     assert [outcome.status for outcome in outcomes] == ['removed'] * 3

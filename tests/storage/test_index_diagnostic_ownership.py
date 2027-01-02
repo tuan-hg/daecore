@@ -16,7 +16,7 @@ from daecore.storage.index import diagnostics, pointer
 from daecore.storage.index import key as index_key
 from daecore.storage.index.generations import candidates, lease, publication
 from daecore.storage.index.pointer import catalog_paths
-from daecore.storage.index.shared_generations import collect_shared_storage
+from daecore.storage.index.shared_cleanup import collect_shared_storage
 from tests._helpers.index_diagnostics import maintained, write_diagnostic
 from tests._helpers.processes import PROCESS_START
 from tests.storage.test_index_diagnostics import KEY, _candidate, _cleanup

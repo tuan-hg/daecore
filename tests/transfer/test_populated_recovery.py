@@ -20,7 +20,7 @@ from daecore.storage.index.connections import open_db_readonly, snapshot_index_c
 from daecore.storage.index.generations import candidates, lease, publication, retention
 from daecore.storage.index.payloads import read_text_payloads, reference_batches, verify_payloads
 from daecore.storage.index.pointer import generation_activation_marker, pointer_path
-from daecore.storage.index.shared_generations import collect_shared_storage
+from daecore.storage.index.shared_cleanup import collect_shared_storage
 from daecore.testing.crashpoints import CRASH_EXIT_CODE
 from daecore.transfer.completion import result_path
 from daecore.transfer.contracts import PUBLICATION_OPERATION_TYPE

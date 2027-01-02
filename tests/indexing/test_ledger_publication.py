@@ -429,7 +429,7 @@ def _clean_shared_storage(workspaces: _Workspaces) -> None:
     from daecore.operations.contract import Initiator
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
     from daecore.operations.runtime import operation_scope
-    from daecore.storage.index.shared_generations import collect_shared_storage
+    from daecore.storage.index.shared_cleanup import collect_shared_storage
 
     base = workspaces.config.index_path
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):

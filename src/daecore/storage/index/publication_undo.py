@@ -193,7 +193,8 @@ class _ProjectionRestore:
     def settle(self, base, key, *, undo):
         from daecore.storage.index.generations.retention import remove_generation_family
         from daecore.storage.index.pointer import logical_index_base
-        from daecore.storage.index.shared_generations import remove_empty_catalog
+        from daecore.storage.index.shared_cleanup import remove_empty_catalog
+        from daecore.storage.index.shared_collection import collect, retire_orphan_witness
         from daecore.storage.index.shared_objects import SharedObjects
         from daecore.testing.crashpoints import crashpoint
 
@@ -225,7 +226,7 @@ class _ProjectionRestore:
                     raise RuntimeError('shared search storage changed identity during publication')
                 shared.settle_acquisitions(self.operation, root, undo=undo)
                 if first and undo and shared.root_retired(root) is None:
-                    shared.retire_orphan_witness(root)
+                    retire_orphan_witness(shared, root)
                 if first and undo and shared.root_retired(root) is not None:
                     if not shared.root_retired(root):
                         with shared.root(root, exclusive=True) as held:
@@ -234,7 +235,7 @@ class _ProjectionRestore:
                                     held.release_file(locator)
                             held.retire()
                     while shared.root_retired(root):
-                        step = shared.collect(root)
+                        step = collect(shared, root)
                         if step is None or step.error:
                             raise RuntimeError('shared search storage could not release the private generation')
             if first and undo and not remove_empty_catalog(Path(catalog), key, expected_identity=identity):

@@ -229,7 +229,7 @@ def snapshot_index_copy(
             conn.backup(destination)
             if owner is not None:
                 from daecore.storage.index.payloads import reference_batches
-                from daecore.storage.index.shared_objects import path_locator
+                from daecore.storage.index.shared_layout import path_locator
 
                 catalog = owner.catalog
                 protection = ownership.enter_context(catalog.create_root(target))

@@ -14,7 +14,8 @@ import pytest
 from daecore._exclusive_lock import LockHeldError, acquire_lease
 from daecore.storage.database import DB_DATABASE_ERRORS, open_encrypted_db
 from daecore.storage.index.errors import SchemaMismatchError
-from daecore.storage.index.shared_generations import collect_roots
+from daecore.storage.index.shared_cleanup import collect_roots
+from daecore.storage.index.shared_collection import collect
 from daecore.storage.index.shared_objects import SharedObjects
 
 KEY = bytes(range(32))
@@ -127,7 +128,7 @@ def test_creation_lease_protects_an_unpublished_descriptor(catalog, tmp_path):
         references = root.put([b'prepared before metadata'])
         with SharedObjects(catalog.path, KEY) as collector:
             assert collect_roots(collector, KEY).retired == 0
-            assert collector.collect(root.identity) is None
+            assert collect(collector, root.identity) is None
         assert root.read(references) == [b'prepared before metadata']
     # The next pass wraps its cursor and inspects the now-idle root.
     result = collect_roots(catalog, KEY)
@@ -182,9 +183,9 @@ def test_windows_within_one_hold_link_in_one_commit_or_none(catalog):
 
 
 def test_other_writers_never_wait_for_the_references_to_be_read(catalog, monkeypatch):
-    from daecore.storage.index import shared_objects
+    from daecore.storage.index import shared_root
 
-    monkeypatch.setattr(shared_objects, '_LINK_TURN_WINDOWS', 2)
+    monkeypatch.setattr(shared_root, '_LINK_TURN_WINDOWS', 2)
     with catalog.create_root() as source, catalog.create_root() as target:
         payloads = [b'payload %d' % number for number in range(5)]
         references, waiting = source.put(payloads), []
@@ -203,7 +204,7 @@ def test_other_writers_never_wait_for_the_references_to_be_read(catalog, monkeyp
 def test_a_long_link_frees_the_catalog_between_holds(catalog, monkeypatch):
     """Other catalog writers wait at most 5 s, so a long copy commits in turns and pauses between them; a missing
     reference undoes only its own turn, and earlier turns stay with the root until it is collected."""
-    from daecore.storage.index import shared_objects
+    from daecore.storage.index import shared_root
 
     with catalog.create_root() as source, catalog.create_root() as target, catalog.create_root() as damaged:
         first, second = source.put([b'first payload', b'second payload'])
@@ -215,7 +216,7 @@ def test_a_long_link_frees_the_catalog_between_holds(catalog, monkeypatch):
             @staticmethod
             def monotonic():
                 events.append('read')
-                return events.count('read') * shared_objects._LINK_HOLD_SECONDS
+                return events.count('read') * shared_root._LINK_HOLD_SECONDS
 
             @staticmethod
             def sleep(seconds):
@@ -225,10 +226,10 @@ def test_a_long_link_frees_the_catalog_between_holds(catalog, monkeypatch):
         catalog._conn.set_trace_callback(statements.append)
         try:
             with monkeypatch.context() as patched:
-                patched.setattr(shared_objects, 'time', Clock)
+                patched.setattr(shared_root, 'time', Clock)
                 target.link_batches(([first], [second]))
                 assert statements.count('COMMIT') == 2
-                assert events.count(shared_objects._LINK_YIELD_SECONDS) == 1
+                assert events.count(shared_root._LINK_YIELD_SECONDS) == 1
                 with pytest.raises(SchemaMismatchError, match='missing'):
                     damaged.link_batches(([first], [bytes(32)]))
         finally:
@@ -311,7 +312,7 @@ def test_collection_releases_physical_pages_without_rewriting_live_objects(catal
     before = catalog.path.stat().st_size
     with catalog.root(root, exclusive=True) as owner:
         owner.retire()
-    catalog.collect(root)
+    collect(catalog, root)
     assert catalog._conn.execute('PRAGMA auto_vacuum').fetchone()[0] == 2
     # Each step stops after its own short budget; a loaded machine needs more of them.
     deadline = time.monotonic() + 10
@@ -329,16 +330,16 @@ def test_retired_root_collection_limits_payload_bytes_and_resumes(catalog):
         root.put([bytes([i]) * (1 << 20) for i in range(16)])
     with catalog.root(root_id, exclusive=True) as root:
         root.retire()
-    first = catalog.collect(root_id)
+    first = collect(catalog, root_id)
     assert first.references_removed == 8 and first.payload_bytes_removed == 8 << 20
     assert not first.root_removed
-    second = catalog.collect(root_id)
+    second = collect(catalog, root_id)
     assert second.references_removed == 8 and second.root_removed
     assert _counts(catalog) == (0, 0, 0)
 
 
 def test_oversized_object_defers_without_removing_its_protective_reference(catalog):
-    from daecore.storage.index.shared_objects import CollectionDeferred
+    from daecore.storage.index.shared_collection import CollectionDeferred
 
     root_id = _root(catalog)
     with catalog.root(root_id) as root:
@@ -347,17 +348,17 @@ def test_oversized_object_defers_without_removing_its_protective_reference(catal
         root.retire()
     before = _counts(catalog)
     with pytest.raises(CollectionDeferred, match='bounded automatic collection size'):
-        catalog.collect(root_id)
+        collect(catalog, root_id)
     assert _counts(catalog) == before
     cursor = catalog.root_path(root_id).with_suffix('.cursor')
     assert len(cursor.read_bytes()) == 16
     cursor.write_bytes(b'invalid')
     with pytest.raises(SchemaMismatchError, match='cursor'):
-        catalog.collect(root_id)
+        collect(catalog, root_id)
     assert _counts(catalog) == before
     cursor.unlink()  # Lost progress repeats inspection; it cannot grant deletion.
     with pytest.raises(CollectionDeferred):
-        catalog.collect(root_id)
+        collect(catalog, root_id)
     assert _counts(catalog) == before
 
 
@@ -374,7 +375,7 @@ def test_oversized_payload_does_not_block_small_cleanup_or_shared_reference_rele
             root.link(refs[:1])
     with catalog.root(retired, exclusive=True) as root:
         root.retire()
-    step = catalog.collect(retired)
+    step = collect(catalog, retired)
     assert step.references_removed == (2 if shared else 1) and step.payload_bytes_removed == 1
     assert step.root_removed is shared
     assert catalog._conn.execute('SELECT 1 FROM objects WHERE digest=?', (refs[1],)).fetchone() is None
@@ -394,7 +395,7 @@ def test_exact_payload_reuse_preserves_order_and_distinct_roots(catalog):
         assert _counts(catalog) == (2, 6, 3)
     with catalog.root(current, exclusive=True) as old:
         old.retire()
-    step = catalog.collect(current)
+    step = collect(catalog, current)
     assert (step.references_removed, step.payload_bytes_removed, step.root_removed) == (3, 0, True)
     with catalog.root(candidate) as new:
         assert new.read(references) == [text, vector, keyword, text]
@@ -459,7 +460,7 @@ def test_collection_is_bounded_and_preserves_live_owners(catalog):
         retained.link(references[::2])
     with catalog.root(first, exclusive=True) as original:
         original.retire()
-    steps = [catalog.collect(first, limit=2) for _ in range(4)]
+    steps = [collect(catalog, first, limit=2) for _ in range(4)]
     assert [step.references_removed for step in steps] == [2, 2, 2, 1]
     assert sum(step.payload_bytes_removed for step in steps) == sum(len(payload) for payload in data[1::2])
     assert _counts(catalog) == (1, 4, 4)
@@ -602,7 +603,7 @@ def test_failed_witness_removal_remains_retryable(catalog, monkeypatch, failure)
     from contextlib import contextmanager
     from pathlib import Path
 
-    from daecore.storage.index import shared_objects
+    from daecore.storage.index import shared_collection
 
     root = _root(catalog)
     with catalog.root(root) as access:
@@ -620,7 +621,7 @@ def test_failed_witness_removal_remains_retryable(catalog, monkeypatch, failure)
         if failure == 'unlink':
             patch.setattr(Path, 'unlink', held)
         else:
-            acquire = shared_objects.acquire_lease
+            acquire = shared_collection.acquire_lease
 
             @contextmanager
             def failed_close(path, **kwargs):
@@ -628,12 +629,12 @@ def test_failed_witness_removal_remains_retryable(catalog, monkeypatch, failure)
                     yield lease
                 raise PermissionError('root lease close failed after collection')
 
-            patch.setattr(shared_objects, 'acquire_lease', failed_close)
-        step = catalog.collect(root)
+            patch.setattr(shared_collection, 'acquire_lease', failed_close)
+        step = collect(catalog, root)
         assert isinstance(step.error, PermissionError) and not step.root_removed
         assert step.references_removed == 1 and step.payload_bytes_removed == len(b'will be retired')
     assert _counts(catalog) == (1, 0, 0)
-    assert catalog.collect(root).root_removed
+    assert collect(catalog, root).root_removed
     assert _counts(catalog) == (0, 0, 0)
     assert [path.name for path in catalog._root_directory.iterdir()] == ['catalog.lock']
 
@@ -643,7 +644,7 @@ def test_interruption_after_witness_removal_finishes_retirement(catalog):
     with catalog.root(root, exclusive=True) as access:
         access.retire()
     catalog.root_path(root).unlink()
-    assert catalog.collect(root).root_removed
+    assert collect(catalog, root).root_removed
     assert _counts(catalog) == (0, 0, 0)
 
 
@@ -695,8 +696,9 @@ def test_fenced_projection_uses_one_descriptor_writer_and_no_catalog_housekeepin
 
     from daecore.retrieval import rebuild
     from daecore.storage import database
+    from daecore.storage.index import shared_cleanup
     from daecore.storage.index.pointer import logical_index_base
-    from daecore.storage.index.shared_objects import Root, SharedObjects
+    from daecore.storage.index.shared_root import Root
     from daecore.transfer import index_additions
     from daecore.transfer.contracts import PUBLICATION_OPERATION_TYPE
     from daecore.workspace.registry import load_registry
@@ -734,7 +736,7 @@ def test_fenced_projection_uses_one_descriptor_writer_and_no_catalog_housekeepin
             patch.setattr(database, 'open_encrypted_db', observe_open)
             for name in ('protect_file', 'settle', 'retire'):
                 observe_method(patch, Root, name)
-            observe_method(patch, SharedObjects, 'collection_candidates')
+            observe_method(patch, shared_cleanup, 'collection_candidates')
             return project(*args, **kwargs)
 
     monkeypatch.setattr(index_additions, 'project_additions', project_and_count)
