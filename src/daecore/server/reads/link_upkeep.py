@@ -57,8 +57,9 @@ def outgoing_links(record, conn, snapshot, access):
 def _pending_links(snapshot, access):
     eligible, parameters = canonical_selection_sql(dict(access.consent), current=True)
     # An imported file's queued publication also changes the links its document carries.
+    # CROSS JOIN starts at the short queue. SQLite has no planner statistics and would read every memory first.
     return bool(snapshot.database._connection().execute(
-        'SELECT EXISTS (SELECT 1 FROM projection_outbox p JOIN record_queries r ON r.id=p.record_id '
+        'SELECT EXISTS (SELECT 1 FROM projection_outbox p CROSS JOIN record_queries r ON r.id=p.record_id '
         f"WHERE p.op IN ('upsert', 'links') AND {eligible}) "
         'OR EXISTS (SELECT 1 FROM imported_file_publications WHERE attempts < ?)',
         (*parameters, MAX_PROJECTION_ATTEMPTS),
