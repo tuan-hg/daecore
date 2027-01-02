@@ -10,7 +10,7 @@ import pytest
 from daecore.retrieval import search_cache, search_preload
 from daecore.retrieval.searcher import _DenseCacheOwner
 from daecore.retrieval.selection import ChunkSelection
-from tests.retrieval.test_dense_codes import _put
+from tests.retrieval.test_unique_text_ranking import _put
 
 
 @pytest.mark.parametrize('kind', ['lexical-reader', 'rows'])
