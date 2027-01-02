@@ -43,6 +43,8 @@ _GENERIC_EVENT_OPTIONAL = {
 # Audit argument names only.
 _TOOL_CALL_AUDIT = {
     'call_stages': DICT,
+    # Processor time: the call's own, the whole service's, and how busy the computer was meanwhile.
+    'processor': DICT,
     'tool': STR,
     'requester': STR,
     'client_id': STR,

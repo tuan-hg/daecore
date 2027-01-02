@@ -1,4 +1,4 @@
-"""Content-free, exclusive stage durations for a tool call, file update or checkpoint.
+"""Content-free, exclusive stage durations for a tool call, file update or checkpoint, and a call's processor time.
 
 The request passes its collector explicitly to its worker. A snapshot clips open
 stages at reply/timeout, so late work cannot rewrite the reported observation.
@@ -9,13 +9,16 @@ kind of work passes through unmeasured, so shared code can name its stage once.
 from __future__ import annotations
 
 import time
-from contextlib import contextmanager
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from threading import Lock
 
-STAGES = ('worker_wait', 'reader_wait', 'model_queue_wait', 'query_embedding',
-          'search', 'reranking', 'reply', 'other')
+# One tool call. `admission` passes the gates before a tool runs and records that it ran; `store_wait` waits for
+# another holder of the memory store; `work` is the tool's own work that no other stage names.
+STAGES = ('worker_wait', 'admission', 'store_wait', 'reader_wait', 'model_queue_wait', 'query_embedding',
+          'search', 'reranking', 'work', 'reply', 'other')
 # One file update, in the order the work happens. `open` opens the served index
 # and checks it can hold the file's passages; `write` is the transaction that
 # stores the file's passages and record; waiting for the embedder is separate
@@ -25,6 +28,60 @@ FILE_UPDATE_STAGES = ('open', 'read', 'decode', 'structure', 'packing',
 FILE_OPEN_DETAILS = ('bind_payloads', 'verify_contract')
 CHECKPOINT_STAGES = ('copy', 'pages', 'database', 'digests', 'ledger', 'other')
 _DECLARED = frozenset(STAGES + FILE_UPDATE_STAGES + FILE_OPEN_DETAILS + CHECKPOINT_STAGES)
+
+
+class ProcessorUse:
+    """Readings taken when a call starts. Beside its elapsed time they tell work from waiting, and a computer that
+    other programs keep busy from a slow Daecore."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._call: float | None = None
+        self._service = time.process_time()
+        self._computer = _computer_seconds()
+
+    @contextmanager
+    def counted(self) -> Iterator[None]:
+        """Count what the current thread uses inside as the call's own."""
+        started = time.thread_time()
+        try:
+            yield
+        finally:
+            spent = time.thread_time() - started
+            with self._lock:
+                self._call = (self._call or 0.) + spent
+
+    def snapshot(self) -> dict[str, float]:
+        """What was used so far: the call's own time once its thread has ended, all of the service's, and the share of
+        the computer's processors that were busy, where that can be read."""
+        used = {'service_ms': round((time.process_time() - self._service) * 1000, 1)}
+        with self._lock:
+            if self._call is not None:
+                used['call_ms'] = round(self._call * 1000, 1)
+        busy = _busy_percent(self._computer, _computer_seconds())
+        if busy is not None:
+            used['computer_percent'] = busy
+        return used
+
+
+def _computer_seconds() -> tuple[float, float] | None:
+    """The seconds of all processors since the computer started, in all and idle; None when they cannot be read."""
+    import psutil
+
+    try:
+        times = psutil.cpu_times()
+    except (psutil.Error, OSError):
+        return None
+    # Linux counts a guest's time in its host's user time as well.
+    guests = getattr(times, 'guest', 0.) + getattr(times, 'guest_nice', 0.)
+    return sum(times) - guests, times.idle + getattr(times, 'iowait', 0.)
+
+
+def _busy_percent(before: tuple[float, float] | None, after: tuple[float, float] | None) -> int | None:
+    if before is None or after is None or after[0] <= before[0]:
+        return None
+    idle = (after[1] - before[1]) / (after[0] - before[0])
+    return round(100 * (1 - min(1., max(0., idle))))
 
 
 @dataclass
@@ -38,9 +95,10 @@ class _Span:
 class CallTimings:
     """One thread-safe collector, with no query, path, identity or model input."""
 
-    def __init__(self, started: float, stages: tuple[str, ...] = STAGES):
+    def __init__(self, started: float, stages: tuple[str, ...] = STAGES, *, processor: ProcessorUse | None = None):
         self.started = started
         self.stages = stages
+        self.processor = processor
         self._lock = Lock()
         self._spans: list[_Span] = []
 
@@ -93,9 +151,12 @@ def current_timings() -> CallTimings | None:
 
 @contextmanager
 def bind_timings(timings: CallTimings | None):
+    """Collect this thread's stages in ``timings``, and its processor time when the collector keeps that."""
+    processor = None if timings is None else timings.processor
     token, parent = _CURRENT.set(timings), _PARENT.set(None)
     try:
-        yield
+        with processor.counted() if processor is not None else nullcontext():
+            yield
     finally:
         _PARENT.reset(parent)
         _CURRENT.reset(token)
@@ -117,5 +178,5 @@ def stage(name: str):
         _PARENT.reset(token)
 
 
-__all__ = ['CHECKPOINT_STAGES', 'CallTimings', 'FILE_OPEN_DETAILS', 'FILE_UPDATE_STAGES', 'STAGES',
+__all__ = ['CHECKPOINT_STAGES', 'CallTimings', 'FILE_OPEN_DETAILS', 'FILE_UPDATE_STAGES', 'ProcessorUse', 'STAGES',
            'bind_timings', 'current_timings', 'stage']

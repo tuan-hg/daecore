@@ -1,6 +1,8 @@
 """Call timing accounting survives nested waits, failure and worker handoff."""
+from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
 
+import psutil
 import pytest
 
 from daecore import stage_timings as timings
@@ -82,3 +84,34 @@ def test_a_file_update_measures_its_own_stages_and_lets_query_stages_pass(monkey
     with timings.bind_timings(call), timings.stage('packing'):
         clock[0] = 9.
     assert call.snapshot(9.) == {**dict.fromkeys((name + '_ms' for name in timings.STAGES), 0.), 'other_ms': 9000.}
+
+
+@pytest.fixture
+def processor(monkeypatch):
+    """The clocks a processor reading takes, in seconds, set by hand."""
+    clocks = {'thread': 10., 'service': 20., 'computer': (100., 50., 850.)}
+    monkeypatch.setattr(timings.time, 'thread_time', lambda: clocks['thread'])
+    monkeypatch.setattr(timings.time, 'process_time', lambda: clocks['service'])
+    monkeypatch.setattr(psutil, 'cpu_times', lambda: namedtuple('Times', 'user system idle')(*clocks['computer']))
+    return clocks
+
+
+def test_a_call_keeps_its_processor_time_apart_from_the_service_and_other_programs(processor):
+    call = timings.CallTimings(0., processor=timings.ProcessorUse())
+    with timings.bind_timings(call):
+        processor.update(thread=10.25, service=21., computer=(190., 60., 900.))
+        # The thread still runs, so its time is not known yet; the other two are.
+        assert call.processor.snapshot() == {'service_ms': 1000., 'computer_percent': 67}
+    assert call.processor.snapshot() == {'call_ms': 250., 'service_ms': 1000., 'computer_percent': 67}
+
+
+def test_a_computer_that_hides_its_load_leaves_only_that_figure_out(processor, monkeypatch):
+    use = timings.ProcessorUse()
+    # Two readings within one tick of the computer's clock say nothing about its load.
+    assert use.snapshot() == {'service_ms': 0.}
+
+    def refused():
+        raise PermissionError('/proc/stat')
+
+    monkeypatch.setattr(psutil, 'cpu_times', refused)
+    assert use.snapshot() == timings.ProcessorUse().snapshot() == {'service_ms': 0.}

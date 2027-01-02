@@ -50,6 +50,7 @@ from daecore.memory.canonical.errors import (
     MemoryWriteTimeError,
 )
 from daecore.observability.rolling import record_store_lease_hold
+from daecore.stage_timings import stage
 
 ACCESS_LOCK_FILENAME = '.store-access.lock'
 DEFAULT_ACCESS_TIMEOUT_SECONDS = 5.0
@@ -146,6 +147,21 @@ def _busy(path: Path, waited: str) -> StoreAccessBusyError:
     return StoreAccessBusyError.held(waited, read_holder(path))
 
 
+@stage('store_wait')
+def _wait_for_thread(guard: threading.RLock, path: Path, deadline: float, waited: str) -> None:
+    """Wait until no other thread of this process holds the lease, or refuse in the name of what does."""
+    if guard.acquire(timeout=max(0.0, deadline - time.monotonic())):
+        return
+    with _registry_guard:
+        entry = _held.get(str(path))
+    if entry is None:
+        # The thread holding the guard is itself still waiting for the
+        # lease, so the file's record names what actually holds it.
+        raise _busy(path, waited)
+    raise StoreAccessBusyError.held(waited, entry[2], thread=True)
+
+
+@stage('store_wait')
 def _take(path: Path, operation: str, deadline: float, waited: str) -> tuple[IO, LockHolder]:
     """Open, lock and record the lease, closing the handle on any failure."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -209,14 +225,7 @@ def store_access(
     # thread's hold for its own and proceed unserialized.
     deadline = time.monotonic() + max(0.0, float(timeout_seconds))
     waited = f'{operation} timed out after {timeout_seconds:.3f}s waiting for the canonical store lease {path}'
-    if not guard.acquire(timeout=max(0.0, deadline - time.monotonic())):
-        with _registry_guard:
-            entry = _held.get(key)
-        if entry is None:
-            # The thread holding the guard is itself still waiting for the
-            # lease, so the file's record names what actually holds it.
-            raise _busy(path, waited)
-        raise StoreAccessBusyError.held(waited, entry[2], thread=True)
+    _wait_for_thread(guard, path, deadline, waited)
     opened: IO | None = None
     try:
         with _registry_guard:

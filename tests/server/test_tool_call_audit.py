@@ -131,6 +131,7 @@ def test_every_tool_call_leaves_one_closed_content_free_row(world):  # noqa: F81
     for measured in (recalled, by_tool['remember'][0]):
         assert set(measured['call_stages']) == {name + '_ms' for name in STAGES}
         assert all(value >= 0 for value in measured['call_stages'].values())
+        assert measured['processor']['call_ms'] >= 0 and measured['processor']['service_ms'] >= 0
     assert 'call_stages' not in by_tool['recall'][1]  # refused before the guard
     assert recalled['records_read'] >= 1
     # How its search went reaches the written row: the selection, how many cleared the bar, and whether

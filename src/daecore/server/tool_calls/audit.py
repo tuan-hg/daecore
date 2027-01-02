@@ -226,7 +226,7 @@ def result_outcome(result: Any) -> str:
 
 
 def record_call(tool_name: str, outcome: str, elapsed_ms: float) -> None:
-    """Record the guarded call's stage snapshot for its audit row and rolling window."""
+    """Record the guarded call's stages and processor time for its audit row, and the stages for the rolling window."""
     try:
         from daecore.observability.rolling import record_mcp_call, stage_times
         from daecore.stage_timings import current_timings
@@ -236,6 +236,8 @@ def record_call(tool_name: str, outcome: str, elapsed_ms: float) -> None:
         audit = current_call_audit()
         if stages is not None and audit is not None:
             audit.facts['call_stages'] = stage_times(stages)
+            if timing.processor is not None:
+                audit.facts['processor'] = timing.processor.snapshot()
         record_mcp_call(tool_name, outcome, elapsed_ms, stages=stages)
     except Exception:  # noqa: BLE001 - a counter never breaks a tool; health counts the loss
         _count_lost('call_count:failed')

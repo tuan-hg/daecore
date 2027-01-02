@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import ExitStack
 from datetime import timedelta, timezone
 from pathlib import Path
 
@@ -49,6 +50,59 @@ def test_nonblocking_store_access_does_not_wait_for_another_thread(tmp_path):
     with store_access(tmp_path, operation='outer', timeout_seconds=0):
         with store_access(tmp_path, operation='nested', timeout_seconds=0):
             pass
+
+
+def _five_second_save(tmp_path, clock, before_store):
+    """The stages of a call that takes the store 3 s in, once ``before_store`` has set what makes it wait."""
+    from daecore import stage_timings as timings
+
+    call = timings.CallTimings(0.)
+    with timings.bind_timings(call), timings.stage('work'):
+        before_store()
+        with store_access(tmp_path, operation='save'):
+            clock[0] = 5.
+    measured = call.snapshot(5.)
+    return measured['store_wait_ms'], measured['work_ms'], measured['other_ms']
+
+
+def test_a_call_behind_another_thread_measures_its_wait_for_the_store(tmp_path, monkeypatch):
+    clock, entered, finish = [0.], threading.Event(), threading.Event()
+
+    def checkpoint():
+        with store_access(tmp_path, operation='checkpoint'):
+            entered.set()
+            finish.wait(5)
+
+    def release_then_read():
+        # The first reading begins the wait. The holder leaves only after it, at 3 s.
+        now, clock[0] = clock[0], max(clock[0], 3.)
+        finish.set()
+        return now
+
+    holder = threading.Thread(target=checkpoint)
+    holder.start()
+    assert entered.wait(5)
+    monkeypatch.setattr(time, 'perf_counter', lambda: clock[0])
+    assert _five_second_save(
+        tmp_path, clock, lambda: monkeypatch.setattr(time, 'perf_counter', release_then_read)) == (3000., 2000., 0.)
+    holder.join(5)
+    assert not holder.is_alive()
+
+
+def test_a_call_behind_another_program_measures_its_wait_for_the_store(tmp_path, monkeypatch):
+    from daecore._exclusive_lock import acquire_lease
+
+    clock, holder = [0.], ExitStack()
+
+    def holder_leaves(_seconds):
+        clock[0] = 3.
+        holder.close()
+
+    with holder:
+        holder.enter_context(acquire_lease(tmp_path / '.store-access.lock', exclusive=True))
+        monkeypatch.setattr(time, 'perf_counter', lambda: clock[0])
+        assert _five_second_save(
+            tmp_path, clock, lambda: monkeypatch.setattr(time, 'sleep', holder_leaves)) == (3000., 2000., 0.)
 
 
 def test_a_busy_lease_names_the_process_and_operation_holding_it(tmp_path):

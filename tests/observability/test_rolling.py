@@ -202,8 +202,8 @@ def test_searches_that_run_out_of_time_in_a_row_repeat_until_one_answers_or_half
     rolling.record_search_timeout({'reranking_ms': 900.0, 'search_ms': 50.0, 'other_ms': 10.0})
     assert rolling.search_timeouts() == {'count': 1, 'repeating': False, 'last_at': now['value'],
                                          'stage': 'reranking'}
-    # Unmeasured work that took longer than every measured step names no step.
-    rolling.record_search_timeout({'model_queue_wait_ms': 20.0, 'other_ms': 800.0})
+    # Unnamed work that took longer than every measured step names no step.
+    rolling.record_search_timeout({'model_queue_wait_ms': 500.0, 'work_ms': 300.0, 'other_ms': 400.0})
     window = rolling.search_timeouts()
     assert (window['count'], window['repeating'], window['stage']) == (2, True, None)
     assert rolling.describe_search_timeouts(window) == '2 searches in a row ran out of time in the last 30 minutes'

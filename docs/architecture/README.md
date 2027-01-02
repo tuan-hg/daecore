@@ -172,19 +172,23 @@ several parts share, so a change to that rule lands in one place:
 | `link_contract` | Link kinds, directions and citation-condition names, shared by filters and tools. Links keep their writer's and target's identities, and a walk records the direction and item it followed from each file, heading, passage or memory. |
 | `read_vocabulary` | What exact reads select and group by: each field's shape, the records that carry it and its allowed values. The filter compiler, the grouping dimensions and the argument types agents see are all built from it. |
 | `server/reads` | One compiler that turns a written request into the selection, order, grouping and optional parts of a list or a count, for agents and for programs such as memory health alike. |
-| `stage_timings` | Content-free stage times for a tool call or a file update. |
+| `stage_timings` | Content-free stage times for a tool call or a file update, and a tool call's processor time. |
 | `evidence_dates` | The vocabulary and calendar display of evidence dates. It reads no stored state. |
 | `disk_capacity` | Free-space readings grouped by volume. Each operation decides how much it needs, its margin, and what it does when information is missing. |
 | `artifact_cleanup` | Scheduled and low-space cleanup, model downloads included. |
 
-**Stage times.** A tool call records how long it waited for a worker, a reader
-and the model queue, and how long query embedding, search, reranking and its
-reply took. A recall also records how many forms of the question it searched.
+**Stage times.** A tool call records how long it waited for a worker, for
+permission to start, for the memory store, for a reader and for the model queue.
+It also records how long query embedding, search, reranking, the tool's other
+work and its reply took. A recall adds how many forms of the question it searched.
 The times go into the call's record in `mcp_events.jsonl` and into a rolling
-window that `health` reports, with no query text. A file update records its own
-stages, from opening the index to writing the file's passages. These logs
-describe where the time went. During a search, the reranker separately measures
-its processing speed to [fit its work into the request](search.md#rerank-when-the-selected-profile-supports-it).
+window that `health` reports, with no query text. The record also holds the
+processor time that the call and the whole service used, and how busy the
+computer was meanwhile, because a slow call can come from other programs. A file
+update records its own stages, from opening the index to writing the file's
+passages. These logs describe where the time went. During a search, the reranker
+separately measures its processing speed to
+[fit its work into the request](search.md#rerank-when-the-selected-profile-supports-it).
 
 **Dates.** Memory's origin rules choose its source-written or save time, and a
 file's and its passages' dates come from the bytes that were read. Readers carry

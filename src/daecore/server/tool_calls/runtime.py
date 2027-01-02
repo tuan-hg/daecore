@@ -19,7 +19,7 @@ from daecore.relay_support import protocol
 from daecore.request_deadline import RequestDeadlineExceeded
 from daecore.server.lifecycle import get_context
 from daecore.server.tool_inventory import write_audit_tools
-from daecore.stage_timings import CallTimings, bind_timings, stage
+from daecore.stage_timings import CallTimings, ProcessorUse, bind_timings, stage
 
 from . import audit, content_access, refusals
 from .worker import RouteCaller, TimedExecution, ToolCaller
@@ -58,7 +58,7 @@ def mcp_tool_guard(
 
             request = _TOOL_REQUEST.get()
             started = request[0] if request is not None else time.perf_counter()
-            with bind_timings(CallTimings(started)):
+            with bind_timings(CallTimings(started, processor=ProcessorUse())):
                 call = _GuardedCall(tool_name, fn, args, kwargs, started=started, pending_type=PendingToolResult)
                 return call.run(breach_check=breach_check, content_readiness=content_readiness)
 
@@ -239,12 +239,14 @@ class _ToolWork:
         """The body and, for a body that finished in time, its reply."""
         # Admission, lazy imports and worker scheduling precede execution.
         self.call.begin_execution()
-        result = self.fn()
+        with stage('work'):
+            result = self.fn()
         if self.finalize is None:
             return result
         self.call.check_complete()
         return self.finalize(result)
 
+    @stage('admission')
     def admit_and_run(self) -> Any:
         """Pass the gates in order, then run the body."""
         from daecore.inference.execution import inference_request

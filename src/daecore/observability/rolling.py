@@ -124,6 +124,8 @@ SEARCH_TIMEOUTS = TimeoutStreak()
 # Each measured step of a search, as the people who read a timeout are told it.
 _SEARCH_STEPS = {
     'worker_wait': 'waiting for a free search worker',
+    'admission': 'waiting to be allowed to start',
+    'store_wait': 'waiting for the memory store',
     'reader_wait': 'waiting to read the memory store',
     'model_queue_wait': 'waiting for a model',
     'query_embedding': 'embedding the query',
@@ -131,6 +133,8 @@ _SEARCH_STEPS = {
     'reranking': 'reranking',
     'reply': 'preparing the reply',
 }
+# Time that no step explains: the tool's own unnamed work, and what passed outside it.
+_UNNAMED = ('work_ms', 'other_ms')
 MCP_CALLS = RollingWindow()
 BACKGROUND_MODEL_HOLDS = RollingWindow()
 RECALLS = RollingWindow()
@@ -149,12 +153,13 @@ def record_mcp_call(tool: str, outcome: str, duration_ms: float, *, stages: dict
 
 
 def record_search_timeout(stages: dict | None) -> dict:
-    """One search that ran out of time, by the measured step that used most of its time (none when unmeasured
+    """One search that ran out of time, by the measured step that used most of its time (none when unnamed
     work took longer than every measured step); returns the run as this record left it."""
-    timed = {name: stage_times(stages).get(name + '_ms', 0.0) for name in _SEARCH_STEPS}
+    times = stage_times(stages)
+    timed = {name: times.get(name + '_ms', 0.0) for name in _SEARCH_STEPS}
     slowest = max(timed, key=timed.get)
-    unmeasured = stage_times(stages).get('other_ms', 0.0)
-    return _timeout_run(SEARCH_TIMEOUTS.record(slowest if timed[slowest] > max(unmeasured, 0.0) else None))
+    unnamed = sum(times.get(name, 0.0) for name in _UNNAMED)
+    return _timeout_run(SEARCH_TIMEOUTS.record(slowest if timed[slowest] > unnamed else None))
 
 
 def record_search_answered() -> None:
@@ -179,12 +184,10 @@ def search_timeouts_block(block) -> dict | None:
     """A search-timeouts block a service reported, or ``None`` when it does not have the shape this reads."""
     if not isinstance(block, Mapping):
         return None
-    count, repeating, stage, at = (block.get(key) for key in ('count', 'repeating', 'stage', 'last_at'))
-    if (type(count) is not int or count < 0 or type(repeating) is not bool
-            or not (stage is None or isinstance(stage, str))
-            or not (at is None or (isinstance(at, int | float) and not isinstance(at, bool)))):
-        return None
-    return dict(block)
+    count, stage, at = (block.get(key) for key in ('count', 'stage', 'last_at'))
+    readable = (type(count) is int and count >= 0, type(block.get('repeating')) is bool,
+                stage is None or isinstance(stage, str), at is None or type(at) in {int, float})
+    return dict(block) if all(readable) else None
 
 
 def describe_search_timeouts(window: dict) -> str:
