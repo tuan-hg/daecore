@@ -31,7 +31,6 @@
   "tests/indexing/test_document_extraction_build.py": 72,
   "tests/indexing/test_document_extraction_session.py": 30,
   "tests/indexing/test_file_ingest.py": 56,
-  "tests/indexing/test_file_turns.py": 64,
   "tests/indexing/test_global_build.py": 63,
   "tests/indexing/test_ledger_candidate.py": 105,
   "tests/indexing/test_ledger_publication.py": 93,
